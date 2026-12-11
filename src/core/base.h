@@ -1,7 +1,7 @@
 // Foundation for SlopStation: types, memory arenas, and strings.
 //
 // Arena design is derived from skeeto/prospero (UNLICENSE) and
-// EpicGames/raddebugger (MIT); see THIRD_PARTY_NOTICES.md. This file is
+// EpicGames/raddebugger (MIT). This file is
 // intentionally free of templates (except the string-literal constructor) and
 // does not pull in any platform headers; the OS layer lives in
 // win32_base.cpp / posix_base.cpp.

@@ -3,8 +3,7 @@
 // The OS layer (reserve/commit/release) is implemented by win32_base.cpp or
 // posix_base.cpp; CMake selects exactly one of them.
 //
-// Derived from skeeto/prospero (UNLICENSE) and EpicGames/raddebugger (MIT);
-// see THIRD_PARTY_NOTICES.md.
+// Derived from skeeto/prospero (UNLICENSE) and EpicGames/raddebugger (MIT).
 #include "base.h"
 
 #include <cstdio>

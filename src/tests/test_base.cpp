@@ -305,6 +305,19 @@ static void test_path_stem() {
   check(path_stem("dir/") == "", "stem trailing separator");
 }
 
+static void test_gpu_display_start_x() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  // GP1(05h) carries a 10-bit halfword X and a 9-bit Y. X=512 must address
+  // VRAM halfword 512, not 256 (the old field started at bit 1).
+  // ps1_docs/gpu/display-control-commands-gp1.md
+  gpu_write(&machine->gpu, 4, 0x05000000u | 512u | (100u << 10), 4);
+  GpuDisplayArea const area = gpu_display_area(&machine->gpu);
+  check(area.x == 512, "display start X keeps its low bit");
+  check(area.y == 100, "display start Y");
+  arena_destroy(arena);
+}
+
 static void test_machine_fastmem_fallback() {
   Arena* arena = arena_create(64 << 20);
 
@@ -7132,6 +7145,7 @@ int main() {
   test_fastmem_coherence();
   test_bus_fastmem_surface();
   test_memory_map();
+  test_gpu_display_start_x();
   test_machine_fastmem_fallback();
 #if defined(_WIN32)
   test_guest_window_teardown_releases_reservation();

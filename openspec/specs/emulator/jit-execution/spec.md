@@ -39,9 +39,11 @@ divide stalls, and GTE command latency.
 
 The JIT SHALL execute only blocks built from main RAM or read-only BIOS ROM that
 contain no observation PC and no unresolved load-delay state at the block
-boundary. Main-RAM blocks SHALL exclude the first 64 KiB of physical RAM. Every
-fetch from the scratchpad, I/O, or another non-cacheable region SHALL use the
-existing single-step or block-interpreter path.
+boundary. Main-RAM blocks in the first 64 KiB of physical RAM SHALL revalidate
+their instruction words before entry and SHALL not be entered through the
+unvalidated chain fast path. Every fetch from the scratchpad, I/O, or another
+non-cacheable region SHALL use the existing single-step or block-interpreter
+path.
 
 #### Scenario: Eligible RAM block
 
@@ -52,6 +54,11 @@ existing single-step or block-interpreter path.
 
 - **WHEN** the next block was built from read-only BIOS ROM and contains no observation PC or boundary pending load
 - **THEN** the JIT may execute it after the hot threshold and the block charges the fetch cost of the BIOS address it was built from
+
+#### Scenario: Low RAM block revalidation
+
+- **WHEN** a low-RAM block is looked up after its words changed without a guest flush
+- **THEN** the stale cached block is rebuilt and its compiled code is retired before execution
 
 #### Scenario: Non-RAM fetch
 

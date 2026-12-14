@@ -637,7 +637,8 @@ static void sync_gpu_irq(Machine* machine) {
 // acknowledge re-latch below recovers from an acknowledge ordered before
 // HCLRCTL. ps1_docs/system/interrupts.md
 static void sync_cdrom_irq(Machine* machine) {
-  bool level = cdrom_irq_level(&machine->cdrom);
+  Cdrom const* cdrom = &machine->cdrom;
+  bool level = (cdrom->cause & cdrom->hintmsk) != 0;
   if (level && !machine->cdrom.irq_line) {
     machine->cdrom.irq_line = true;
     if (machine->cdrom.trace) {
@@ -653,7 +654,8 @@ static void sync_cdrom_irq(Machine* machine) {
 // SPU interrupt source 9 is a level: STATX bit 6 latched while ATTR bit 6
 // enables it. ps1_docs/spu/soundprocessingunitspu.md, SPUSTAT.
 static void sync_spu_irq(Machine* machine) {
-  bool level = spu_irq_level(&machine->spu);
+  Spu const* spu = &machine->spu;
+  bool level = spu->irq && spu->control_irq_enable != 0;
   if (level && !machine->spu.irq_line) {
     machine->spu.irq_line = true;
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_SPU);
@@ -752,12 +754,25 @@ u32 machine_step(Machine* machine) {
   }
 
   // DMA starts are visible on the instruction that requests them.
-  dma_run_pending(machine);
+  if (machine->dma.pending_mask != 0) [[unlikely]] {
+    dma_run_pending(machine);
+  }
   u64 t2 = profile ? machine_profile_now_ns() : 0;
 
   u32 hblank_before = machine->gpu.hblank_count;
   u32 vblank_before = machine->gpu.vblank_count;
-  if (gpu_step(&machine->gpu, cycles)) {
+  // Inline the common no-scanline GPU step; the slow path still handles
+  // every crossed scanline. ps1_docs/gpu/timings.md
+  Gpu* gpu = &machine->gpu;
+  u64 const next_half = gpu->line_accumulator + (u64)cycles * 2u;
+  bool vblank_started;
+  if (next_half < (u64)gpu->line_half_cycles) [[likely]] {
+    gpu->line_accumulator = next_half;
+    vblank_started = false;
+  } else {
+    vblank_started = gpu_step(gpu, cycles);
+  }
+  if (vblank_started) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_VBLANK);
     spu_flush(&machine->spu);
   }
@@ -793,15 +808,29 @@ u32 machine_step(Machine* machine) {
   if (machine->sio1.irq && sio1_step(&machine->sio1, cycles)) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_SIO);
   }
-  dma_tick(machine, cycles);
-  mdec_step(&machine->mdec, cycles);
-  if (machine->spu_clock == SpuClock::Cycle) {
-    spu_step(&machine->spu, cycles);
+  if (machine->dma.delay_active || machine->dma.mdec_wait_active ||
+      machine->dma.irq_pending) {
+    dma_tick(machine, cycles);
   }
-  cdrom_step(&machine->cdrom, cycles);
+  if (machine->mdec.decoding) {
+    mdec_step(&machine->mdec, cycles);
+  }
+  if (machine->spu_clock == SpuClock::Cycle) {
+    // Inline the sample-clock accumulation; spu_step runs only on the tick.
+    machine->spu.cycle_accum += cycles;
+    if (machine->spu.cycle_accum >= SPU_SAMPLE_CYCLES) {
+      spu_step(&machine->spu, 0);
+    }
+  }
+  if (cdrom_step_active(&machine->cdrom)) {
+    cdrom_step(&machine->cdrom, cycles);
+  }
   sync_cdrom_irq(machine);
   sync_spu_irq(machine);
-  interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+  if (((machine->interrupts.status & machine->interrupts.mask) != 0) !=
+      (machine->interrupts.cpu_line != 0)) {
+    interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+  }
   machine->bus.immediate = false;
   machine->scheduler_started = false;
   machine->watch_ack = false;

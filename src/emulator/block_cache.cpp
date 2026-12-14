@@ -14,6 +14,14 @@ static bool watch_contains(u32 const* watch_pc, iz watch_count, u32 addr) {
 
 static void set_writes(CachedOp* op, u32 reg) { op->writes_reg = (u8)reg; }
 
+// Mix the 64 KiB page number into the direct-mapped slot index so low-RAM
+// blocks (always at page-relative offset) do not collide systematically with
+// normal RAM blocks at the same low 16 address bits. A multiplicative hash
+// keeps the lookup to one multiply and a shift.
+static u32 block_cache_index(u32 pc) {
+  return (pc * 0x9E3779B1u) >> 18;
+}
+
 // Classifies one instruction into a cached op. Operand fields are copied, the
 // immediate/target/command is precomputed into `aux`, and the block builder is
 // told whether the instruction ends the block.
@@ -542,7 +550,7 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
 
 static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
                                      u32 const* watch_pc, iz watch_count) {
-  CachedBlock* block = &cache->blocks[(pc >> 2) & (BLOCK_CACHE_BLOCKS - 1)];
+  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->jit_span_rx != nullptr && cache->jit != nullptr &&
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
@@ -562,12 +570,18 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->chain_block = nullptr;
   block->hot = 0;
   block->jit_state = JitState::None;
+  bool const low_ram = bus_fetch_is_low_ram(bus, pc);
+  block->low_ram = low_ram ? 1 : 0;
+
+  auto fetchable = [&](u32 addr) {
+    return bus_fetch_is_cacheable(bus, addr) &&
+           bus_fetch_is_low_ram(bus, addr) == low_ram;
+  };
 
   u32 addr = pc;
   iz n = 0;
   while (n < BLOCK_MAX_OPS) {
-    if (watch_contains(watch_pc, watch_count, addr) ||
-        !bus_fetch_is_cacheable(bus, addr)) {
+    if (watch_contains(watch_pc, watch_count, addr) || !fetchable(addr)) {
       break;
     }
 
@@ -602,7 +616,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     }
     u32 slot_addr = addr + 4;
     if (watch_contains(watch_pc, watch_count, slot_addr) ||
-        !bus_fetch_is_cacheable(bus, slot_addr)) {
+        !fetchable(slot_addr)) {
       n--;
       break;
     }
@@ -707,18 +721,31 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   DCHECK(cache->blocks);
   DCHECK(bus);
 
-  CachedBlock* block = &cache->blocks[(pc >> 2) & (BLOCK_CACHE_BLOCKS - 1)];
+  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->pc == pc && block->map_generation == bus->map_generation &&
       block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
     bool stale = block->generation != bus->code_generation || cache->paranoid;
-    if (!stale) {
+    if (!stale && (pc & 0x1F0000u) == 0 && block->low_ram != 0) {
+      // Kernel-patched low RAM can change without a guest cache flush.
+      // Compare the cached words directly against the RAM backing; a block
+      // never crosses the 64 KiB low-RAM boundary.
+      u32 const offset = pc & (BUS_LOW_RAM_SIZE - 1u);
+      DCHECK(offset + (u32)block->count * 4u <= BUS_LOW_RAM_SIZE);
+      if (memcmp(bus->ram + offset, block->words,
+                 (iz)block->count * (iz)sizeof(u32)) == 0) {
+        return block;
+      }
+      block->count = 0;
+    } else if (!stale) {
       return block;
     }
-    if (code_cache_words_match(block, bus)) {
-      block->generation = bus->code_generation;
-      return block;
+    if (block->count > 0) {
+      if (code_cache_words_match(block, bus)) {
+        block->generation = bus->code_generation;
+        return block;
+      }
+      block->count = 0;
     }
-    block->count = 0;
   }
 
   return code_cache_build(cache, bus, pc, watch_pc, watch_count);

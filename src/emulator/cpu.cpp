@@ -1954,7 +1954,8 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       if (predicted != nullptr && predicted->pc == pc &&
           predicted->generation == code_gen &&
           predicted->map_generation == map_gen &&
-          predicted->count != 0 && predicted->trace == trace) {
+          predicted->count != 0 && predicted->trace == trace &&
+          predicted->low_ram == 0) {
         block = predicted;
       }
     }
@@ -2001,8 +2002,12 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
     if (cpu->irq_pending != 0) {
       block_state_flush(cpu, &state, &state_live);
       cpu->current_pc = pc;
+      cpu->cycles = 0;
+      cpu->exception_taken = false;
       check_interrupt(cpu, bus);
       if (cpu->exception_taken) {
+        cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
+        cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
         previous = nullptr;
         continue;
       }
@@ -2159,7 +2164,8 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
           predicted->generation == bus->code_generation &&
           predicted->map_generation == bus->map_generation &&
           predicted->count != 0 &&
-          predicted->trace == (cache->trace ? 1 : 0)) {
+          predicted->trace == (cache->trace ? 1 : 0) &&
+          predicted->low_ram == 0) {
         block = predicted;
       }
     }
@@ -2182,11 +2188,17 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     // The interrupt check happens before the block's first instruction.
     // EPC must identify that instruction, not the last one from the
-    // previous block.
+    // previous block. Only take the exception path when an enabled source is
+    // pending; it charges the interrupted fetch (and any interrupt-time GTE
+    // command) the same way cpu_step does.
     if (cpu->irq_pending != 0) {
       cpu->current_pc = cpu->pc;
+      cpu->cycles = 0;
+      cpu->exception_taken = false;
       check_interrupt(cpu, bus);
       if (cpu->exception_taken) {
+        cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
+        cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
         previous = nullptr;
         continue;
       }

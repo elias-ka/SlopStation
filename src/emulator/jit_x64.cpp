@@ -242,6 +242,8 @@ static u32 emit_direct_store(x86::Assembler& a, JitRegCache* cache,
   return offset;
 }
 
+
+
 // The checked BIOS data cost changes with COM_DELAY, so read it at run time.
 static void emit_bios_data_cost(x86::Assembler& a) {
   a.movzx(x86::ecx, x86::byte_ptr(x86::rbp, offsetof(Bus, bios_cycles)));
@@ -1853,8 +1855,11 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
 
   // Publish the chain entry only after every allocation and capacity check
   // succeeds. A rejected block keeps a null chain entry so the generated
-  // code cannot jump into a released span.
-  block->jit_chain_entry = (u8*)span.rx() + emit.chain_offset;
+  // code cannot jump into a released span. Low-RAM blocks are never chain
+  // targets: the C resolver must revalidate their words through the cache
+  // lookup before entering the root entry.
+  block->jit_chain_entry =
+      block->low_ram != 0 ? nullptr : (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;
   for (u32 i = 0; i < emit.count; i++) {

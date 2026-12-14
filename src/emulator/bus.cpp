@@ -479,8 +479,18 @@ bool bus_fetch_is_bios(Bus const* bus, u32 addr) {
   return page_in_region(page, bus->bios, BUS_BIOS_SIZE);
 }
 
+bool bus_fetch_is_low_ram(Bus const* bus, u32 addr) {
+  DCHECK(bus);
+  if ((addr & 3u) != 0) {
+    return false;
+  }
+  // The first 64 KiB of RAM is exactly the first 64 KiB page.
+  return bus->read_page[addr >> BUS_PAGE_SHIFT] == bus->ram;
+}
+
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr) {
-  return bus_fetch_is_ram(bus, addr) || bus_fetch_is_bios(bus, addr);
+  return bus_fetch_is_ram(bus, addr) || bus_fetch_is_low_ram(bus, addr) ||
+         bus_fetch_is_bios(bus, addr);
 }
 
 u8* bus_fastmem_base(Bus const* bus) {

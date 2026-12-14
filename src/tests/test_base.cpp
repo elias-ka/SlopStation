@@ -1288,8 +1288,11 @@ static void test_block_build() {
   check(bios_block != nullptr && bios_block->pc == 0xBFC00000u,
         "bios fetch is cached");
 
-  u32 watch = pc + 4;
-  block = code_cache_lookup(cache, bus, pc, &watch, 1);
+  u32 watch_pc = 0x00100080;
+  bus_write32(bus, watch_pc + 0, 0x24080003);
+  bus_write32(bus, watch_pc + 4, 0x24090004);
+  u32 watch = watch_pc + 4;
+  block = code_cache_lookup(cache, bus, watch_pc, &watch, 1);
   check(block != nullptr && block->count == 1, "watch pc stops the block");
 
   u32 long_pc = 0x00100400;
@@ -1870,7 +1873,8 @@ static void test_jit_hot_threshold() {
 
   reset_cpu_for_program(machine, pc);
   CpuWatch watch{};
-  cpu_run_until(&machine->cpu, bus, cache, 20, watch);
+  cpu_run_until(&machine->cpu, bus, cache,
+                (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u, watch);
   check(block->hot >= BLOCK_JIT_HOT_THRESHOLD,
         "hot threshold counter reaches the limit");
   check(block->jit_state == JitState::Compiled, "hot threshold block compiles");
@@ -1892,8 +1896,9 @@ static void test_jit_generation_flush() {
   check(block != nullptr && block->count == 2, "generation flush block built");
 
   cache->jit = jit_create(machine->persistent);
+  u64 const hot_budget = (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u;
   reset_cpu_for_program(machine, pc);
-  cpu_run_until(&machine->cpu, bus, cache, 20, {});
+  cpu_run_until(&machine->cpu, bus, cache, hot_budget, {});
   check(block->jit_state == JitState::Compiled,
         "generation flush block compiled");
 
@@ -1914,7 +1919,8 @@ static void test_jit_generation_flush() {
         "changed words reset the JIT state");
 
   // A mapping change discards compiled code even when the words are unchanged.
-  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 20, {});
+  cpu_run_until(&machine->cpu, bus, cache,
+                machine->cpu.cycles_total + hot_budget, {});
   check(block->jit_state == JitState::Compiled,
         "block recompiles after the change");
   bus_set_ram_mirror_size(bus, BUS_RAM_SIZE);
@@ -1949,7 +1955,10 @@ static void test_debugger_write_invalidates_jit() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "debugger write JIT created");
   reset_cpu_for_program(machine, pc);
-  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 200, {});
+  cpu_run_until(&machine->cpu, bus, cache,
+                machine->cpu.cycles_total +
+                    (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u,
+                {});
   check(block->jit_state == JitState::Compiled,
         "debugger write block compiled first");
   check(machine->cpu.gpr[8] == 3, "original words execute before the patch");
@@ -1980,14 +1989,14 @@ static void test_jit_span_reclaim_churn() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  // Two loop blocks hashing to the same cache slot: pc and pc + 64 KiB
-  // differ by BLOCK_CACHE_BLOCKS words (ps1_docs/system/memorymap.md).
+  // Two loop blocks hashing to the same cache slot under the multiplicative
+  // slot hash.
   u32 pc_a = 0x00100000;
   bus_write32(bus, pc_a + 0, 0x25080001); // addiu t0, t0, 1
   write_jump(machine, pc_a + 4, pc_a);
   bus_write32(bus, pc_a + 8, 0); // delay-slot nop
 
-  u32 pc_b = 0x00110000;
+  u32 pc_b = 0x00105584;
   bus_write32(bus, pc_b + 0, 0x3C091F80); // lui t1, 0x1F80
   bus_write32(bus, pc_b + 4, 0x35291070); // ori t1, t1, 0x1070
   bus_write32(bus, pc_b + 8,
@@ -2001,7 +2010,9 @@ static void test_jit_span_reclaim_churn() {
   for (int round = 0; round < 24; round++) {
     u32 pc = (round % 2 == 0) ? pc_a : pc_b;
     reset_cpu_for_program(machine, pc);
-    cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 120,
+    cpu_run_until(&machine->cpu, bus, cache,
+                  machine->cpu.cycles_total +
+                      (u64)BLOCK_JIT_HOT_THRESHOLD * 16u + 100u,
                   {});
     CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
     check(block != nullptr && block->pc == pc,
@@ -2612,7 +2623,10 @@ static void test_bios_block_differential() {
   check(bus_fetch_is_bios(bus, kseg1), "KSEG1 BIOS is classified as BIOS");
   check(bus_fetch_is_cacheable(bus, kseg1), "KSEG1 BIOS is cacheable");
   check(bus_fetch_is_cacheable(bus, kseg0), "KSEG0 BIOS is cacheable");
-  check(!bus_fetch_is_cacheable(bus, 0x00000000u), "low RAM is not cacheable");
+  check(bus_fetch_is_cacheable(bus, 0x00000000u), "low RAM is cacheable");
+  check(bus_fetch_is_low_ram(bus, 0x00000000u), "low RAM is classified");
+  check(!bus_fetch_is_low_ram(bus, 0x00010000u),
+        "RAM above 64 KiB is not low RAM");
   check(!bus_fetch_is_cacheable(bus, BUS_SCRATCH_BASE),
         "scratchpad is not cacheable");
   check(!bus_fetch_is_cacheable(bus, 0x1F801810u), "I/O is not cacheable");
@@ -2627,6 +2641,68 @@ static void test_bios_block_differential() {
         "KSEG0 BIOS alias has its own block");
   check(alias->ops[0].fetch_cycles == 1, "KSEG0 BIOS fetch is cached");
   check_jit_block(machine, alias, kseg0, "KSEG0 BIOS block matches");
+
+  arena_destroy(arena);
+}
+
+static void test_low_ram_block_invalidation() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+
+  u32 pc = 0x00002000;
+  bus_write32(bus, pc + 0, 0x24080001); // addiu t0, zero, 1
+  bus_write32(bus, pc + 4, 0x24090002); // addiu t1, zero, 2
+  for (u32 i = 2; i < 6; i++) {
+    bus_write32(bus, pc + i * 4, 0);
+  }
+  CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(block != nullptr && block->low_ram == 1, "low RAM block cached");
+  check(block->count >= 2, "low RAM block holds the code");
+
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 1u && machine->cpu.gpr[9] == 2u,
+        "low RAM block executes");
+
+  // The kernel patches handlers in low RAM without a cache flush: a store to
+  // the cached words must invalidate them on the next lookup.
+  bus_write32(bus, pc, 0x24080005); // addiu t0, zero, 5
+  CachedBlock* patched = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(patched != nullptr && (BlockOp)patched->ops[0].id == BlockOp::Addiu &&
+            patched->ops[0].aux == 5,
+        "low RAM store invalidates cached block");
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, patched);
+  check(machine->cpu.gpr[8] == 5u, "patched low RAM block executes new word");
+
+  // The same physical words are reached through the 2 MiB RAM mirror alias.
+  bus_write32(bus, 0x80202004u, 0x24090007); // addiu t1, zero, 7
+  CachedBlock* mirrored = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(mirrored != nullptr && (BlockOp)mirrored->ops[1].id == BlockOp::Addiu &&
+            mirrored->ops[1].aux == 7,
+        "low RAM mirror store invalidates cached block");
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, mirrored);
+  check(machine->cpu.gpr[8] == 5u && machine->cpu.gpr[9] == 7u,
+        "mirror-patched low RAM block executes");
+
+  // A write to unrelated RAM leaves the block reusable.
+  bus_write32(bus, 0x00004000u, 0x12345678u);
+  CachedBlock* reused = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(reused == mirrored && reused->ops[1].aux == 7,
+        "unrelated RAM write keeps low RAM block cached");
+
+#if SLOP_ENABLE_JIT
+  check_jit_block(machine, mirrored, pc, "low RAM block JIT matches");
+  bus_write32(bus, pc, 0x24080009); // addiu t0, zero, 9
+  CachedBlock* patched_jit = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(patched_jit != nullptr && patched_jit->jit_entry == nullptr,
+        "low RAM patch retires compiled block");
+  check_jit_block(machine, patched_jit, pc, "patched low RAM JIT matches");
+  check(machine->cpu.gpr[8] == 9u, "patched low RAM JIT executes new word");
+#endif
 
   arena_destroy(arena);
 }
@@ -7188,6 +7264,7 @@ int main() {
   test_jit_muldiv_differential();
   test_bios_block_differential();
 #endif
+  test_low_ram_block_invalidation();
   test_cpu_state_differential();
   test_load_delay_modes();
   test_block_entry_interrupt_epc();

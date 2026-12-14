@@ -10,6 +10,9 @@ enum : u32 {
   BUS_RAM_MIRROR_MAX = 0x1000000,
   BUS_SCRATCH_BASE = 0x1F800000,
   BUS_SCRATCH_SIZE = 0x400,
+  // Kernel patches the first 64 KiB of main RAM without flushing the code
+  // cache; cached blocks there revalidate their instruction words on entry.
+  BUS_LOW_RAM_SIZE = 0x10000,
   BUS_BIOS_BASE = 0x1FC00000,
   BUS_BIOS_SIZE = 0x80000,
   BUS_BIOS_MIRROR_END = 0x20000000,
@@ -140,8 +143,12 @@ bool bus_fetch_is_ram(Bus const* bus, u32 addr);
 // alias or mirror. The ROM is read-only, so these fetches are cacheable.
 bool bus_fetch_is_bios(Bus const* bus, u32 addr);
 
-// True when the fetch address may back a cached block: main RAM above the low
-// 64 KiB or read-only BIOS ROM. This is also the JIT eligibility predicate.
+// True when the fetch address is the kernel-patched first 64 KiB of main RAM.
+bool bus_fetch_is_low_ram(Bus const* bus, u32 addr);
+
+// True when the fetch address may back a cached block: main RAM (including the
+// low 64 KiB, which revalidates words on entry) or read-only BIOS ROM. This is
+// also the JIT eligibility predicate.
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr);
 
 // Guest-window accessors. `bus_can_fastmem` is true only when the window maps

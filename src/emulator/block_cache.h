@@ -13,9 +13,10 @@ enum : u32 {
   BLOCK_CACHE_BLOCKS = 16384,
   BLOCK_MAX_OPS = 24,
   BLOCK_NO_SLOT = 0xFF,
-  // Compile a block once it has run this many times. Cold exception and
-  // one-shot paths stay on the interpreter.
-  BLOCK_JIT_HOT_THRESHOLD = 4,
+  // Compile a block once it has run this many times. Compilation costs more
+  // than a few block-interpreter runs, so cold exception and one-shot paths
+  // stay on the interpreter even with the JIT enabled.
+  BLOCK_JIT_HOT_THRESHOLD = 64,
 };
 
 enum class BlockOp : u8 {
@@ -181,7 +182,9 @@ struct CachedBlock {
   u32 jit_next_pc;
   u16 hot;
   JitState jit_state;
-  u8 jit_pad[1];
+  // Low-RAM blocks revalidate their instruction words on entry because the
+  // kernel patches handlers there without a guest cache flush.
+  u8 low_ram;
   CachedBlock* jit_next_block;
   CachedBlock* chain_block;
 };

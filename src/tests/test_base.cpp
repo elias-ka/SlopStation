@@ -321,11 +321,10 @@ static void test_machine_fastmem_fallback() {
   if (windowed->bus.fastmem_base != nullptr) {
     check(windowed->bus.ram == windowed->bus.fastmem_base,
           "window RAM starts at the base");
-    check(windowed->bus.bios == windowed->bus.fastmem_base + BUS_BIOS_BASE,
+    check(windowed->bus.bios ==
+              windowed->bus.fastmem_base + BUS_BIOS_WINDOW_BASE,
           "window BIOS view offset");
-    check(windowed->bus.scratch ==
-              windowed->bus.fastmem_base + BUS_SCRATCH_BASE,
-          "window scratch view offset");
+    check(windowed->bus.scratch != nullptr, "window scratch storage exists");
     bus_write32(&windowed->bus, 0x00100000, 0xCAFEBABE);
     check(bus_read32(&windowed->bus, 0x00100000) == 0xCAFEBABE,
           "window RAM round trip");
@@ -431,23 +430,28 @@ static void test_guest_window_layout() {
   Machine* machine = machine_create(arena, MachineConfig{});
   GuestWindow* window = machine->bus.window;
   if (window != nullptr) {
-    // ps1_docs/system/memorymap.md
+    check(window->size == BUS_WINDOW_SIZE, "window reserve is compact");
+    // ps1_docs/system/memorymap.md. The window is physical: RAM mirrors are
+    // the first BUS_RAM_MIRROR_MAX bytes and BIOS mirrors follow immediately.
+    // JIT direct accesses translate the segment aliases before indexing it.
     check(guest_window_contains(window, 0x00000000u, 8 << 20),
-          "window KUSEG RAM");
-    check(guest_window_contains(window, 0x80000000u, 8 << 20),
-          "window KSEG0 RAM");
-    check(guest_window_contains(window, 0xA0000000u, 8 << 20),
-          "window KSEG1 RAM");
-    check(guest_window_contains(window, BUS_BIOS_BASE, BUS_BIOS_SIZE),
-          "window KUSEG BIOS");
-    check(guest_window_contains(window, 0x9FC00000u, BUS_BIOS_SIZE),
-          "window KSEG0 BIOS");
-    check(guest_window_contains(window, 0xBFC00000u, BUS_BIOS_SIZE),
-          "window KSEG1 BIOS");
-    check(guest_window_contains(window, 0x1F800000u, 0x1000),
-          "window KUSEG scratch");
-    check(guest_window_contains(window, 0x9F800000u, 0x1000),
-          "window KSEG0 scratch");
+          "window RAM mirrors");
+    check(!guest_window_contains(window, 0x80000000u, 8 << 20),
+          "window has no KSEG0 RAM alias");
+    check(!guest_window_contains(window, 0xA0000000u, 8 << 20),
+          "window has no KSEG1 RAM alias");
+    check(guest_window_contains(window, BUS_BIOS_WINDOW_BASE, BUS_BIOS_SIZE),
+          "window BIOS");
+    check(!guest_window_contains(window, BUS_BIOS_BASE, BUS_BIOS_SIZE),
+          "window has no KUSEG BIOS alias");
+    check(!guest_window_contains(window, 0x9FC00000u, BUS_BIOS_SIZE),
+          "window has no KSEG0 BIOS alias");
+    check(!guest_window_contains(window, 0xBFC00000u, BUS_BIOS_SIZE),
+          "window has no KSEG1 BIOS alias");
+    check(!guest_window_contains(window, 0x1F800000u, 0x1000),
+          "window has no scratch view");
+    check(!guest_window_contains(window, 0x9F800000u, 0x1000),
+          "window has no KSEG0 scratch view");
 
     check(!guest_window_contains(window, 0x20000000u, 4),
           "window KUSEG hole 0x2000");
@@ -554,8 +558,8 @@ static void test_guest_window_mirrors() {
     // Default: an 8 MiB RAM mirror and the 512 KiB BIOS image.
     check(guest_window_contains(window, 0x00600000u, 4, true),
           "window RAM mirror default");
-    check(!guest_window_contains(window, 0x00800000u, 4),
-          "window RAM guard default");
+    check(!guest_window_contains(window, BUS_WINDOW_SIZE, 4),
+          "window end guard");
     check(bus_can_fastmem(bus, 0x00600000u, 4, true),
           "fastmem RAM mirror default");
     check(!bus_can_fastmem(bus, 0x00800000u, 4, true),
@@ -581,24 +585,28 @@ static void test_guest_window_mirrors() {
     check(bus_can_fastmem(bus, 0x00600000u, 4, true), "fastmem RAM restore");
 
     // DEV2 with 22 address bits mirrors the BIOS through the last 4 MiB.
+    u32 const bios_mirror_offset =
+        BUS_BIOS_WINDOW_BASE + (0x1FF00000u - BUS_BIOS_BASE);
     check(!bus->bios_mirror_enabled, "bios mirror off by default");
-    check(!guest_window_contains(window, 0x1FF00000u, 4), "window BIOS guard");
+    check(!guest_window_contains(window, bios_mirror_offset, 4),
+          "window BIOS guard");
     check(!bus_can_fastmem(bus, 0x1FF00000u, 4, false),
           "fastmem BIOS mirror off");
     bus_write32(bus, 0x1F801010, 0x0016243Fu);
     check(bus->bios_mirror_enabled, "dev2 enables the bios mirror");
-    check(guest_window_contains(window, 0x1FF00000u, 4), "window BIOS mirror");
+    check(guest_window_contains(window, bios_mirror_offset, 4),
+          "window BIOS mirror");
     check(bus_can_fastmem(bus, 0x1FF00000u, 1, false),
           "fastmem BIOS mirror read");
     check(!bus_can_fastmem(bus, 0x1FF00000u, 1, true),
           "fastmem rejects mirror writes");
-    check(*(u32*)(bus->fastmem_base + 0x1FF00000u) ==
-              *(u32*)(bus->fastmem_base + 0x1FC00000u),
+    check(*(u32*)(bus->fastmem_base + bios_mirror_offset) ==
+              *(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE),
           "bios mirror content");
 
     bus_write32(bus, 0x1F801010, 0x0013243Fu);
     check(!bus->bios_mirror_enabled, "dev2 disables the bios mirror");
-    check(!guest_window_contains(window, 0x1FF00000u, 4),
+    check(!guest_window_contains(window, bios_mirror_offset, 4),
           "window BIOS guard restored");
   }
   arena_destroy(arena);
@@ -620,43 +628,46 @@ static void test_fastmem_coherence() {
     check(bus->fastmem_base != other->bus.fastmem_base,
           "windows are per machine");
 
-    // LUT stores must land in every window alias.
+    // LUT stores must land in the physical window view. Segment aliases are
+    // translated by the bus/JIT and share the same backing bytes.
     bus_write32(bus, 0x00100000u, 0x11223344u);
     check(*(u32*)(bus->fastmem_base + 0x00100000u) == 0x11223344u,
-          "LUT write reaches the KUSEG view");
-    check(*(u32*)(bus->fastmem_base + 0x80100000u) == 0x11223344u,
-          "LUT write reaches the KSEG0 view");
-    check(*(u32*)(bus->fastmem_base + 0xA0100000u) == 0x11223344u,
-          "LUT write reaches the KSEG1 view");
+          "LUT write reaches the RAM view");
+    check(bus_can_fastmem(bus, 0x80100000u, 4, false),
+          "KSEG0 RAM alias is fastmem-eligible");
+    check(bus_can_fastmem(bus, 0xA0100000u, 4, false),
+          "KSEG1 RAM alias is fastmem-eligible");
 
     // Window stores must be visible through the LUT.
     u32 value = 0x55667788u;
-    mem_copy(bus->fastmem_base + 0x80100004u, &value, sizeof(value));
+    mem_copy(bus->fastmem_base + 0x00100004u, &value, sizeof(value));
     check(bus_read32(bus, 0x00100004u) == value,
           "window write reaches the KUSEG LUT");
     check(bus_read32(bus, 0xA0100004u) == value,
           "window write reaches the KSEG1 LUT");
 
-    // BIOS reads agree through the LUT and the window aliases.
+    // BIOS reads agree through the LUT and the physical window view.
     check(bus_read32(bus, BUS_BIOS_BASE) == bios_word,
           "BIOS load through the LUT");
-    check(*(u32*)(bus->fastmem_base + BUS_BIOS_BASE) == bios_word,
-          "BIOS load through the KUSEG view");
-    check(*(u32*)(bus->fastmem_base + 0xBFC00000u) == bios_word,
-          "BIOS load through the KSEG1 view");
+    check(*(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE) == bios_word,
+          "BIOS load through the window");
+    check(bus_can_fastmem(bus, 0xBFC00000u, 4, false),
+          "KSEG1 BIOS alias is fastmem-eligible");
 
     // A BIOS store is discarded, not written into the shared view.
     bus_write32(bus, BUS_BIOS_BASE, ~bios_word);
-    check(*(u32*)(bus->fastmem_base + BUS_BIOS_BASE) == bios_word,
+    check(*(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE) == bios_word,
           "BIOS write is discarded");
     check(bus_read32(bus, BUS_BIOS_BASE) == bios_word,
           "BIOS read after the discarded write");
 
     // With the DEV2 mirror on, the LUT and the window see the same image.
+    u32 const bios_mirror_offset =
+        BUS_BIOS_WINDOW_BASE + (0x1FF00000u - BUS_BIOS_BASE);
     bus_write32(bus, 0x1F801010u, 0x0016243Fu);
     check(bus_read32(bus, 0x1FF00000u) == bios_word,
           "BIOS mirror through the LUT");
-    check(*(u32*)(bus->fastmem_base + 0x1FF00000u) == bios_word,
+    check(*(u32*)(bus->fastmem_base + bios_mirror_offset) == bios_word,
           "BIOS mirror through the window");
 
     // Window-backed machines do not share RAM.

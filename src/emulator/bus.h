@@ -13,6 +13,14 @@ enum : u32 {
   BUS_BIOS_BASE = 0x1FC00000,
   BUS_BIOS_SIZE = 0x80000,
   BUS_BIOS_MIRROR_END = 0x20000000,
+  // Compact fastmem window: RAM mirrors start at offset 0 and BIOS mirrors
+  // follow the maximum RAM span. JIT direct accesses translate guest segment
+  // aliases to this physical-address layout.
+  BUS_BIOS_WINDOW_BASE = BUS_RAM_MIRROR_MAX,
+  BUS_IO_WINDOW_BASE =
+      BUS_BIOS_WINDOW_BASE + (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE),
+  BUS_IO_WINDOW_SIZE = 0x1000000,
+  BUS_WINDOW_SIZE = BUS_IO_WINDOW_BASE + BUS_IO_WINDOW_SIZE,
 };
 
 // Software fast path. Pages are indexed by the full virtual address, so segment
@@ -51,8 +59,9 @@ struct Bus {
   u8* bios;
   u8* scratch;
   GuestWindow* window;
-  // Host base of the 4 GiB guest window, or null when the machine uses the
-  // arena-backed buffers. Guest VA is the host offset from this base.
+  // Host base of the compact fastmem window, or null when the machine uses
+  // the arena-backed buffers. RAM is at offset 0 and BIOS mirrors follow the
+  // maximum RAM span; see BUS_BIOS_WINDOW_BASE.
   u8* fastmem_base;
 
   // Mirror extents currently applied to the window views. Cached so a rebuild

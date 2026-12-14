@@ -207,8 +207,9 @@ void emit_common(x86::Assembler& a, CachedOp const* op, u32 pc) {
 // Everything else, including a misaligned access and a BIOS store, goes to the
 // C handler so faults and device side effects keep the interpreter's order.
 // ps1_docs/system/memorymap.md
-static void emit_direct_load(x86::Assembler& a, u32 width, bool sign) {
-  x86::Mem mem = x86::ptr(x86::r12, x86::rax);
+static void emit_direct_load(x86::Assembler& a, u32 width, bool sign,
+                             x86::Gp index) {
+  x86::Mem mem = x86::ptr(x86::r12, index);
   mem.set_size(width);
   if (width <= 2) {
     if (sign) {
@@ -226,10 +227,10 @@ static void cache_read(x86::Assembler& a, JitRegCache* cache, u32 guest,
                        x86::Gp scratch);
 
 static u32 emit_direct_store(x86::Assembler& a, JitRegCache* cache,
-                             CachedOp const* op, u32 width) {
+                             CachedOp const* op, u32 width, x86::Gp index) {
   cache_read(a, cache, op->rt, x86::ecx);
   u32 offset = (u32)a.offset();
-  x86::Mem mem = x86::ptr(x86::r12, x86::rax);
+  x86::Mem mem = x86::ptr(x86::r12, index);
   mem.set_size(width);
   if (width == 1) {
     a.mov(mem, x86::cl);
@@ -504,16 +505,21 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       // the i-cache model. ps1_docs/system/memorycontrol.md
       asmjit::Label checked = a.new_label();
       asmjit::Label after = a.new_label();
+      u32 const paddr = addr & 0x1FFFFFFFu;
+      u32 const window_addr =
+          paddr < bus->ram_mirror_size
+              ? paddr
+              : BUS_BIOS_WINDOW_BASE + (paddr - BUS_BIOS_BASE);
       a.mov(x86::edx,
             x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
       a.test(x86::edx, asmjit::imm(SR_ISC));
       a.jnz(checked);
-      a.mov(x86::eax, asmjit::imm(addr));
+      a.mov(x86::eax, asmjit::imm(window_addr));
       if (is_store) {
-        emit_direct_store(a, &emit->cache, op, width);
+        emit_direct_store(a, &emit->cache, op, width, x86::eax);
       } else {
-        emit_direct_load(a, width, sign);
-        if ((addr & 0x1FFFFFFFu) < bus->ram_mirror_size) {
+        emit_direct_load(a, width, sign, x86::eax);
+        if (paddr < bus->ram_mirror_size) {
           a.add(JIT_CYCLES_REG, asmjit::imm(6));
         } else {
           emit_bios_data_cost(a);
@@ -547,48 +553,78 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
   a.jnz(slow);
 
   if (fastmem && patch && !slow_pc) {
-    // RAM is the only region whose cycle cost and side effects are safe to
-    // charge inline. Scratch and BIOS take the checked path directly (their
-    // costs are 1 and 27/33 cycles). Everything else lets the window guard
-    // fault once: the handler patches this slot, and the checked stub then
-    // applies the documented I/O or bus-error behavior. The masked filter
-    // is intentionally only a hint: a KUSEG-hole or KSEG2 address can pass
-    // it, but the direct access uses the full guest address and faults.
+    // Only RAM and BIOS have a stable backing view in the compact window.
+    // Scratchpad, I/O, and holes take the checked path directly. A generated
+    // access uses the physical window offset; a BIOS store stays checked so
+    // it reaches the discard page without a fault.
     // ps1_docs/system/memorymap.md
     asmjit::Label direct = a.new_label();
+    asmjit::Label io_check = a.new_label();
+    asmjit::Label io_direct = a.new_label();
+    asmjit::Label segment_ok = a.new_label();
+    a.mov(x86::edx, x86::eax);
+    a.shr(x86::edx, 29);
+    a.cmp(x86::edx, asmjit::imm(4));
+    a.je(segment_ok);
+    a.cmp(x86::edx, asmjit::imm(5));
+    a.je(segment_ok);
+    a.test(x86::edx, x86::edx);
+    a.jne(slow);
+    a.cmp(x86::eax, asmjit::imm(0x20000000u));
+    a.jae(slow);
+    a.bind(segment_ok);
     a.mov(x86::edx, x86::eax);
     a.and_(x86::edx, asmjit::imm(0x1FFFFFFFu));
     a.cmp(x86::edx, asmjit::imm(bus->ram_mirror_size));
     a.jb(direct);
-    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE));
-    a.jb(direct);
-    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE + 0x1000));
-    a.jb(slow);
     a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE));
-    a.jb(direct);
-    a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE + bios_span));
+    a.jb(io_check);
+    if (is_store) {
+      a.jmp(slow);
+    } else {
+      a.sub(x86::edx, asmjit::imm(BUS_BIOS_BASE));
+      a.add(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
+      a.jmp(direct);
+    }
+
+    a.bind(io_check);
+    // I/O and expansion regions stay as a guard span in the window, so the
+    // first access faults into the checked stub exactly as before.
+    a.cmp(x86::edx, asmjit::imm(0x1F000000u));
     a.jb(slow);
+    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE));
+    a.jb(io_direct);
+    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE + 0x1000u));
+    a.jb(slow);
+    a.bind(io_direct);
+    a.sub(x86::edx, asmjit::imm(0x1F000000u));
+    a.add(x86::edx, asmjit::imm(BUS_IO_WINDOW_BASE));
 
     a.bind(direct);
     if (width != 1) {
-      a.test(x86::eax, asmjit::imm(width - 1));
+      a.test(x86::edx, asmjit::imm(width - 1));
       a.jnz(slow);
     }
 
-    // The fault handler patches this slot to a jump to the stub, with rax
-    // still holding the guest address. The slot is an inert nop run on the
-    // common path; five bytes hold the patched jump.
+    // The fault handler patches this slot to a jump to the stub. The slot is
+    // an inert nop run on the common path; five bytes hold the patched jump.
     u32 slot_offset = (u32)a.offset();
     for (u32 i = 0; i < JIT_PATCH_SLOT_SIZE; i++) {
       a.nop();
     }
     u32 access_offset;
     if (is_store) {
-      access_offset = emit_direct_store(a, &emit->cache, op, width);
+      access_offset = emit_direct_store(a, &emit->cache, op, width, x86::rdx);
       a.jmp(done);
     } else {
       access_offset = (u32)a.offset();
-      emit_direct_load(a, width, sign);
+      emit_direct_load(a, width, sign, x86::rdx);
+      asmjit::Label ram_cost = a.new_label();
+      a.cmp(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
+      a.jb(ram_cost);
+      emit_bios_data_cost(a);
+      a.jmp(commit);
+      a.bind(ram_cost);
       // RAM data cost is 7 cycles; the fetch is already counted.
       a.add(JIT_CYCLES_REG, asmjit::imm(6));
       a.jmp(commit);
@@ -643,7 +679,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     a.mov(x86::edx, x86::eax);
     a.and_(x86::edx, asmjit::imm(0x1FFFFFFFu));
     if (width != 1) {
-      a.test(x86::eax, asmjit::imm(width - 1));
+      a.test(x86::edx, asmjit::imm(width - 1));
       a.jnz(slow);
     }
     a.cmp(x86::edx, asmjit::imm(bus->ram_mirror_size));
@@ -652,16 +688,19 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE));
       a.jb(slow);
       a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE + bios_span));
-      a.jb(bios_fast);
+      a.jae(slow);
+      a.sub(x86::edx, asmjit::imm(BUS_BIOS_BASE));
+      a.add(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
+      a.jmp(bios_fast);
     }
     a.jmp(slow);
 
     a.bind(ram_fast);
     if (is_store) {
-      emit_direct_store(a, &emit->cache, op, width);
+      emit_direct_store(a, &emit->cache, op, width, x86::rdx);
       a.jmp(done);
     } else {
-      emit_direct_load(a, width, sign);
+      emit_direct_load(a, width, sign, x86::rdx);
       // RAM data cost is 7 cycles; the fetch is already counted.
       a.add(JIT_CYCLES_REG, asmjit::imm(6));
       a.jmp(commit);
@@ -669,7 +708,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
 
     if (!is_store) {
       a.bind(bios_fast);
-      emit_direct_load(a, width, sign);
+      emit_direct_load(a, width, sign, x86::rdx);
       emit_bios_data_cost(a);
       a.jmp(commit);
     }

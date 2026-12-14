@@ -312,13 +312,50 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
   u32 step = ch->chcr_step ? 0xFFFFFFFCu : 4u;
   u64 words = 0;
   bool bus_error = false;
+  bool const batch_gpu =
+      to_device && step == 4 && machine->debug_trace == nullptr &&
+      machine->trace_dev == nullptr;
 
-  for (u64 i = 0; i < word_count; i++) {
-    if (++words > DMA_GPU_WORD_BUDGET) {
+  for (u64 i = 0; i < word_count;) {
+    if (words >= DMA_GPU_WORD_BUDGET) {
       bus_error = true;
       break;
     }
     if (!dma_address_in_ram(machine, addr)) {
+      bus_error = true;
+      break;
+    }
+
+    if (batch_gpu) {
+      // Feed a contiguous RAM run to the GP0 decoder in one call. The run
+      // stays inside one 2 MiB RAM wrap and the per-channel word budget.
+      u32 const ram_offset = addr & (BUS_RAM_SIZE - 1);
+      u64 const ram_run = (BUS_RAM_SIZE - ram_offset) / 4u;
+      u64 const remaining = word_count - i;
+      u64 const budget = DMA_GPU_WORD_BUDGET - words;
+      u64 run = remaining;
+      if (run > budget) {
+        run = budget;
+      }
+      if (run > ram_run) {
+        run = ram_run;
+      }
+      if (run > 4096u) {
+        run = 4096u;
+      }
+      if (run == 0) {
+        bus_error = true;
+        break;
+      }
+      gpu_gp0_write_words(&machine->gpu,
+                          (u32 const*)dma_ram_byte(machine, addr), (iz)run);
+      words += run;
+      i += run;
+      addr = (addr + (u32)run * 4u) & 0x00FFFFFFu;
+      continue;
+    }
+
+    if (++words > DMA_GPU_WORD_BUDGET) {
       bus_error = true;
       break;
     }
@@ -334,6 +371,7 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
       dma_ram_write_word(machine, addr, word);
     }
     addr = (addr + step) & 0x00FFFFFFu;
+    i++;
   }
 
   if (update_madr && !bus_error) {

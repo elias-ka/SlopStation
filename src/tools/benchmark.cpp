@@ -870,6 +870,25 @@ static bool run_transfers() {
                (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
                (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
 
+  u32* upload_src = push_array(arena, u32, TRANSFER_WORDS);
+  for (u32 i = 0; i < TRANSFER_WORDS; i++) {
+    upload_src[i] = 0x12345678u;
+  }
+  seconds = measure(9, [&] {
+    start_upload_direct(gpu);
+    gpu_gp0_write_words(gpu, upload_src, (iz)TRANSFER_WORDS);
+  });
+  std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mwords/s  {:8.1f} Mpixels/s",
+               "bulk GP0 upload", seconds,
+               (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
+               (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+  bool const bulk_ok = gpu->vram[0] == 0x5678u &&
+                       gpu->vram[GPU_VRAM_PIXELS - 1] == 0x1234u;
+  std::println("transfer bulk upload: {}", bulk_ok ? "ok" : "FAIL");
+  if (!bulk_ok) {
+    return false;
+  }
+
   seconds = measure(31, [&] {
     fill_rect(gpu, 0, 0, 512, 256);
     fill_rect(gpu, 512, 0, 512, 256);

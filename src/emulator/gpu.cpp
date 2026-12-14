@@ -1162,6 +1162,66 @@ void gpu_write(Gpu* gpu, u32 offset, u32 value, u32 width) {
 
 void gpu_gp0_write(Gpu* gpu, u32 word) { gp0_write(gpu, word); }
 
+void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count) {
+  DCHECK(gpu);
+  DCHECK(words || count == 0);
+  while (count > 0) {
+    bool const bulk = gpu->copy_active && gpu->copy_w != 0 &&
+                      gpu->copy_h != 0 && !gpu->mask_check &&
+                      !gpu->mask_set && !gpu->copy_hold_valid &&
+                      gpu->copy_remaining >= 2 &&
+                      gpu->copy_cx + 1 < gpu->copy_w;
+    if (bulk) {
+      u32 const px = gpu->copy_x + gpu->copy_cx;
+      u32 const py = gpu->copy_y + gpu->copy_cy;
+      u32 const mx = px & (GPU_VRAM_WIDTH - 1);
+      if (mx + 1 < GPU_VRAM_WIDTH) {
+        u32 run = (u32)count;
+        u32 const row_words = (gpu->copy_w - gpu->copy_cx) / 2;
+        u32 const edge_words = (GPU_VRAM_WIDTH - mx) / 2;
+        u32 const remaining_words = gpu->copy_remaining / 2;
+        if (run > row_words) {
+          run = row_words;
+        }
+        if (run > edge_words) {
+          run = edge_words;
+        }
+        if (run > remaining_words) {
+          run = remaining_words;
+        }
+        if (run > 0) {
+          iz index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH + mx;
+          mem_copy(&gpu->vram[index], words, (iz)run * (iz)sizeof(u32));
+          if (gpu->pixel_tags != nullptr) {
+            u32 const tag =
+                gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
+            u32 const tag_pair = tag | (tag << 16);
+            for (u32 i = 0; i < run; i++) {
+              mem_copy(&gpu->pixel_tags[index + i], &tag_pair,
+                       (iz)sizeof(tag_pair));
+            }
+          }
+          gpu->gpu_stats.data_words += run;
+          gpu->copy_remaining -= run * 2;
+          gpu->copy_cx += run * 2;
+          if (gpu->copy_cx >= gpu->copy_w) {
+            gpu->copy_cx -= gpu->copy_w;
+            gpu->copy_cy++;
+          }
+          if (gpu->copy_remaining == 0) {
+            gpu->copy_active = false;
+          }
+          words += run;
+          count -= (iz)run;
+          continue;
+        }
+      }
+    }
+    gp0_write(gpu, *words++);
+    count--;
+  }
+}
+
 bool gpu_step(Gpu* gpu, u32 cpu_cycles) {
   DCHECK(gpu);
 

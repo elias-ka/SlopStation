@@ -236,6 +236,9 @@ void gpu_write(Gpu* gpu, u32 offset, u32 value, u32 width);
 // Direct GP0 word entry for the DMA layer. It skips the bus register decode
 // and device trace hooks; callers must only use it when those hooks are off.
 void gpu_gp0_write(Gpu* gpu, u32 word);
+// Batched GP0 entry for a contiguous DMA run. Upload data is copied a row at
+// a time; non-upload words fall back to the ordinary command decoder.
+void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count);
 bool gpu_step(Gpu* gpu, u32 cpu_cycles);
 
 // CPU cycles until the next scanline boundary. Zero means the boundary is

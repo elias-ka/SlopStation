@@ -211,6 +211,17 @@ struct Cdrom {
   RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS> xa_queue;
 };
 
+// True when `cdrom_step` has timed state or a deliverable response to advance.
+// The per-instruction machine step uses it to skip the call while idle.
+inline bool cdrom_step_active(Cdrom const* cdrom) {
+  return cdrom->disc.present &&
+         (cdrom->command_timer != 0 || cdrom->promote_timer != 0 ||
+          cdrom->interrupt_spacing != 0 || cdrom->seeking || cdrom->reading ||
+          (cdrom->cause == CDROM_CAUSE_NONE &&
+           (cdrom->pending_count != 0 || cdrom->drive_pending_count != 0 ||
+            cdrom->busy)));
+}
+
 void cdrom_init(Cdrom* cdrom, Disc const* disc, ConsoleRegion region);
 void cdrom_reset(Cdrom* cdrom);
 u32 cdrom_read(Cdrom* cdrom, u32 offset, u32 width);

@@ -14,6 +14,14 @@ static bool watch_contains(u32 const* watch_pc, iz watch_count, u32 addr) {
 
 static void set_writes(CachedOp* op, u32 reg) { op->writes_reg = (u8)reg; }
 
+// Mix the 64 KiB page number into the direct-mapped slot index so low-RAM
+// blocks (always at page-relative offset) do not collide systematically with
+// normal RAM blocks at the same low 16 address bits. A multiplicative hash
+// keeps the lookup to one multiply and a shift.
+static u32 block_cache_index(u32 pc) {
+  return (pc * 0x9E3779B1u) >> 18;
+}
+
 // Classifies one instruction into a cached op. Operand fields are copied, the
 // immediate/target/command is precomputed into `aux`, and the block builder is
 // told whether the instruction ends the block.
@@ -542,7 +550,7 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
 
 static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
                                      u32 const* watch_pc, iz watch_count) {
-  CachedBlock* block = &cache->blocks[(pc >> 2) & (BLOCK_CACHE_BLOCKS - 1)];
+  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->jit_span_rx != nullptr && cache->jit != nullptr &&
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
@@ -712,11 +720,11 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   DCHECK(cache->blocks);
   DCHECK(bus);
 
-  CachedBlock* block = &cache->blocks[(pc >> 2) & (BLOCK_CACHE_BLOCKS - 1)];
+  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->pc == pc && block->map_generation == bus->map_generation &&
       block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
     bool stale = block->generation != bus->code_generation || cache->paranoid;
-    if (!stale && block->low_ram != 0) {
+    if (!stale && (pc & 0x1F0000u) == 0 && block->low_ram != 0) {
       // Kernel-patched low RAM can change without a guest cache flush.
       // Compare the cached words directly against the RAM backing; a block
       // never crosses the 64 KiB low-RAM boundary.

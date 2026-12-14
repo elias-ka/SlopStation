@@ -1536,11 +1536,6 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
   a.jz(slow_chain);
   a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
   a.jne(slow_chain);
-  // Low-RAM blocks validate a per-line store token in the resolver before
-  // they can be entered, so they never take the unvalidated chain fast path.
-  a.cmp(x86::byte_ptr(x86::rcx, offsetof(CachedBlock, low_ram)),
-        asmjit::imm(0));
-  a.jne(slow_chain);
   // The successor must have been built under the current mapping; its
   // direct accesses bake mirror/BIOS immediates from compile time.
   a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
@@ -1860,8 +1855,11 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
 
   // Publish the chain entry only after every allocation and capacity check
   // succeeds. A rejected block keeps a null chain entry so the generated
-  // code cannot jump into a released span.
-  block->jit_chain_entry = (u8*)span.rx() + emit.chain_offset;
+  // code cannot jump into a released span. Low-RAM blocks are never chain
+  // targets: the C resolver must revalidate their words through the cache
+  // lookup before entering the root entry.
+  block->jit_chain_entry =
+      block->low_ram != 0 ? nullptr : (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;
   for (u32 i = 0; i < emit.count; i++) {

@@ -1288,8 +1288,11 @@ static void test_block_build() {
   check(bios_block != nullptr && bios_block->pc == 0xBFC00000u,
         "bios fetch is cached");
 
-  u32 watch = pc + 4;
-  block = code_cache_lookup(cache, bus, pc, &watch, 1);
+  u32 watch_pc = 0x00100080;
+  bus_write32(bus, watch_pc + 0, 0x24080003);
+  bus_write32(bus, watch_pc + 4, 0x24090004);
+  u32 watch = watch_pc + 4;
+  block = code_cache_lookup(cache, bus, watch_pc, &watch, 1);
   check(block != nullptr && block->count == 1, "watch pc stops the block");
 
   u32 long_pc = 0x00100400;
@@ -1870,7 +1873,8 @@ static void test_jit_hot_threshold() {
 
   reset_cpu_for_program(machine, pc);
   CpuWatch watch{};
-  cpu_run_until(&machine->cpu, bus, cache, 20, watch);
+  cpu_run_until(&machine->cpu, bus, cache,
+                (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u, watch);
   check(block->hot >= BLOCK_JIT_HOT_THRESHOLD,
         "hot threshold counter reaches the limit");
   check(block->jit_state == JitState::Compiled, "hot threshold block compiles");
@@ -1892,8 +1896,9 @@ static void test_jit_generation_flush() {
   check(block != nullptr && block->count == 2, "generation flush block built");
 
   cache->jit = jit_create(machine->persistent);
+  u64 const hot_budget = (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u;
   reset_cpu_for_program(machine, pc);
-  cpu_run_until(&machine->cpu, bus, cache, 20, {});
+  cpu_run_until(&machine->cpu, bus, cache, hot_budget, {});
   check(block->jit_state == JitState::Compiled,
         "generation flush block compiled");
 
@@ -1914,7 +1919,8 @@ static void test_jit_generation_flush() {
         "changed words reset the JIT state");
 
   // A mapping change discards compiled code even when the words are unchanged.
-  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 20, {});
+  cpu_run_until(&machine->cpu, bus, cache,
+                machine->cpu.cycles_total + hot_budget, {});
   check(block->jit_state == JitState::Compiled,
         "block recompiles after the change");
   bus_set_ram_mirror_size(bus, BUS_RAM_SIZE);
@@ -1949,7 +1955,10 @@ static void test_debugger_write_invalidates_jit() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "debugger write JIT created");
   reset_cpu_for_program(machine, pc);
-  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 200, {});
+  cpu_run_until(&machine->cpu, bus, cache,
+                machine->cpu.cycles_total +
+                    (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u,
+                {});
   check(block->jit_state == JitState::Compiled,
         "debugger write block compiled first");
   check(machine->cpu.gpr[8] == 3, "original words execute before the patch");
@@ -1980,14 +1989,14 @@ static void test_jit_span_reclaim_churn() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  // Two loop blocks hashing to the same cache slot: pc and pc + 64 KiB
-  // differ by BLOCK_CACHE_BLOCKS words (ps1_docs/system/memorymap.md).
+  // Two loop blocks hashing to the same cache slot under the multiplicative
+  // slot hash.
   u32 pc_a = 0x00100000;
   bus_write32(bus, pc_a + 0, 0x25080001); // addiu t0, t0, 1
   write_jump(machine, pc_a + 4, pc_a);
   bus_write32(bus, pc_a + 8, 0); // delay-slot nop
 
-  u32 pc_b = 0x00110000;
+  u32 pc_b = 0x00105584;
   bus_write32(bus, pc_b + 0, 0x3C091F80); // lui t1, 0x1F80
   bus_write32(bus, pc_b + 4, 0x35291070); // ori t1, t1, 0x1070
   bus_write32(bus, pc_b + 8,
@@ -2001,7 +2010,9 @@ static void test_jit_span_reclaim_churn() {
   for (int round = 0; round < 24; round++) {
     u32 pc = (round % 2 == 0) ? pc_a : pc_b;
     reset_cpu_for_program(machine, pc);
-    cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total + 120,
+    cpu_run_until(&machine->cpu, bus, cache,
+                  machine->cpu.cycles_total +
+                      (u64)BLOCK_JIT_HOT_THRESHOLD * 16u + 100u,
                   {});
     CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
     check(block != nullptr && block->pc == pc,

@@ -1944,17 +1944,21 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     // The interrupt check happens before the block's first instruction.
     // EPC must identify that instruction, not the last one from the
-    // previous block. Clear the previous block's exception flag first so a
-    // no-interrupt check cannot re-enter this loop on stale state now that
-    // the exception vector itself is cacheable, and charge the interrupted
-    // fetch the same way cpu_step does.
-    cpu->current_pc = cpu->pc;
-    cpu->cycles = bus_fetch_cycles(bus, cpu->pc);
-    cpu->exception_taken = false;
-    check_interrupt(cpu, bus);
-    if (cpu->exception_taken) {
-      cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
-      continue;
+    // previous block. Only take the exception path when an enabled source is
+    // pending; it charges the interrupted fetch (and any interrupt-time GTE
+    // command) the same way cpu_step does.
+    u32 const sr = cpu->cop0[COP0_SR];
+    u32 const cause = cpu->cop0[COP0_CAUSE];
+    u32 const irq_mask = sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2);
+    if ((sr & SR_IEC) && (cause & irq_mask)) {
+      cpu->current_pc = cpu->pc;
+      cpu->cycles = 0;
+      check_interrupt(cpu, bus);
+      if (cpu->exception_taken) {
+        cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
+        cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+        continue;
+      }
     }
 
     // Compile a block only after it proves hot. The interpreter remains the

@@ -1015,7 +1015,10 @@ void gpu_apply_region(Gpu* gpu, ConsoleRegion region) {
 // belong to different commands. ps1_docs/gpu/display-control-commands-gp1.md
 union Gp1ParamBits {
   u32 value;
-  BitField<1, 9, u32> display_start_x; // bit 0 of the range word is dropped
+  // GP1(05h): X is a 10-bit halfword address in bits 0-9; Y is bits 10-18
+  // (bits 10-19 on a 2 MB v2 GPU, beyond this 1 MB model's range).
+  // ps1_docs/gpu/display-control-commands-gp1.md
+  BitField<0, 10, u32> display_start_x;
   BitField<10, 9, u32> display_start_y;
   BitField<0, 12, u32> display_h_start;
   BitField<12, 12, u32> display_h_end;

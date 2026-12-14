@@ -618,6 +618,10 @@ vertical range.
 - **WHEN** the horizontal resolution is 320 pixels and the range spans 320 pixels
 - **THEN** the derived width is 320
 
+#### Scenario: Display start X is a halfword address
+- **WHEN** `GP1(05)` sets the display start X to 512
+- **THEN** the first displayed halfword is VRAM X=512, using the full 10-bit field, not X=256
+
 ### Requirement: 15bpp display pixels map to RGB555
 
 Each 15bpp display pixel SHALL map its low 15 bits to 5-bit red, green, and

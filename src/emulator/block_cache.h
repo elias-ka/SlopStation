@@ -174,12 +174,16 @@ struct CachedBlock {
   // Stable across registry compaction; used to retire the span on eviction.
   void* jit_span_rx;
   // Last resolved successor for the block-end fast path. The tag is checked
-  // by generated code so a reused block slot cannot be entered.
+  // by generated code so a reused block slot cannot be entered. The
+  // interpreter's block runner uses `chain_block` the same way when no JIT
+  // backend is attached, so both paths validate the target's PC and
+  // generations before entering it.
   u32 jit_next_pc;
-  CachedBlock* jit_next_block;
   u16 hot;
   JitState jit_state;
   u8 jit_pad[1];
+  CachedBlock* jit_next_block;
+  CachedBlock* chain_block;
 };
 
 static_assert(sizeof(CachedBlock) == 448, "CachedBlock packing changed size");

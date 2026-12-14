@@ -4,6 +4,61 @@
 
 static inline u32 get_gpr(Cpu* cpu, u32 index) { return cpu->gpr[index]; }
 
+// Cached interrupt predicate: nonzero when SR.IEC is set and a masked pending
+// CAUSE bit is set. Keeping the result in the CPU turns an idle block-entry
+// check into one load and a branch.
+static inline u32 irq_pending_from_cpu(Cpu const* cpu) {
+  u32 sr = cpu->cop0[COP0_SR];
+  if ((sr & SR_IEC) == 0) {
+    return 0;
+  }
+  u32 mask = sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2);
+  return cpu->cop0[COP0_CAUSE] & mask;
+}
+
+static inline void refresh_irq_pending(Cpu* cpu) {
+  cpu->irq_pending = irq_pending_from_cpu(cpu);
+}
+
+bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
+  DCHECK(slots);
+  if (count > (iz)(CPU_WATCH_HASH_SLOTS / 2)) {
+    return false;
+  }
+  mem_zero(slots, (iz)(CPU_WATCH_HASH_SLOTS * sizeof(u32)));
+  for (iz i = 0; i < count; i++) {
+    u32 entry = pc[i] | 1u;
+    u32 slot = (pc[i] * 0x9E3779B1u) >> 26;
+    while (slots[slot] != 0) {
+      slot = (slot + 1u) & (CPU_WATCH_HASH_SLOTS - 1u);
+    }
+    slots[slot] = entry;
+  }
+  return true;
+}
+
+static inline bool watch_hit(CpuWatch const& watch, u32 pc) {
+  if (watch.hash != nullptr) {
+    u32 slot = (pc * 0x9E3779B1u) >> 26;
+    for (;;) {
+      u32 entry = watch.hash[slot];
+      if (entry == 0) {
+        return false;
+      }
+      if (entry == (pc | 1u)) {
+        return true;
+      }
+      slot = (slot + 1u) & (CPU_WATCH_HASH_SLOTS - 1u);
+    }
+  }
+  for (iz i = 0; i < watch.count; i++) {
+    if (watch.pc[i] == pc) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static inline void set_gpr(Cpu* cpu, u32 index, u32 value) {
   if (index != 0) {
     cpu->gpr[index] = value;
@@ -45,6 +100,7 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   // ps1_docs/cpu/cpuspecifications.md (SR bit table)
   u32 sr = cpu->cop0[COP0_SR];
   cpu->cop0[COP0_SR] = (sr & ~0x3Fu) | ((sr & 0x0Fu) << 2);
+  refresh_irq_pending(cpu);
 
   cpu->pc = CPU_EXCEPTION_VECTOR;
   cpu->next_pc = CPU_EXCEPTION_VECTOR + 4;
@@ -804,8 +860,12 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
       u32 cause = cpu->cop0[COP0_CAUSE];
       cpu->cop0[COP0_CAUSE] = (cause & ~(CAUSE_IP0 | CAUSE_IP1)) |
                               (get_gpr(cpu, f.rt) & (CAUSE_IP0 | CAUSE_IP1));
+      refresh_irq_pending(cpu);
     } else if (f.rd != COP0_PRID) {
       cpu->cop0[f.rd] = get_gpr(cpu, f.rt);
+      if (f.rd == COP0_SR) {
+        refresh_irq_pending(cpu);
+      }
     }
     break;
   case 8: {
@@ -822,6 +882,7 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
     if (f.funct == 0x10) {
       u32 sr = cpu->cop0[COP0_SR];
       cpu->cop0[COP0_SR] = (sr & ~0x0Fu) | ((sr >> 2) & 0x0Fu);
+      refresh_irq_pending(cpu);
     } else {
       take_exception(cpu, EXC_RI, 0);
     }
@@ -1504,6 +1565,17 @@ static SLOP_FORCEINLINE void block_state_store(Cpu* cpu,
   cpu->branch_taken = state->branch_taken;
 }
 
+// Writes resident block state back to Cpu and clears the delay-slot bit that
+// describes the just-executed instruction, matching cpu_run_block's exit.
+static SLOP_FORCEINLINE void block_state_flush(Cpu* cpu, BlockState const* state,
+                                              bool* live) {
+  if (*live) {
+    block_state_store(cpu, state);
+    cpu->in_delay_slot = false;
+    *live = false;
+  }
+}
+
 static SLOP_FORCEINLINE void state_set_gpr(Cpu* cpu, BlockState* state,
                                           u32 index, u32 value) {
   if (index != 0) {
@@ -1707,52 +1779,57 @@ static SLOP_FORCEINLINE void block_finish_local(Cpu* cpu, BlockState* state,
   state->previous_load.valid = false;
 }
 
+// Runs one block's ops against `state`, whose pc/next_pc/current_pc describe
+// the block entry (architectural pc = block->pc, next_pc = block->pc + 4).
+// Returns true when the block stopped on an exception or an immediate device
+// boundary, with `state` reloaded from the architectural CPU. The caller owns
+// the state load/store so a chained runner can keep it resident across blocks.
 template <bool SideExit>
-static u32 cpu_run_block_impl(Cpu* cpu, Bus* bus, CachedBlock const* block) {
-  u64 start = cpu->cycles_total;
-  BlockState state;
-  block_state_load(&state, cpu);
-  state.exception_taken = false;
+static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
+                          BlockState* state) {
+  state->exception_taken = false;
   bool stopped = false;
+  bool cold_stop = false;
 
   for (u8 i = 0; i < block->count; i++) {
     CachedOp const* op = &block->ops[i];
 
     if ((op->flags & BLOCK_OP_LOCAL) != 0) [[likely]] {
-      state.delay_next = false;
-      PendingLoad previous = state.pending_load;
-      state.pending_load.valid = false;
-      state.previous_load = previous;
-      state.pc = state.next_pc;
-      state.next_pc = state.pc + 4;
-      state.written_mask = 0;
+      state->delay_next = false;
+      PendingLoad previous = state->pending_load;
+      state->pending_load.valid = false;
+      state->previous_load = previous;
+      state->pc = state->next_pc;
+      state->next_pc = state->pc + 4;
+      state->written_mask = 0;
 
-      block_execute_local(cpu, op, &state, block->pc + 4u * i);
-      block_finish_local(cpu, &state, previous);
-      state.cycles_total += (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1;
+      block_execute_local(cpu, op, state, block->pc + 4u * i);
+      block_finish_local(cpu, state, previous);
+      state->cycles_total += (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1;
     } else {
       // The existing handler switch performs its own per-op bookkeeping
       // and must see the state left by the previous local op.
-      block_state_store(cpu, &state);
+      block_state_store(cpu, state);
       if (step_cached_op(cpu, bus, block, i)) {
-        block_state_load(&state, cpu);
+        block_state_load(state, cpu);
         stopped = true;
+        cold_stop = true;
         break;
       }
-      block_state_load(&state, cpu);
+      block_state_load(state, cpu);
     }
 
     if constexpr (SideExit) {
-      if ((op->flags & BLOCK_OP_SIDE_EXIT) != 0 && state.branch_taken) {
+      if ((op->flags & BLOCK_OP_SIDE_EXIT) != 0 && state->branch_taken) {
         u32 target = block->ops[i - 1].aux;
-        state.pc = target;
-        state.next_pc = target + 4;
-        state.current_pc = block->pc + 4u * i;
+        state->pc = target;
+        state->next_pc = target + 4;
+        state->current_pc = block->pc + 4u * i;
         if ((op->flags & BLOCK_OP_LOCAL) != 0) {
-          state.cycles = op->fetch_cycles;
+          state->cycles = op->fetch_cycles;
         }
-        state.delay_next = false;
-        state.in_delay_slot = false;
+        state->delay_next = false;
+        state->in_delay_slot = false;
         stopped = true;
         break;
       }
@@ -1760,11 +1837,29 @@ static u32 cpu_run_block_impl(Cpu* cpu, Bus* bus, CachedBlock const* block) {
   }
 
   if (!stopped && block->count != 0) {
-    state.current_pc = block->pc + 4u * (u32)(block->count - 1);
+    state->current_pc = block->pc + 4u * (u32)(block->count - 1);
     if ((block->ops[block->count - 1].flags & BLOCK_OP_LOCAL) != 0) {
-      state.cycles = block->ops[block->count - 1].fetch_cycles;
+      state->cycles = block->ops[block->count - 1].fetch_cycles;
     }
   }
+  return cold_stop;
+}
+
+static SLOP_FORCEINLINE bool block_run_ops_dispatch(Cpu* cpu, Bus* bus,
+                                                    CachedBlock const* block,
+                                                    BlockState* state) {
+  if (block->side_exit_count != 0) {
+    return block_run_ops<true>(cpu, bus, block, state);
+  }
+  return block_run_ops<false>(cpu, bus, block, state);
+}
+
+template <bool SideExit>
+static u32 cpu_run_block_impl(Cpu* cpu, Bus* bus, CachedBlock const* block) {
+  u64 start = cpu->cycles_total;
+  BlockState state;
+  block_state_load(&state, cpu);
+  block_run_ops<SideExit>(cpu, bus, block, &state);
 
   // The delay-slot bit describes the instruction just executed, not the next
   // fetch. A block always includes its branch's slot, so the next fetch is a
@@ -1817,6 +1912,126 @@ static void cpu_step_timed(Cpu* cpu, Bus* bus, ExecutionStats* stats) {
                start_cycles, cpu, bus, pc);
 }
 
+// Interpreter-only scheduled loop. Consecutive cacheable blocks keep their
+// architectural state in a stack-local BlockState instead of writing it back
+// to Cpu and reloading it at every block boundary. Cpu is synchronized before
+// a single-step instruction, an interrupt check, a watch stop, or a return,
+// and cold ops inside a block still synchronize through step_cached_op.
+static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
+                                  u64 deadline, CpuWatch watch) {
+  DCHECK(cpu);
+  DCHECK(bus);
+  DCHECK(cache);
+  refresh_irq_pending(cpu);
+  u32 const code_gen = bus->code_generation;
+  u32 const map_gen = bus->map_generation;
+  u8 const trace = cache->trace ? 1 : 0;
+  CachedBlock* previous = nullptr;
+  BlockState state{};
+  bool state_live = false;
+
+  for (;;) {
+    if ((state_live ? state.cycles_total : cpu->cycles_total) >= deadline) {
+      break;
+    }
+    u32 pc = state_live ? state.pc : cpu->pc;
+    if (watch_hit(watch, pc)) {
+      if (watch.ack != nullptr && *watch.ack) {
+        *watch.ack = false;
+      } else {
+        block_state_flush(cpu, &state, &state_live);
+        return CpuRunStop::WatchPc;
+      }
+    }
+
+    // Continuing from a completed block leaves the state normalized: pc is
+    // the next instruction, next_pc is pc + 4, and no delay slot is pending.
+    // The block cache entry is checked against the run's generations, so a
+    // predicted successor also skips the fetch-eligibility lookup.
+    CachedBlock* block = nullptr;
+    if (state_live && previous != nullptr) {
+      CachedBlock* predicted = previous->chain_block;
+      if (predicted != nullptr && predicted->pc == pc &&
+          predicted->generation == code_gen &&
+          predicted->map_generation == map_gen &&
+          predicted->count != 0 && predicted->trace == trace) {
+        block = predicted;
+      }
+    }
+    if (block == nullptr) {
+      // A delay-slot entry, a non-linear successor, or a non-cacheable fetch
+      // uses the exact single-step path.
+      bool single_step;
+      if (state_live) {
+        single_step = state.in_delay_slot || state.next_pc != pc + 4;
+      } else {
+        single_step = cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4;
+      }
+      if (!single_step && !bus_fetch_is_cacheable(bus, pc)) {
+        single_step = true;
+      }
+      if (single_step) {
+        block_state_flush(cpu, &state, &state_live);
+        previous = nullptr;
+        cpu_step(cpu, bus);
+        if (bus->immediate) {
+          return CpuRunStop::Immediate;
+        }
+        continue;
+      }
+      block = code_cache_lookup(cache, bus, pc, watch.pc, watch.count);
+      if (block == nullptr) {
+        block_state_flush(cpu, &state, &state_live);
+        previous = nullptr;
+        cpu_step(cpu, bus);
+        if (bus->immediate) {
+          return CpuRunStop::Immediate;
+        }
+        continue;
+      }
+    }
+    if (previous != nullptr && previous->chain_block != block) {
+      previous->chain_block = block;
+    }
+    previous = block;
+
+    // The interrupt check happens before the block's first instruction.
+    // EPC must identify that instruction, not the last one from the
+    // previous block.
+    if (cpu->irq_pending != 0) {
+      block_state_flush(cpu, &state, &state_live);
+      cpu->current_pc = pc;
+      check_interrupt(cpu, bus);
+      if (cpu->exception_taken) {
+        previous = nullptr;
+        continue;
+      }
+    }
+
+    if (!state_live) {
+      block_state_load(&state, cpu);
+      state_live = true;
+    }
+    if (block_run_ops_dispatch(cpu, bus, block, &state)) {
+      // Exception or device boundary: the block stopped early with the state
+      // synced back through the cold op. Let the scheduler-style loop handle
+      // the next fetch.
+      block_state_flush(cpu, &state, &state_live);
+      previous = nullptr;
+      if (bus->immediate) {
+        return CpuRunStop::Immediate;
+      }
+      continue;
+    }
+    // The delay-slot bit describes the instruction just executed, not the
+    // next fetch, matching cpu_run_block's exit state.
+    state.in_delay_slot = false;
+  }
+
+  block_state_flush(cpu, &state, &state_live);
+  return CpuRunStop::Budget;
+}
+
 CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
                          CpuWatch watch) {
   DCHECK(cpu);
@@ -1839,6 +2054,13 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       stats->scheduler_ticks += total > attributed ? total - attributed : 0;
     }
   });
+
+  // The JIT-off, unprofiled path is the common headless and game-interpreter
+  // configuration: run consecutive cached blocks with resident state.
+  if (stats == nullptr && cache->enabled && cache->jit == nullptr &&
+      !cache->paranoid) {
+    return cpu_run_chained(cpu, bus, cache, deadline, watch);
+  }
 
   // A guest flush, mapping change, reset, or host load retires compiled code.
   // A pure flush keeps a block and its patched callsites when the words and
@@ -1896,16 +2118,12 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
   });
   cache->jit_watch_pc = watch.pc;
   cache->jit_watch_count = watch.count;
+  refresh_irq_pending(cpu);
+  bool const chain_blocks = cache->jit == nullptr && !cache->paranoid;
+  CachedBlock* previous = nullptr;
 
   while (cpu->cycles_total < deadline) {
-    bool observed = false;
-    for (iz i = 0; i < watch.count; i++) {
-      if (watch.pc[i] == cpu->pc) {
-        observed = true;
-        break;
-      }
-    }
-    if (observed) {
+    if (watch_hit(watch, cpu->pc)) {
       if (watch.ack != nullptr && *watch.ack) {
         *watch.ack = false;
       } else {
@@ -1916,6 +2134,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     // A delay-slot entry, a non-linear successor, or a non-RAM fetch uses
     // the exact single-step path.
     if (!cache->enabled) {
+      previous = nullptr;
       cpu_step_timed(cpu, bus, stats);
       if (bus->immediate) {
         return CpuRunStop::Immediate;
@@ -1925,6 +2144,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     if (cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4 ||
         !bus_fetch_is_cacheable(bus, cpu->pc)) {
+      previous = nullptr;
       cpu_step_timed(cpu, bus, stats);
       if (bus->immediate) {
         return CpuRunStop::Immediate;
@@ -1932,23 +2152,44 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       continue;
     }
 
-    CachedBlock* block =
-        code_cache_lookup(cache, bus, cpu->pc, watch.pc, watch.count);
+    CachedBlock* block = nullptr;
+    if (chain_blocks && previous != nullptr) {
+      CachedBlock* predicted = previous->chain_block;
+      if (predicted != nullptr && predicted->pc == cpu->pc &&
+          predicted->generation == bus->code_generation &&
+          predicted->map_generation == bus->map_generation &&
+          predicted->count != 0 &&
+          predicted->trace == (cache->trace ? 1 : 0)) {
+        block = predicted;
+      }
+    }
+    if (block == nullptr) {
+      block = code_cache_lookup(cache, bus, cpu->pc, watch.pc, watch.count);
+    }
     if (!block) {
+      previous = nullptr;
       cpu_step_timed(cpu, bus, stats);
       if (bus->immediate) {
         return CpuRunStop::Immediate;
       }
       continue;
     }
+    if (chain_blocks && previous != nullptr &&
+        previous->chain_block != block) {
+      previous->chain_block = block;
+    }
+    previous = block;
 
     // The interrupt check happens before the block's first instruction.
     // EPC must identify that instruction, not the last one from the
     // previous block.
-    cpu->current_pc = cpu->pc;
-    check_interrupt(cpu, bus);
-    if (cpu->exception_taken) {
-      continue;
+    if (cpu->irq_pending != 0) {
+      cpu->current_pc = cpu->pc;
+      check_interrupt(cpu, bus);
+      if (cpu->exception_taken) {
+        previous = nullptr;
+        continue;
+      }
     }
 
     // Compile a block only after it proves hot. The interpreter remains the

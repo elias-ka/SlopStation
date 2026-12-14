@@ -124,6 +124,7 @@ struct Machine {
   void* debug_trace_ctx;
   u32 watch_pc[MACHINE_WATCH_COUNT];
   iz watch_count;
+  u32 watch_hash[CPU_WATCH_HASH_SLOTS];
   u64 gpu_last_cycle;
   u64 slow_last_cycle;
   u64 dma_last_cycle;

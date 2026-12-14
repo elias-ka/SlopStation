@@ -98,6 +98,12 @@ struct Cpu {
   // Registers written by the instruction being executed. A pending load to a
   // written register is discarded instead of committed at end of step.
   u32 written_mask;
+  // Cached result of the block-entry interrupt predicate (SR.IEC && masked
+  // CAUSE bit). Refreshed wherever SR or CAUSE can change in a guest step:
+  // reset, mtc0 SR/CAUSE, rfe, exception entry, and run entry (external
+  // debugger or host writes). The block scheduler pays one load and branch
+  // instead of recomputing the predicate per block.
+  u32 irq_pending;
 
   bool in_delay_slot;
   bool delay_next;
@@ -123,7 +129,19 @@ struct CpuWatch {
   // Set by the caller after it has observed the current watch PC. The next
   // run then executes that instruction instead of returning again.
   bool* ack;
+  // Optional open-addressed set over the watch PCs, built by
+  // `cpu_watch_hash_build`. Entries are `pc | 1` (watch PCs are word-aligned)
+  // and zero is empty. Null falls back to scanning the array.
+  u32 const* hash;
 };
+
+// Watch-set table size. The machine registers at most 16 observation PCs, so
+// the table stays below half full and the average probe is one slot.
+enum : u32 { CPU_WATCH_HASH_SLOTS = 64 };
+
+// Builds `slots` from `pc`/`count`. Returns false when the list is longer than
+// the table can hold at a 50% load factor; callers then keep the linear scan.
+bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots);
 
 struct CodeCache;
 struct CachedBlock;

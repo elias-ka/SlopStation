@@ -534,6 +534,8 @@ bool machine_add_watch_pc(Machine* machine, u32 pc) {
     return false;
   }
   machine->watch_pc[machine->watch_count++] = pc;
+  CHECK(cpu_watch_hash_build(machine->watch_pc, machine->watch_count,
+                             machine->watch_hash));
   return true;
 }
 
@@ -1018,7 +1020,8 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
 
   u64 start = machine->cpu.cycles_total;
   u64 end = start + cycle_limit;
-  CpuWatch watch{machine->watch_pc, machine->watch_count, &machine->watch_ack};
+  CpuWatch watch{machine->watch_pc, machine->watch_count, &machine->watch_ack,
+                machine->watch_hash};
 
   for (;;) {
     u64 now = machine->cpu.cycles_total;

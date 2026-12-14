@@ -1944,10 +1944,16 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     // The interrupt check happens before the block's first instruction.
     // EPC must identify that instruction, not the last one from the
-    // previous block.
+    // previous block. Clear the previous block's exception flag first so a
+    // no-interrupt check cannot re-enter this loop on stale state now that
+    // the exception vector itself is cacheable, and charge the interrupted
+    // fetch the same way cpu_step does.
     cpu->current_pc = cpu->pc;
+    cpu->cycles = bus_fetch_cycles(bus, cpu->pc);
+    cpu->exception_taken = false;
     check_interrupt(cpu, bus);
     if (cpu->exception_taken) {
+      cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
       continue;
     }
 

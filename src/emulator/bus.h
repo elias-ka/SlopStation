@@ -10,6 +10,13 @@ enum : u32 {
   BUS_RAM_MIRROR_MAX = 0x1000000,
   BUS_SCRATCH_BASE = 0x1F800000,
   BUS_SCRATCH_SIZE = 0x400,
+  // Kernel patches the first 64 KiB of main RAM without flushing the code
+  // cache, so cached blocks there are invalidated by tracking stores per
+  // 128-byte line instead of relying on the guest flush contract.
+  BUS_LOW_RAM_SIZE = 0x10000,
+  BUS_LOW_RAM_LINE_SHIFT = 7,
+  BUS_LOW_RAM_LINE_SIZE = 1u << BUS_LOW_RAM_LINE_SHIFT,
+  BUS_LOW_RAM_LINES = BUS_LOW_RAM_SIZE >> BUS_LOW_RAM_LINE_SHIFT,
   BUS_BIOS_BASE = 0x1FC00000,
   BUS_BIOS_SIZE = 0x80000,
   BUS_BIOS_MIRROR_END = 0x20000000,
@@ -77,6 +84,10 @@ struct Bus {
   u8* page_cycles;
   u8* discard_page;
   u8 bios_cycles;
+  // Bumped by every guest store (bus or DMA) that lands in low RAM. Cached
+  // low-RAM blocks record the token of the lines they cover and revalidate on
+  // a mismatch. ps1_docs/cpu/cpuspecifications.md
+  u32 low_ram_line_generation[BUS_LOW_RAM_LINES];
 
   Region io[16];
   iz io_count;
@@ -140,9 +151,20 @@ bool bus_fetch_is_ram(Bus const* bus, u32 addr);
 // alias or mirror. The ROM is read-only, so these fetches are cacheable.
 bool bus_fetch_is_bios(Bus const* bus, u32 addr);
 
-// True when the fetch address may back a cached block: main RAM above the low
-// 64 KiB or read-only BIOS ROM. This is also the JIT eligibility predicate.
+// True when the fetch address is the kernel-patched first 64 KiB of main RAM.
+bool bus_fetch_is_low_ram(Bus const* bus, u32 addr);
+
+// True when the fetch address may back a cached block: main RAM (including the
+// low 64 KiB, which invalidates on writes) or read-only BIOS ROM. This is also
+// the JIT eligibility predicate.
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr);
+
+// Records a guest store into main RAM. Low-RAM stores advance the affected
+// cache-line generation so cached blocks over patched code are revalidated.
+void bus_note_ram_write(Bus* bus, u32 addr);
+
+// Generation token over the low-RAM lines covered by a cached block.
+u32 bus_low_ram_token(Bus const* bus, u32 pc, u32 count);
 
 // Guest-window accessors. `bus_can_fastmem` is true only when the window maps
 // the exact bytes and the checked path would not need a fault or device side

@@ -428,6 +428,9 @@ static void bus_write(Bus* bus, u32 addr, u32 value) {
   if (page) [[likely]] {
     DCHECK((addr & (Width - 1u)) == 0);
     store_value<Width>(page + (addr & BUS_PAGE_MASK), value);
+    if ((addr & 0x1F0000u) == 0 && page != bus->discard_page) [[unlikely]] {
+      bus_note_ram_write(bus, addr);
+    }
     return;
   }
   bus_write_slow<Width>(bus, addr, value);
@@ -479,8 +482,42 @@ bool bus_fetch_is_bios(Bus const* bus, u32 addr) {
   return page_in_region(page, bus->bios, BUS_BIOS_SIZE);
 }
 
+bool bus_fetch_is_low_ram(Bus const* bus, u32 addr) {
+  DCHECK(bus);
+  if ((addr & 3u) != 0) {
+    return false;
+  }
+  // The first 64 KiB of RAM is exactly the first 64 KiB page.
+  return bus->read_page[addr >> BUS_PAGE_SHIFT] == bus->ram;
+}
+
+u32 bus_low_ram_token(Bus const* bus, u32 pc, u32 count) {
+  DCHECK(bus);
+  DCHECK(count > 0);
+  DCHECK(bus_fetch_is_low_ram(bus, pc));
+  u32 first = (pc & (BUS_LOW_RAM_SIZE - 1u)) >> BUS_LOW_RAM_LINE_SHIFT;
+  u32 last = ((pc & (BUS_LOW_RAM_SIZE - 1u)) + 4u * (count - 1u)) >>
+             BUS_LOW_RAM_LINE_SHIFT;
+  DCHECK(first < BUS_LOW_RAM_LINES && last < BUS_LOW_RAM_LINES);
+  u32 token = bus->low_ram_line_generation[first];
+  if (last != first) {
+    token += bus->low_ram_line_generation[last];
+  }
+  return token;
+}
+
+void bus_note_ram_write(Bus* bus, u32 addr) {
+  DCHECK(bus);
+  if ((addr & 0x1F0000u) != 0) {
+    return;
+  }
+  u32 line = (addr >> BUS_LOW_RAM_LINE_SHIFT) & (BUS_LOW_RAM_LINES - 1u);
+  bus->low_ram_line_generation[line]++;
+}
+
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr) {
-  return bus_fetch_is_ram(bus, addr) || bus_fetch_is_bios(bus, addr);
+  return bus_fetch_is_ram(bus, addr) || bus_fetch_is_low_ram(bus, addr) ||
+         bus_fetch_is_bios(bus, addr);
 }
 
 u8* bus_fastmem_base(Bus const* bus) {

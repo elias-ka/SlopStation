@@ -242,6 +242,21 @@ static u32 emit_direct_store(x86::Assembler& a, JitRegCache* cache,
   return offset;
 }
 
+// Direct JIT stores bypass bus_write, so they advance the low-RAM line
+// generation themselves when the physical window offset lands in the first
+// 64 KiB of main RAM (including 2 MiB mirror aliases).
+static void emit_low_ram_store_track(x86::Assembler& a, x86::Gp index) {
+  asmjit::Label done = a.new_label();
+  a.test(index, asmjit::imm(0x1F0000u));
+  a.jnz(done);
+  a.mov(x86::eax, index);
+  a.shr(x86::eax, BUS_LOW_RAM_LINE_SHIFT);
+  a.and_(x86::eax, asmjit::imm(BUS_LOW_RAM_LINES - 1));
+  a.inc(x86::dword_ptr(x86::rbp, x86::rax, 2,
+                       (int32_t)offsetof(Bus, low_ram_line_generation)));
+  a.bind(done);
+}
+
 // The checked BIOS data cost changes with COM_DELAY, so read it at run time.
 static void emit_bios_data_cost(x86::Assembler& a) {
   a.movzx(x86::ecx, x86::byte_ptr(x86::rbp, offsetof(Bus, bios_cycles)));
@@ -517,6 +532,13 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       a.mov(x86::eax, asmjit::imm(window_addr));
       if (is_store) {
         emit_direct_store(a, &emit->cache, op, width, x86::eax);
+        u32 const low_offset = paddr & (BUS_RAM_SIZE - 1u);
+        if (low_offset < BUS_LOW_RAM_SIZE) {
+          u32 const line = low_offset >> BUS_LOW_RAM_LINE_SHIFT;
+          a.inc(x86::dword_ptr(
+              x86::rbp,
+              (int32_t)(offsetof(Bus, low_ram_line_generation) + line * 4)));
+        }
       } else {
         emit_direct_load(a, width, sign, x86::eax);
         if (paddr < bus->ram_mirror_size) {
@@ -615,6 +637,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     u32 access_offset;
     if (is_store) {
       access_offset = emit_direct_store(a, &emit->cache, op, width, x86::rdx);
+      emit_low_ram_store_track(a, x86::rdx);
       a.jmp(done);
     } else {
       access_offset = (u32)a.offset();
@@ -698,6 +721,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     a.bind(ram_fast);
     if (is_store) {
       emit_direct_store(a, &emit->cache, op, width, x86::rdx);
+      emit_low_ram_store_track(a, x86::rdx);
       a.jmp(done);
     } else {
       emit_direct_load(a, width, sign, x86::rdx);
@@ -748,6 +772,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       } else {
         a.mov(x86::dword_ptr(x86::r12, x86::rdx), x86::ecx);
       }
+      emit_low_ram_store_track(a, x86::rdx);
       a.jmp(done);
     } else {
       if (width == 1) {
@@ -1533,6 +1558,11 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
   a.test(x86::rcx, x86::rcx);
   a.jz(slow_chain);
   a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
+  a.jne(slow_chain);
+  // Low-RAM blocks validate a per-line store token in the resolver before
+  // they can be entered, so they never take the unvalidated chain fast path.
+  a.cmp(x86::byte_ptr(x86::rcx, offsetof(CachedBlock, low_ram)),
+        asmjit::imm(0));
   a.jne(slow_chain);
   // The successor must have been built under the current mapping; its
   // direct accesses bake mirror/BIOS immediates from compile time.

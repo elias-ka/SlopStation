@@ -2612,7 +2612,10 @@ static void test_bios_block_differential() {
   check(bus_fetch_is_bios(bus, kseg1), "KSEG1 BIOS is classified as BIOS");
   check(bus_fetch_is_cacheable(bus, kseg1), "KSEG1 BIOS is cacheable");
   check(bus_fetch_is_cacheable(bus, kseg0), "KSEG0 BIOS is cacheable");
-  check(!bus_fetch_is_cacheable(bus, 0x00000000u), "low RAM is not cacheable");
+  check(bus_fetch_is_cacheable(bus, 0x00000000u), "low RAM is cacheable");
+  check(bus_fetch_is_low_ram(bus, 0x00000000u), "low RAM is classified");
+  check(!bus_fetch_is_low_ram(bus, 0x00010000u),
+        "RAM above 64 KiB is not low RAM");
   check(!bus_fetch_is_cacheable(bus, BUS_SCRATCH_BASE),
         "scratchpad is not cacheable");
   check(!bus_fetch_is_cacheable(bus, 0x1F801810u), "I/O is not cacheable");
@@ -2627,6 +2630,85 @@ static void test_bios_block_differential() {
         "KSEG0 BIOS alias has its own block");
   check(alias->ops[0].fetch_cycles == 1, "KSEG0 BIOS fetch is cached");
   check_jit_block(machine, alias, kseg0, "KSEG0 BIOS block matches");
+
+  arena_destroy(arena);
+}
+
+static void test_low_ram_block_invalidation() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+
+  u32 pc = 0x00002000;
+  bus_write32(bus, pc + 0, 0x24080001); // addiu t0, zero, 1
+  bus_write32(bus, pc + 4, 0x24090002); // addiu t1, zero, 2
+  for (u32 i = 2; i < 6; i++) {
+    bus_write32(bus, pc + i * 4, 0);
+  }
+  CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(block != nullptr && block->low_ram == 1, "low RAM block cached");
+  check(block->count >= 2, "low RAM block holds the code");
+
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 1u && machine->cpu.gpr[9] == 2u,
+        "low RAM block executes");
+
+  // The kernel patches handlers in low RAM without a cache flush: a store to
+  // the block's line must invalidate the cached words on the next lookup.
+  bus_write32(bus, pc, 0x24080005); // addiu t0, zero, 5
+  CachedBlock* patched = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(patched != nullptr && (BlockOp)patched->ops[0].id == BlockOp::Addiu &&
+            patched->ops[0].aux == 5,
+        "low RAM store invalidates cached block");
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, patched);
+  check(machine->cpu.gpr[8] == 5u, "patched low RAM block executes new word");
+
+  // The same physical line is reached through the 2 MiB RAM mirror alias.
+  bus_write32(bus, 0x80202004u, 0x24090007); // addiu t1, zero, 7
+  CachedBlock* mirrored = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(mirrored != nullptr && (BlockOp)mirrored->ops[1].id == BlockOp::Addiu &&
+            mirrored->ops[1].aux == 7,
+        "low RAM mirror store invalidates cached block");
+  reset_cpu_for_program(machine, pc);
+  cpu_run_block(&machine->cpu, bus, mirrored);
+  check(machine->cpu.gpr[8] == 5u && machine->cpu.gpr[9] == 7u,
+        "mirror-patched low RAM block executes");
+
+  // A write to a different line leaves the block's token unchanged.
+  u32 before = bus_low_ram_token(bus, pc, mirrored->count);
+  bus_write32(bus, 0x00004000u, 0x12345678u);
+  u32 after = bus_low_ram_token(bus, pc, mirrored->count);
+  check(before == after, "unrelated low RAM line does not revalidate block");
+
+#if SLOP_ENABLE_JIT
+  // Direct JIT stores bypass bus_write and must still bump the low-RAM line
+  // generation used by the next block lookup.
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "low RAM JIT created");
+  u32 jpc = 0x00140000;
+  bus_write32(bus, jpc + 0, 0x24083000); // addiu t0, zero, 0x3000
+  bus_write32(bus, jpc + 4, 0x340A1234); // ori t2, zero, 0x1234
+  bus_write32(bus, jpc + 8, 0xAD0A0000); // sw t2, 0(t0)
+  bus_write32(bus, jpc + 12, 0x03E00008); // jr ra
+  bus_write32(bus, jpc + 16, 0);          // delay slot
+  CachedBlock* store_block = code_cache_lookup(cache, bus, jpc, nullptr, 0);
+  check(store_block != nullptr, "low RAM store JIT block built");
+  void* entry = cache->jit->compile(cache->jit->ctx, bus, store_block);
+  check(entry != nullptr, "low RAM store JIT compiled");
+  u32 line = 0x3000u >> BUS_LOW_RAM_LINE_SHIFT;
+  u32 token_before = bus->low_ram_line_generation[line];
+  reset_cpu_for_program(machine, jpc);
+  cache->jit->bind(cache->jit->ctx, bus);
+  ((u32(*)(Cpu*, Bus*, CodeCache*, u64))entry)(&machine->cpu, bus, nullptr, 0);
+  cache->jit->unbind(cache->jit->ctx);
+  check(bus->low_ram_line_generation[line] != token_before,
+        "JIT low RAM store bumps line generation");
+  check(bus_read32(bus, 0x00003000u) == 0x1234u,
+        "JIT low RAM store wrote memory");
+#endif
 
   arena_destroy(arena);
 }
@@ -7188,6 +7270,7 @@ int main() {
   test_jit_muldiv_differential();
   test_bios_block_differential();
 #endif
+  test_low_ram_block_invalidation();
   test_cpu_state_differential();
   test_load_delay_modes();
   test_block_entry_interrupt_epc();

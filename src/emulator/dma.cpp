@@ -230,6 +230,7 @@ static u32 dma_ram_read_word(Machine* machine, u32 address) {
 
 static void dma_ram_write_word(Machine* machine, u32 address, u32 value) {
   mem_copy(dma_ram_byte(machine, address), &value, (iz)sizeof(value));
+  bus_note_ram_write(&machine->bus, address);
 }
 
 static bool dma_gpu_write_word(Machine* machine, u32 word) {

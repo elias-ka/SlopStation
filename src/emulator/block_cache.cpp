@@ -559,14 +559,21 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->jit_chain_entry = nullptr;
   block->jit_next_pc = 0;
   block->jit_next_block = nullptr;
+  block->low_ram_token = 0;
   block->hot = 0;
   block->jit_state = JitState::None;
+  bool const low_ram = bus_fetch_is_low_ram(bus, pc);
+  block->low_ram = low_ram ? 1 : 0;
+
+  auto fetchable = [&](u32 addr) {
+    return bus_fetch_is_cacheable(bus, addr) &&
+           bus_fetch_is_low_ram(bus, addr) == low_ram;
+  };
 
   u32 addr = pc;
   iz n = 0;
   while (n < BLOCK_MAX_OPS) {
-    if (watch_contains(watch_pc, watch_count, addr) ||
-        !bus_fetch_is_cacheable(bus, addr)) {
+    if (watch_contains(watch_pc, watch_count, addr) || !fetchable(addr)) {
       break;
     }
 
@@ -601,7 +608,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     }
     u32 slot_addr = addr + 4;
     if (watch_contains(watch_pc, watch_count, slot_addr) ||
-        !bus_fetch_is_cacheable(bus, slot_addr)) {
+        !fetchable(slot_addr)) {
       n--;
       break;
     }
@@ -667,6 +674,9 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   if (n == 0) {
     return nullptr;
   }
+  if (low_ram) {
+    block->low_ram_token = bus_low_ram_token(bus, pc, n);
+  }
   return block;
 }
 
@@ -710,11 +720,18 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   if (block->pc == pc && block->map_generation == bus->map_generation &&
       block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
     bool stale = block->generation != bus->code_generation || cache->paranoid;
+    if (!stale && block->low_ram != 0 &&
+        block->low_ram_token != bus_low_ram_token(bus, pc, block->count)) {
+      stale = true;
+    }
     if (!stale) {
       return block;
     }
     if (code_cache_words_match(block, bus)) {
       block->generation = bus->code_generation;
+      if (block->low_ram != 0) {
+        block->low_ram_token = bus_low_ram_token(bus, pc, block->count);
+      }
       return block;
     }
     block->count = 0;

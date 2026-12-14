@@ -177,11 +177,10 @@ struct CachedBlock {
   // by generated code so a reused block slot cannot be entered.
   u32 jit_next_pc;
   CachedBlock* jit_next_block;
-  // Low-RAM line token captured when the block was built. Stores to low RAM
-  // bump the affected line generation; a mismatch revalidates the words.
-  u32 low_ram_token;
   u16 hot;
   JitState jit_state;
+  // Low-RAM blocks revalidate their instruction words on entry because the
+  // kernel patches handlers there without a guest cache flush.
   u8 low_ram;
 };
 

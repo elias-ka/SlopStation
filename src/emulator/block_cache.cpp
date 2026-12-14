@@ -559,7 +559,6 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->jit_chain_entry = nullptr;
   block->jit_next_pc = 0;
   block->jit_next_block = nullptr;
-  block->low_ram_token = 0;
   block->hot = 0;
   block->jit_state = JitState::None;
   bool const low_ram = bus_fetch_is_low_ram(bus, pc);
@@ -674,9 +673,6 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   if (n == 0) {
     return nullptr;
   }
-  if (low_ram) {
-    block->low_ram_token = bus_low_ram_token(bus, pc, n);
-  }
   return block;
 }
 
@@ -720,21 +716,27 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   if (block->pc == pc && block->map_generation == bus->map_generation &&
       block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
     bool stale = block->generation != bus->code_generation || cache->paranoid;
-    if (!stale && block->low_ram != 0 &&
-        block->low_ram_token != bus_low_ram_token(bus, pc, block->count)) {
-      stale = true;
-    }
-    if (!stale) {
-      return block;
-    }
-    if (code_cache_words_match(block, bus)) {
-      block->generation = bus->code_generation;
-      if (block->low_ram != 0) {
-        block->low_ram_token = bus_low_ram_token(bus, pc, block->count);
+    if (!stale && block->low_ram != 0) {
+      // Kernel-patched low RAM can change without a guest cache flush.
+      // Compare the cached words directly against the RAM backing; a block
+      // never crosses the 64 KiB low-RAM boundary.
+      u32 const offset = pc & (BUS_LOW_RAM_SIZE - 1u);
+      DCHECK(offset + (u32)block->count * 4u <= BUS_LOW_RAM_SIZE);
+      if (memcmp(bus->ram + offset, block->words,
+                 (iz)block->count * (iz)sizeof(u32)) == 0) {
+        return block;
       }
+      block->count = 0;
+    } else if (!stale) {
       return block;
     }
-    block->count = 0;
+    if (block->count > 0) {
+      if (code_cache_words_match(block, bus)) {
+        block->generation = bus->code_generation;
+        return block;
+      }
+      block->count = 0;
+    }
   }
 
   return code_cache_build(cache, bus, pc, watch_pc, watch_count);

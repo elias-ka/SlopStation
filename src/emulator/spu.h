@@ -208,6 +208,13 @@ struct SpuVoice {
   s16 out;
 };
 
+// Per-voice tick state kept outside the debug-visible SpuVoice layout.
+struct SpuVoiceHot {
+  s32 env_base_step;
+  u32 env_base_inc;
+  bool sweep_active;
+};
+
 using SpuAudioFn = void (*)(void* ctx, s16 const* frames, u32 frame_count);
 
 // Frames still queued ahead of the host device, in 44.1 kHz input units. Null
@@ -272,6 +279,13 @@ struct Spu {
   SpuAudioSink* sink;
   s16 stage[SPU_STAGE_FRAMES * 2];
   u32 stage_frames;
+
+  // Key-on/key-off pending and playing voices, so a sample tick only walks
+  // voices that can produce output or change state.
+  u32 active_mask;
+  u32 pending_mask;
+  u32 sweep_mask;
+  SpuVoiceHot voice_hot[SPU_VOICE_COUNT];
 };
 
 void spu_init(Spu* spu, u8* ram, SpuAudioSink* sink);

@@ -2063,8 +2063,9 @@ static void test_jit_span_reclaim_churn() {
     check(block->jit_entry != nullptr,
           "churn block still compiles after evictions");
   }
-  check(jit_compile_count(cache->jit) >= 20,
-        "compilation remains available after churn");
+  check(jit_compile_count(cache->jit) >= 2 &&
+            jit_compile_count(cache->jit) <= 4,
+        "loop blocks stay compiled across entries without churn");
   if (bus->fastmem_base != nullptr) {
     check(jit_patch_count(cache->jit) > 0,
           "patched callsite survives reclaim cycles");

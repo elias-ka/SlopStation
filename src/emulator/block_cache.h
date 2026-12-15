@@ -13,6 +13,10 @@ enum : u32 {
   BLOCK_CACHE_BLOCKS = 16384,
   BLOCK_MAX_OPS = 24,
   BLOCK_NO_SLOT = 0xFF,
+  BLOCK_NO_INDEX = 0xFFFF,
+  // Three KUSEG/KSEG0/KSEG1 aliases over the 512 MiB physical address space at
+  // 64 KiB page granularity.
+  BLOCK_PAGE_LUT_SIZE = 3u * (0x20000000u >> 16),
   // Compile a block on first entry. The block interpreter remains the fallback
   // if compilation is unavailable or fails.
   BLOCK_JIT_HOT_THRESHOLD = 1,
@@ -157,6 +161,7 @@ enum : u8 {
   BLOCK_FLAG_TRACE = 1u << 0,     // built with the extended fall-through policy
   BLOCK_FLAG_LOW_RAM = 1u << 1,   // revalidated from low RAM on every lookup
   BLOCK_FLAG_WRITES_SR = 1u << 2, // can change COP0 SR (mtc0 SR or RFE)
+  BLOCK_FLAG_RESIDENT = 1u << 3,  // linked into CodeCache::block_pages
 };
 
 struct CachedBlock {
@@ -167,6 +172,7 @@ struct CachedBlock {
   u8 slot_index;
   u8 side_exit_count;
   u8 flags; // BLOCK_FLAG_*
+  u16 page_next; // next block index in the same page, or BLOCK_NO_INDEX
   CachedOp ops[BLOCK_MAX_OPS];
   u32 words[BLOCK_MAX_OPS]; // flush revalidation
 
@@ -194,7 +200,7 @@ struct CachedBlock {
   CachedBlock* chain_block;
 };
 
-static_assert(sizeof(CachedBlock) == 456, "CachedBlock packing changed size");
+static_assert(sizeof(CachedBlock) == 464, "CachedBlock packing changed size");
 
 // Host-code backend over CachedBlock. The core owns only this table pointer;
 // the JIT library fills it in. A null `CodeCache::jit` means the JIT is off.
@@ -237,6 +243,11 @@ struct CodeCache {
 
   // Optional execution-tier attribution. Null on normal runs.
   ExecutionStats* stats;
+
+  // Per-page block lists indexed by segment alias and physical 64 KiB page.
+  u16* block_pages;
+  u16 free_block;
+  u16 evict_cursor;
 };
 
 // True when `op` reads guest register `reg` (register 0 never counts). Used

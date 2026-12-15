@@ -22,12 +22,77 @@ static bool op_writes_sr(CachedOp const* op) {
          (op->rs == 16 && op->funct == 0x10);
 }
 
-// Mix the 64 KiB page number into the direct-mapped slot index so low-RAM
-// blocks (always at page-relative offset) do not collide systematically with
-// normal RAM blocks at the same low 16 address bits. A multiplicative hash
-// keeps the lookup to one multiply and a shift.
-static u32 block_cache_index(u32 pc) {
-  return (pc * 0x9E3779B1u) >> 18;
+static u16 block_index(CodeCache const* cache, CachedBlock const* block) {
+  return (u16)(block - cache->blocks);
+}
+
+static u32 block_page_index(u32 pc) {
+  u32 segment = pc >> 29;
+  u32 segment_index = segment == 4u ? 1u : (segment == 5u ? 2u : 0u);
+  return segment_index * (0x20000000u >> 16) +
+         ((pc & 0x1FFFFFFFu) >> 16);
+}
+
+static CachedBlock* block_find(CodeCache* cache, u32 pc) {
+  u32 const page = block_page_index(pc);
+  for (u16 index = cache->block_pages[page]; index != BLOCK_NO_INDEX;
+       index = cache->blocks[index].page_next) {
+    CachedBlock* block = &cache->blocks[index];
+    if (block->pc == pc) {
+      return block;
+    }
+  }
+  return nullptr;
+}
+
+static void block_unlink(CodeCache* cache, CachedBlock* block) {
+  if ((block->flags & BLOCK_FLAG_RESIDENT) == 0) {
+    return;
+  }
+  u32 const page = block_page_index(block->pc);
+  u16 const index = block_index(cache, block);
+  u16* head = &cache->block_pages[page];
+  if (*head == index) {
+    *head = block->page_next;
+  } else {
+    for (u16 previous = *head; previous != BLOCK_NO_INDEX;
+         previous = cache->blocks[previous].page_next) {
+      CachedBlock* prev = &cache->blocks[previous];
+      if (prev->page_next == index) {
+        prev->page_next = block->page_next;
+        break;
+      }
+    }
+  }
+  block->page_next = BLOCK_NO_INDEX;
+  block->flags &= (u8)~BLOCK_FLAG_RESIDENT;
+}
+
+static void block_insert(CodeCache* cache, CachedBlock* block, u32 pc) {
+  u32 const page = block_page_index(pc);
+  u16 const index = block_index(cache, block);
+  block->page_next = cache->block_pages[page];
+  cache->block_pages[page] = index;
+  block->flags |= BLOCK_FLAG_RESIDENT;
+}
+
+static CachedBlock* block_alloc(CodeCache* cache) {
+  if (cache->free_block != BLOCK_NO_INDEX) {
+    u16 const index = cache->free_block;
+    CachedBlock* block = &cache->blocks[index];
+    cache->free_block = block->page_next;
+    block->flags &= (u8)~BLOCK_FLAG_RESIDENT;
+    block->page_next = BLOCK_NO_INDEX;
+    return block;
+  }
+  if (cache->evict_cursor >= (u16)cache->block_count) {
+    cache->evict_cursor = 0;
+  }
+  CachedBlock* block = &cache->blocks[cache->evict_cursor++];
+  block_unlink(cache, block);
+  block->flags &= (u8)~BLOCK_FLAG_RESIDENT;
+  block->page_next = BLOCK_NO_INDEX;
+  return block;
 }
 
 // Classifies one instruction into a cached op. Operand fields are copied, the
@@ -557,8 +622,8 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
 }
 
 static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
+                                     CachedBlock* block, bool resident,
                                      u32 const* watch_pc, iz watch_count) {
-  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->jit_span_rx != nullptr && cache->jit != nullptr &&
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
@@ -569,7 +634,10 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->map_generation = bus->map_generation;
   block->slot_index = BLOCK_NO_SLOT;
   block->side_exit_count = 0;
-  block->flags = cache->trace ? BLOCK_FLAG_TRACE : 0;
+  block->flags = (u8)((cache->trace ? BLOCK_FLAG_TRACE : 0u) |
+                      (resident && (block->flags & BLOCK_FLAG_RESIDENT) != 0
+                           ? BLOCK_FLAG_RESIDENT
+                           : 0u));
   block->count = 0;
   block->jit_entry = nullptr;
   block->jit_chain_entry = nullptr;
@@ -697,7 +765,15 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
 
   block->count = (u8)n;
   if (n == 0) {
+    if (!resident) {
+      u16 const index = block_index(cache, block);
+      block->page_next = cache->free_block;
+      cache->free_block = index;
+    }
     return nullptr;
+  }
+  if (!resident) {
+    block_insert(cache, block, pc);
   }
   return block;
 }
@@ -707,6 +783,17 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   CHECK(arena);
   cache->blocks = push_array(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
   cache->block_count = BLOCK_CACHE_BLOCKS;
+  cache->block_pages = push_array(arena, u16, BLOCK_PAGE_LUT_SIZE);
+  for (u32 i = 0; i < BLOCK_PAGE_LUT_SIZE; i++) {
+    cache->block_pages[i] = BLOCK_NO_INDEX;
+  }
+  for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
+    cache->blocks[i].flags = 0;
+    cache->blocks[i].page_next =
+        i + 1 < BLOCK_CACHE_BLOCKS ? (u16)(i + 1) : (u16)BLOCK_NO_INDEX;
+  }
+  cache->free_block = 0;
+  cache->evict_cursor = 0;
   cache->enabled = true;
   cache->trace = false;
   cache->no_chain = false;
@@ -737,37 +824,45 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   DCHECK(cache->blocks);
   DCHECK(bus);
 
-  CachedBlock* block = &cache->blocks[block_cache_index(pc)];
-  bool const trace_match =
-      ((block->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace;
-  if (block->pc == pc && block->map_generation == bus->map_generation &&
-      block->count > 0 && trace_match) {
-    bool stale = block->generation != bus->code_generation;
-    if (!stale && (pc & 0x1F0000u) == 0 &&
-        (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
-      // Kernel-patched low RAM can change without a guest cache flush.
-      // Compare the cached words directly against the RAM backing; a block
-      // never crosses the 64 KiB low-RAM boundary.
-      u32 const offset = pc & (BUS_LOW_RAM_SIZE - 1u);
-      DCHECK(offset + (u32)block->count * 4u <= BUS_LOW_RAM_SIZE);
-      if (memcmp(bus->ram + offset, block->words,
-                 (iz)block->count * (iz)sizeof(u32)) == 0) {
+  CachedBlock* block = block_find(cache, pc);
+  if (block != nullptr) {
+    bool const trace_match =
+        ((block->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace;
+    if (block->map_generation == bus->map_generation &&
+        block->count > 0 && trace_match) {
+      bool stale = block->generation != bus->code_generation;
+      if (!stale && (pc & 0x1F0000u) == 0 &&
+          (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+        // Kernel-patched low RAM can change without a guest cache flush.
+        // Compare the cached words directly against the RAM backing; a block
+        // never crosses the 64 KiB low-RAM boundary.
+        u32 const offset = pc & (BUS_LOW_RAM_SIZE - 1u);
+        DCHECK(offset + (u32)block->count * 4u <= BUS_LOW_RAM_SIZE);
+        if (memcmp(bus->ram + offset, block->words,
+                   (iz)block->count * (iz)sizeof(u32)) == 0) {
+          return block;
+        }
+        block->count = 0;
+      } else if (!stale) {
         return block;
       }
-      block->count = 0;
-    } else if (!stale) {
-      return block;
-    }
-    if (block->count > 0) {
-      if (code_cache_words_match(block, bus)) {
-        block->generation = bus->code_generation;
-        return block;
+      if (block->count > 0) {
+        if (code_cache_words_match(block, bus)) {
+          block->generation = bus->code_generation;
+          return block;
+        }
+        block->count = 0;
       }
-      block->count = 0;
     }
+    return code_cache_build(cache, bus, pc, block, true, watch_pc,
+                            watch_count);
   }
 
-  return code_cache_build(cache, bus, pc, watch_pc, watch_count);
+  CachedBlock* fresh = block_alloc(cache);
+  if (fresh == nullptr) {
+    return nullptr;
+  }
+  return code_cache_build(cache, bus, pc, fresh, false, watch_pc, watch_count);
 }
 
 bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {

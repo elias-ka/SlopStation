@@ -3,6 +3,10 @@
 #include "color.h"
 #include "raster.h"
 
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 // GP0 command lengths, indexed by the 8-bit opcode. The rendering flags live in
 // the opcode byte, so one table covers every polygon and rectangle variant.
 // ps1_docs/gpu/render-polygon-commands.md
@@ -502,6 +506,62 @@ static void copy_word(Gpu* gpu, u32 word) {
   }
 }
 
+// Copies a contiguous row segment in forward pixel order. Used for overlap
+// cases where a destination write can feed a later source read, and for the
+// masked/tagged slow path.
+static void copy_row_ordered(u16* dst, u16 const* src, u32 count,
+                             bool mask_check, bool mask_set, u16* tags,
+                             u16 tag) {
+  for (u32 i = 0; i < count; i++) {
+    u16 color = src[i];
+    if (mask_check && (dst[i] & 0x8000u) != 0) {
+      continue;
+    }
+    if (mask_set) {
+      color |= 0x8000u;
+    }
+    dst[i] = color;
+    if (tags != nullptr) {
+      tags[i] = tag;
+    }
+  }
+}
+
+// Untagged masked copy over a contiguous row segment. When the destination
+// does not overwrite source pixels that have not been read yet, the same
+// per-halfword mask rules vectorize to eight pixels per SSE2 iteration.
+static void copy_row_masked(u16* dst, u16 const* src, u32 count,
+                            bool mask_check, bool mask_set) {
+  u32 i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+  __m128i const zero = _mm_setzero_si128();
+  __m128i const top = _mm_set1_epi16((short)0x8000u);
+  for (; i + 8 <= count; i += 8) {
+    __m128i s = _mm_loadu_si128((__m128i const*)(src + i));
+    if (mask_set) {
+      s = _mm_or_si128(s, top);
+    }
+    if (mask_check) {
+      __m128i d = _mm_loadu_si128((__m128i const*)(dst + i));
+      // Bit 15 is the sign bit: set means the existing pixel is protected.
+      __m128i skip = _mm_cmplt_epi16(d, zero);
+      s = _mm_or_si128(_mm_and_si128(skip, d), _mm_andnot_si128(skip, s));
+    }
+    _mm_storeu_si128((__m128i*)(dst + i), s);
+  }
+#endif
+  for (; i < count; i++) {
+    u16 color = src[i];
+    if (mask_check && (dst[i] & 0x8000u) != 0) {
+      continue;
+    }
+    if (mask_set) {
+      color |= 0x8000u;
+    }
+    dst[i] = color;
+  }
+}
+
 static void vram_copy(Gpu* gpu) {
   u32 src = gpu->gp0_params[0];
   u32 dst = gpu->gp0_params[1];
@@ -515,18 +575,23 @@ static void vram_copy(Gpu* gpu) {
 
   gpu->gpu_stats.copy_pixels += (u64)w * (u64)h;
 
+  bool const mask_check = gpu->mask_check;
+  bool const mask_set = gpu->mask_set;
+  bool const unmasked = !mask_check && !mask_set;
+  u16* const tags = gpu->pixel_tags;
+  u16 const tag = (u16)(gpu->prim_ordinal > 0xFFFFu
+                            ? 0xFFFFu
+                            : gpu->prim_ordinal);
+
   // A forward row-major copy is observable when the regions overlap, and the
-  // mask bit is a per-halfword read/write. The fast path is limited to a
-  // non-wrapping, disjoint, unmasked, untagged copy; everything else keeps
-  // the ordered per-pixel loop.
+  // mask bit is a per-halfword read/write. The plain row-copy path stays
+  // limited to a non-wrapping, disjoint, unmasked, untagged copy.
   // ps1_docs/gpu/memory-transfer-commands.md
   bool const no_wrap = sx + w <= GPU_VRAM_WIDTH && dx + w <= GPU_VRAM_WIDTH &&
                        sy + h <= GPU_VRAM_HEIGHT && dy + h <= GPU_VRAM_HEIGHT;
   bool const overlap = sx < dx + w && dx < sx + w && sy < dy + h && dy < sy + h;
-  bool const ordered = gpu->mask_check || gpu->mask_set ||
-                       gpu->pixel_tags != nullptr || !no_wrap || overlap;
 
-  if (!ordered) {
+  if (no_wrap && unmasked && tags == nullptr && !overlap) {
     for (u32 y = 0; y < h; y++) {
       mem_copy(gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx,
                gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx,
@@ -535,11 +600,65 @@ static void vram_copy(Gpu* gpu) {
     return;
   }
 
+  if (no_wrap) {
+    // Rows advance in lockstep, so only same-row copies can overlap.
+    bool const forward_conflict =
+        sy == dy && dx > sx && dx < sx + w;
+    for (u32 y = 0; y < h; y++) {
+      u16* row_dst = gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx;
+      u16 const* row_src = gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx;
+      u16* row_tags =
+          tags ? tags + (iz)(dy + y) * GPU_VRAM_WIDTH + dx : nullptr;
+      if (!unmasked && tags == nullptr && !forward_conflict) {
+        copy_row_masked(row_dst, row_src, w, mask_check, mask_set);
+      } else {
+        copy_row_ordered(row_dst, row_src, w, mask_check, mask_set, row_tags,
+                         tag);
+      }
+    }
+    return;
+  }
+
   for (u32 y = 0; y < h; y++) {
-    for (u32 x = 0; x < w; x++) {
-      u16 color = gpu->vram[(iz)((sy + y) & 0x1FF) * GPU_VRAM_WIDTH +
-                            ((sx + x) & 0x3FF)];
-      vram_put_transfer(gpu, dx + x, dy + y, color);
+    u32 const sy_row = (sy + y) & (GPU_VRAM_HEIGHT - 1);
+    u32 const dy_row = (dy + y) & (GPU_VRAM_HEIGHT - 1);
+    for (u32 pos = 0; pos < w;) {
+      u32 const sx_col = (sx + pos) & (GPU_VRAM_WIDTH - 1);
+      u32 const dx_col = (dx + pos) & (GPU_VRAM_WIDTH - 1);
+      u32 run = w - pos;
+      if (run > GPU_VRAM_WIDTH - sx_col) {
+        run = GPU_VRAM_WIDTH - sx_col;
+      }
+      if (run > GPU_VRAM_WIDTH - dx_col) {
+        run = GPU_VRAM_WIDTH - dx_col;
+      }
+      u16* row_dst = gpu->vram + (iz)dy_row * GPU_VRAM_WIDTH + dx_col;
+      u16 const* row_src = gpu->vram + (iz)sy_row * GPU_VRAM_WIDTH + sx_col;
+      u16* row_tags =
+          tags ? tags + (iz)dy_row * GPU_VRAM_WIDTH + dx_col : nullptr;
+
+      bool const conflict = row_dst > row_src &&
+                            (iz)(row_dst - row_src) < (iz)run;
+      if (!unmasked && tags == nullptr && !conflict) {
+        copy_row_masked(row_dst, row_src, run, mask_check, mask_set);
+      } else if (unmasked && tags == nullptr) {
+        if (conflict) {
+          copy_row_ordered(row_dst, row_src, run, mask_check, mask_set,
+                           nullptr, tag);
+        } else if (row_dst != row_src) {
+          bool const ranges_overlap =
+              row_dst < row_src + run && row_src < row_dst + run;
+          if (ranges_overlap) {
+            mem_move(row_dst, row_src, (iz)run * (iz)sizeof(u16));
+          } else {
+            mem_copy(row_dst, row_src, (iz)run * (iz)sizeof(u16));
+          }
+        }
+      } else {
+        copy_row_ordered(row_dst, row_src, run, mask_check, mask_set,
+                         row_tags, tag);
+      }
+      pos += run;
     }
   }
 }

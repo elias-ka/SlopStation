@@ -163,8 +163,7 @@ static void begin_read(Gpu* gpu) {
   gpu->read_active = true;
   gpu->read_fast = (w & 1u) == 0 && gpu->read_x + w <= GPU_VRAM_WIDTH;
   if (gpu->read_fast) {
-    gpu->read_fast_index =
-        gpu->read_y * GPU_VRAM_WIDTH + gpu->read_x;
+    gpu->read_fast_index = gpu->read_y * GPU_VRAM_WIDTH + gpu->read_x;
     gpu->read_fast_row_pairs = w >> 1;
     gpu->read_fast_rows_left = h;
     gpu->read_fast_row_gap = GPU_VRAM_WIDTH - w;
@@ -472,9 +471,8 @@ static void begin_upload(Gpu* gpu) {
   gpu->copy_hold_valid = false;
   gpu->copy_active = gpu->copy_pixels != 0;
   gpu->copy_fast = false;
-  if (gpu->copy_active && (w & 1u) == 0 &&
-      gpu->copy_x + w <= GPU_VRAM_WIDTH && !gpu->mask_check &&
-      !gpu->mask_set && gpu->pixel_tags == nullptr) {
+  if (gpu->copy_active && (w & 1u) == 0 && gpu->copy_x + w <= GPU_VRAM_WIDTH &&
+      !gpu->mask_check && !gpu->mask_set && gpu->pixel_tags == nullptr) {
     gpu->copy_fast = true;
     gpu->copy_fast_row_start = gpu->copy_y * GPU_VRAM_WIDTH + gpu->copy_x;
     gpu->copy_fast_dst = gpu->copy_fast_row_start;
@@ -529,8 +527,7 @@ static bool copy_word_pair(Gpu* gpu, u32 word, bool unmasked) {
                    (iz)(px & (GPU_VRAM_WIDTH - 1));
   mem_copy(&gpu->vram[index], &word, (iz)sizeof(word));
   if (gpu->pixel_tags != nullptr) {
-    u32 const tag =
-        gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
+    u32 const tag = gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
     u32 const tag_pair = tag | (tag << 16);
     mem_copy(&gpu->pixel_tags[index], &tag_pair, (iz)sizeof(tag_pair));
   }
@@ -665,11 +662,10 @@ static void copy_row_masked(u16* dst, u16 const* src, u32 count,
 // Copies one contiguous source/destination segment. Vectorized paths require
 // that a destination write cannot feed a source halfword that has not been
 // read yet (`conflict`); otherwise the forward scalar order is preserved.
-static void copy_segment(u16* dst, u16 const* src, u32 count,
-                         bool mask_check, bool mask_set, u16* tags, u16 tag) {
+static void copy_segment(u16* dst, u16 const* src, u32 count, bool mask_check,
+                         bool mask_set, u16* tags, u16 tag) {
   bool const unmasked = !mask_check && !mask_set;
-  bool const conflict =
-      dst > src && (iz)(dst - src) < (iz)count;
+  bool const conflict = dst > src && (iz)(dst - src) < (iz)count;
   if (!unmasked && tags == nullptr && !conflict) {
     copy_row_masked(dst, src, count, mask_check, mask_set);
     return;
@@ -695,8 +691,7 @@ static void vram_copy_row_unwrapped(Gpu* gpu, u32 sx, u32 sy, u32 dx, u32 dy,
   for (u32 y = 0; y < h; y++) {
     u16* row_dst = gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx;
     u16 const* row_src = gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx;
-    u16* row_tags =
-        tags ? tags + (iz)(dy + y) * GPU_VRAM_WIDTH + dx : nullptr;
+    u16* row_tags = tags ? tags + (iz)(dy + y) * GPU_VRAM_WIDTH + dx : nullptr;
     copy_segment(row_dst, row_src, w, mask_check, mask_set, row_tags, tag);
   }
 }
@@ -1397,8 +1392,7 @@ static void upload_fast_words(Gpu* gpu, u32 const** words, iz* count) {
     if (run > gpu->copy_fast_row_pairs) {
       run = gpu->copy_fast_row_pairs;
     }
-    mem_copy(&gpu->vram[gpu->copy_fast_dst], src,
-             (iz)run * (iz)sizeof(u32));
+    mem_copy(&gpu->vram[gpu->copy_fast_dst], src, (iz)run * (iz)sizeof(u32));
     gpu->gpu_stats.data_words += run;
     upload_fast_advance(gpu, run);
     src += run;
@@ -1442,8 +1436,7 @@ static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
   iz const index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH + mx;
   mem_copy(&gpu->vram[index], *words, (iz)run * (iz)sizeof(u32));
   if (gpu->pixel_tags != nullptr) {
-    u32 const tag =
-        gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
+    u32 const tag = gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
     u32 const tag_pair = tag | (tag << 16);
     for (u32 i = 0; i < run; i++) {
       mem_copy(&gpu->pixel_tags[index + i * 2], &tag_pair,
@@ -1724,10 +1717,10 @@ static inline u32 display_24_pair(u16 const* row_vram, u32 half, u32* dst) {
   u16 lo = row_vram[half];
   u16 mid = row_vram[half + 1];
   u16 hi = row_vram[half + 2];
-  dst[0] = 0xFF000000u | ((u32)(lo & 0xFFu) << 16) |
-           ((u32)(lo & 0xFF00u)) | (u32)(mid & 0xFFu);
-  dst[1] = 0xFF000000u | ((u32)(mid >> 8) << 16) |
-           ((u32)(hi & 0xFFu) << 8) | (u32)(hi >> 8);
+  dst[0] = 0xFF000000u | ((u32)(lo & 0xFFu) << 16) | ((u32)(lo & 0xFF00u)) |
+           (u32)(mid & 0xFFu);
+  dst[1] = 0xFF000000u | ((u32)(mid >> 8) << 16) | ((u32)(hi & 0xFFu) << 8) |
+           (u32)(hi >> 8);
   return half + 3;
 }
 

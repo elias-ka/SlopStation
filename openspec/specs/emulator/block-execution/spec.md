@@ -226,6 +226,11 @@ cycles exactly as the block interpreter.
 - **WHEN** a generated access is misaligned for its width
 - **THEN** it faults and raises the documented address exception rather than performing a host access
 
+#### Scenario: Isolated cache mode
+
+- **WHEN** COP0 `SR.IsC` is set and a generated memory access executes
+- **THEN** the access observes the isolated i-cache behavior and matches the checked path's value or memory effect and cycles
+
 #### Scenario: Device or unmapped access
 
 - **WHEN** a generated access targets I/O or an unmapped address that is not directly accessible through the window
@@ -241,6 +246,11 @@ fault SHALL NOT skip, duplicate, or partially apply the instruction.
 
 - **WHEN** a generated access first targets an I/O register
 - **THEN** it faults once, the callsite is patched, subsequent executions use the checked path, and the value and cycles match the interpreter
+
+#### Scenario: First scratchpad access
+
+- **WHEN** a generated access first targets the scratchpad
+- **THEN** it faults once, the callsite is patched, and subsequent executions use the checked path with the documented one-cycle cost and range checks
 
 #### Scenario: Unmapped or KSEG2 access
 

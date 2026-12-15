@@ -458,6 +458,7 @@ struct JitEmitState {
   u32 cold_count;
   u32 side_exit_count;
   u32 chain_offset;
+  u32 return_offset;
 };
 
 static bool op_is_control(BlockOp id) {
@@ -1757,30 +1758,23 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
   return block->jit_chain_entry;
 }
 
-void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
-                JitEmitState* emit, bool patch, JitContext const* jit) {
-  emit->count = 0;
-  emit->cold_count = 0;
-  emit->side_exit_count = 0;
-  emit->chain_offset = 0;
-  u32 future = 0;
-  for (u32 i = block->count; i-- > 0;) {
-    emit->future_reads[i] = future;
-    for (u32 reg = 1; reg < 32; reg++) {
-      if (op_reads_reg(&block->ops[i], reg)) {
-        future |= 1u << reg;
-      }
-    }
-  }
-  cache_clear(&emit->cache);
-  asmjit::Label return_block = a.new_label();
-  asmjit::Label chain_entry = a.new_label();
+// Shared block prologue/epilogue/chain-resolver stubs. Per-block root entries
+// are tiny trampolines that save r14, set it to the CachedBlock*, and jump to
+// the shared prologue. Chained blocks keep the root frame; the block body is
+// installed in CachedBlock::jit_body_entry. Every block tail jumps to the
+// shared chain resolver, which returns through the shared epilogue. This keeps
+// the per-block emitted code focused on guest instructions.
+struct JitSharedStubs {
+  void* root_entry;
+  void* return_entry;
+  void* chain_entry;
+};
 
+static void emit_shared_root(x86::Assembler& a) {
   a.push(x86::rbx);
   a.push(x86::rbp);
   a.push(x86::r12);
   a.push(x86::r13);
-  a.push(x86::r14);
   a.push(x86::r15);
 #if defined(_WIN32)
   a.push(x86::rdi);
@@ -1803,10 +1797,188 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
   a.mov(x86::r13, x86::rcx);
 #endif
 
-  a.mov(x86::r12,
-        asmjit::imm((uint64_t)(uintptr_t)(bus->fastmem_base ? bus->fastmem_base
-                                                            : bus->ram)));
-  a.jmp(chain_entry);
+  // Load the guest-window base or the arena RAM fallback at run entry so the
+  // shared prologue also covers hosts that could not create a window.
+  asmjit::Label base_ready = a.new_label();
+  a.mov(x86::r12, x86::qword_ptr(x86::rbp, offsetof(Bus, fastmem_base)));
+  a.test(x86::r12, x86::r12);
+  a.jnz(base_ready);
+  a.mov(x86::r12, x86::qword_ptr(x86::rbp, offsetof(Bus, ram)));
+  a.bind(base_ready);
+  a.jmp(x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_body_entry)));
+}
+
+static void emit_shared_return(x86::Assembler& a) {
+  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)), asmjit::imm(0));
+  a.mov(x86::rax, JIT_CYCLES_REG);
+  a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)), JIT_CYCLES_REG);
+  a.sub(x86::rax, x86::qword_ptr(x86::rsp, JIT_START_CYCLES_OFFSET));
+  a.add(x86::rsp, JIT_FRAME_SIZE);
+#if defined(_WIN32)
+  a.pop(x86::rdi);
+#endif
+  a.pop(x86::r15);
+  a.pop(x86::r13);
+  a.pop(x86::r12);
+  a.pop(x86::rbp);
+  a.pop(x86::rbx);
+  // The per-block root trampoline saved the caller's r14 before installing
+  // the block pointer.
+  a.pop(x86::r14);
+  a.ret();
+}
+
+static void emit_chain_dispatch(x86::Assembler& a,
+                                asmjit::Label return_label) {
+  asmjit::Label slow = a.new_label();
+  a.cmp(JIT_CYCLES_REG, x86::r13);
+  a.jae(return_label);
+  a.cmp(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), asmjit::imm(0));
+  a.jne(return_label);
+#if defined(_WIN32)
+  a.test(x86::r15, x86::r15);
+  a.jz(return_label);
+  a.cmp(x86::byte_ptr(x86::r15, offsetof(CodeCache, no_chain)),
+        asmjit::imm(0));
+  a.jne(return_label);
+#else
+  a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
+  a.test(x86::r10, x86::r10);
+  a.jz(return_label);
+  a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)),
+        asmjit::imm(0));
+  a.jne(return_label);
+#endif
+  a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
+  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)),
+        x86::eax);
+  a.jne(slow);
+  a.mov(x86::rcx,
+        x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
+  a.test(x86::rcx, x86::rcx);
+  a.jz(slow);
+  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
+  a.jne(slow);
+  // Direct accesses bake mirror/BIOS immediates from compile time.
+  a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
+  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, map_generation)),
+        x86::eax);
+  a.jne(slow);
+  a.mov(x86::rax,
+        x86::qword_ptr(x86::rcx, offsetof(CachedBlock, jit_chain_entry)));
+  a.test(x86::rax, x86::rax);
+  a.jz(slow);
+  a.jmp(x86::rax);
+
+  a.bind(slow);
+#if defined(_WIN32)
+  a.mov(x86::rcx, x86::rbx);
+  a.mov(x86::rdx, x86::rbp);
+  a.mov(x86::r8, x86::r15);
+  a.mov(x86::r9, x86::r14);
+#else
+  a.mov(x86::rdi, x86::rbx);
+  a.mov(x86::rsi, x86::rbp);
+  a.mov(x86::rdx, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
+  a.mov(x86::rcx, x86::r14);
+#endif
+  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_chain));
+  a.call(x86::rax);
+  a.test(x86::rax, x86::rax);
+  a.jz(return_label);
+  a.jmp(x86::rax);
+}
+
+static JitSharedStubs const* jit_shared_stubs() {
+  static JitSharedStubs storage{};
+  static JitSharedStubs const* stubs = [&]() -> JitSharedStubs const* {
+    asmjit::JitRuntime& runtime = jit_runtime();
+    asmjit::CodeHolder code;
+    asmjit::Error err =
+        code.init(runtime.environment(), runtime.cpu_features());
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "shared stubs init failed: {}", (u32)err);
+      return nullptr;
+    }
+    x86::Assembler a(&code);
+    asmjit::Label return_label = a.new_label();
+    emit_shared_root(a);
+    u32 const return_offset = (u32)a.offset();
+    a.bind(return_label);
+    emit_shared_return(a);
+    u32 const chain_offset = (u32)a.offset();
+    emit_chain_dispatch(a, return_label);
+    err = a.finalize();
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "shared stubs finalize failed: {}", (u32)err);
+      return nullptr;
+    }
+    err = code.flatten();
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "shared stubs flatten failed: {}", (u32)err);
+      return nullptr;
+    }
+    asmjit::JitAllocator::Span span;
+    err = runtime.allocator().alloc(
+        asmjit::Out<asmjit::JitAllocator::Span>(span), code.code_size());
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "shared stubs alloc failed: {}", (u32)err);
+      return nullptr;
+    }
+    err = code.relocate_to_base((uint64_t)(uintptr_t)span.rx());
+    if (err != asmjit::Error::kOk) {
+      runtime.allocator().release(span.rx());
+      LOG_WARNING(Jit, "shared stubs relocate failed: {}", (u32)err);
+      return nullptr;
+    }
+    err = runtime.allocator().write(span, [&](asmjit::JitAllocator::Span& out) {
+      if (out.rw() == nullptr) {
+        return asmjit::Error::kInvalidState;
+      }
+      return code.copy_flattened_data(out.rw(), code.code_size());
+    });
+    if (err != asmjit::Error::kOk) {
+      runtime.allocator().release(span.rx());
+      LOG_WARNING(Jit, "shared stubs write failed: {}", (u32)err);
+      return nullptr;
+    }
+    storage.root_entry = span.rx();
+    storage.return_entry = (u8*)span.rx() + return_offset;
+    storage.chain_entry = (u8*)span.rx() + chain_offset;
+    return &storage;
+  }();
+  return stubs;
+}
+
+void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
+                JitEmitState* emit, bool patch, JitContext const* jit) {
+  emit->count = 0;
+  emit->cold_count = 0;
+  emit->side_exit_count = 0;
+  emit->chain_offset = 0;
+  emit->return_offset = 0;
+  u32 future = 0;
+  for (u32 i = block->count; i-- > 0;) {
+    emit->future_reads[i] = future;
+    for (u32 reg = 1; reg < 32; reg++) {
+      if (op_reads_reg(&block->ops[i], reg)) {
+        future |= 1u << reg;
+      }
+    }
+  }
+  cache_clear(&emit->cache);
+  asmjit::Label return_block = a.new_label();
+  asmjit::Label chain_entry = a.new_label();
+
+  JitSharedStubs const* shared = jit_shared_stubs();
+  DCHECK(shared);
+  // Root entry: save the caller's r14, install this block, and run the shared
+  // prologue. Chained blocks reuse the root frame and jump straight to the
+  // body below.
+  a.push(x86::r14);
+  a.mov(x86::r14, asmjit::imm((uint64_t)(uintptr_t)block));
+  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)shared->root_entry));
+  a.jmp(x86::rax);
 
   // A chained block reuses the root block's register frame and start-cycle
   // slot; it only installs its own block pointer and clears the transient
@@ -1924,91 +2096,16 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
   // can change COP0 SR (including SR.IsC) must return to the runner so the
   // next execution mode is selected there; only the run deadline and chain
   // controls remain for other blocks.
-  if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
-    a.jmp(return_block);
-  } else {
-    a.cmp(JIT_CYCLES_REG, x86::r13);
-    a.jae(return_block);
-    a.cmp(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), asmjit::imm(0));
-    a.jne(return_block);
-
-    asmjit::Label slow_chain = a.new_label();
-    asmjit::Label enter_next = a.new_label();
-#if defined(_WIN32)
-    a.mov(x86::r10, x86::r15);
-#else
-    a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
-#endif
-    a.test(x86::r10, x86::r10);
-    a.jz(return_block);
-    a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)),
-          asmjit::imm(0));
-    a.jne(return_block);
-
-    // Fast path: the block remembers its last compiled successor. The tag
-    // comparison rejects a reused block slot; a miss falls through to the
-    // resolver, which refreshes the prediction.
-    a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
-    a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)),
-          x86::eax);
-    a.jne(slow_chain);
-    a.mov(x86::rcx,
-          x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
-    a.test(x86::rcx, x86::rcx);
-    a.jz(slow_chain);
-    a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
-    a.jne(slow_chain);
-    // The successor must have been built under the current mapping; its
-    // direct accesses bake mirror/BIOS immediates from compile time.
-    a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
-    a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, map_generation)),
-          x86::eax);
-    a.jne(slow_chain);
-    a.mov(x86::rax,
-          x86::qword_ptr(x86::rcx, offsetof(CachedBlock, jit_chain_entry)));
-    a.test(x86::rax, x86::rax);
-    a.jz(slow_chain);
-    a.jmp(enter_next);
-
-    a.bind(slow_chain);
-#if defined(_WIN32)
-    a.mov(x86::rcx, x86::rbx);
-    a.mov(x86::rdx, x86::rbp);
-    a.mov(x86::r8, x86::r10);
-    a.mov(x86::r9, x86::r14);
-#else
-    a.mov(x86::rdi, x86::rbx);
-    a.mov(x86::rsi, x86::rbp);
-    a.mov(x86::rdx, x86::r10);
-    a.mov(x86::rcx, x86::r14);
-#endif
-    a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_chain));
-    a.call(x86::rax);
-    a.test(x86::rax, x86::rax);
-    a.jz(return_block);
-
-    a.bind(enter_next);
-    // The successor reuses the root block's saved registers and start-cycle
-    // slot; its own return path restores them when the chain ends.
-    a.jmp(x86::rax);
-  }
+  void* tail = (block->flags & BLOCK_FLAG_WRITES_SR) != 0
+                   ? shared->return_entry
+                   : shared->chain_entry;
+  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)tail));
+  a.jmp(x86::rax);
 
   a.bind(return_block);
-  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)), asmjit::imm(0));
-  a.mov(x86::rax, JIT_CYCLES_REG);
-  a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)), JIT_CYCLES_REG);
-  a.sub(x86::rax, x86::qword_ptr(x86::rsp, JIT_START_CYCLES_OFFSET));
-  a.add(x86::rsp, JIT_FRAME_SIZE);
-#if defined(_WIN32)
-  a.pop(x86::rdi);
-#endif
-  a.pop(x86::r15);
-  a.pop(x86::r14);
-  a.pop(x86::r13);
-  a.pop(x86::r12);
-  a.pop(x86::rbp);
-  a.pop(x86::rbx);
-  a.ret();
+  emit->return_offset = (u32)a.offset();
+  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)shared->return_entry));
+  a.jmp(x86::rax);
 
   // Taken paths of extended conditional branches. The fall-through path
   // stayed inline; a taken branch spills the register cache and returns to
@@ -2229,6 +2326,10 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   DCHECK(jit);
   DCHECK(block);
   block->jit_chain_entry = nullptr;
+  block->jit_body_entry = nullptr;
+  if (jit_shared_stubs() == nullptr) {
+    return nullptr;
+  }
   asmjit::JitRuntime& runtime = jit_runtime();
   JitScratch& scratch = jit_scratch();
   asmjit::CodeHolder& code = scratch.code;
@@ -2314,6 +2415,7 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
       (block->flags & BLOCK_FLAG_LOW_RAM) != 0
           ? nullptr
           : (u8*)span.rx() + emit.chain_offset;
+  block->jit_body_entry = (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;
   for (u32 i = 0; i < emit.count; i++) {

@@ -573,6 +573,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->count = 0;
   block->jit_entry = nullptr;
   block->jit_chain_entry = nullptr;
+  block->jit_body_entry = nullptr;
   block->jit_next_pc = 0;
   block->jit_next_block = nullptr;
   block->chain_block = nullptr;

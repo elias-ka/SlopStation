@@ -179,6 +179,9 @@ struct CachedBlock {
   // RX base of this block's compiled span in the backend registry, or null.
   // Stable across registry compaction; used to retire the span on eviction.
   void* jit_span_rx;
+  // RX address of the block body after the root trampoline, or null when not
+  // compiled. The shared root prologue jumps here after saving the frame.
+  void* jit_body_entry;
   // Last resolved successor for the block-end fast path. The tag is checked
   // by generated code so a reused block slot cannot be entered. The
   // interpreter's block runner uses `chain_block` the same way when no JIT
@@ -191,7 +194,7 @@ struct CachedBlock {
   CachedBlock* chain_block;
 };
 
-static_assert(sizeof(CachedBlock) == 448, "CachedBlock packing changed size");
+static_assert(sizeof(CachedBlock) == 456, "CachedBlock packing changed size");
 
 // Host-code backend over CachedBlock. The core owns only this table pointer;
 // the JIT library fills it in. A null `CodeCache::jit` means the JIT is off.

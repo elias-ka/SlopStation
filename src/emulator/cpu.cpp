@@ -2092,6 +2092,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
         block->jit_entry = nullptr;
         block->jit_chain_entry = nullptr;
         block->jit_span_rx = nullptr;
+        block->jit_body_entry = nullptr;
         block->jit_next_pc = 0;
         block->jit_next_block = nullptr;
         block->jit_state = JitState::None;
@@ -2118,6 +2119,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
         block->jit_entry = nullptr;
         block->jit_chain_entry = nullptr;
         block->jit_span_rx = nullptr;
+        block->jit_body_entry = nullptr;
         block->jit_next_pc = 0;
         block->jit_next_block = nullptr;
         block->jit_state = JitState::None;

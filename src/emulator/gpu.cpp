@@ -1611,7 +1611,14 @@ GpuDisplayArea gpu_display_area(Gpu const* gpu) {
   return area;
 }
 
-// Shared conversion so the single-pixel and row paths cannot diverge.
+// Shared conversions so the single-pixel and row paths cannot diverge.
+static inline u32 display_color_15(u16 color) {
+  u32 red = expand5((u32)(color & 0x1F));
+  u32 green = expand5((u32)((color >> 5) & 0x1F));
+  u32 blue = expand5((u32)((color >> 10) & 0x1F));
+  return 0xFF000000u | (red << 16) | (green << 8) | blue;
+}
+
 static inline u32 display_pixel_24(Gpu const* gpu, GpuDisplayArea const& area,
                                    iz row, u32 x) {
   // 24bpp stores three consecutive bytes per pixel in R/G/B order, with
@@ -1631,11 +1638,86 @@ static inline u32 display_pixel_15(Gpu const* gpu, GpuDisplayArea const& area,
                                    iz row, u32 x) {
   // 15bpp: X wraps at the VRAM edge and bit 15 does not contribute to color.
   u32 sx = (area.x + x) & (GPU_VRAM_WIDTH - 1);
-  u16 color = gpu->vram[row + sx];
-  u32 red = expand5((u32)(color & 0x1F));
-  u32 green = expand5((u32)((color >> 5) & 0x1F));
-  u32 blue = expand5((u32)((color >> 10) & 0x1F));
-  return 0xFF000000u | (red << 16) | (green << 8) | blue;
+  return display_color_15(gpu->vram[row + sx]);
+}
+
+// Converts a contiguous run of 15bpp pixels that does not cross the VRAM row
+// edge. SSE2 expands eight pixels at a time into two ARGB8888 stores.
+static void display_15_segment(Gpu const* gpu, iz row, u32 start_x, u32 width,
+                               u32* dst) {
+  u16 const* src = gpu->vram + row + start_x;
+  u32 i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+  __m128i const c1f = _mm_set1_epi16(0x1F);
+  __m128i const alpha = _mm_set1_epi16((short)0xFF00u);
+  for (; i + 8 <= width; i += 8) {
+    __m128i v = _mm_loadu_si128((__m128i const*)(src + i));
+    __m128i r = _mm_and_si128(v, c1f);
+    __m128i g = _mm_and_si128(_mm_srli_epi16(v, 5), c1f);
+    __m128i b = _mm_and_si128(_mm_srli_epi16(v, 10), c1f);
+    r = _mm_or_si128(_mm_slli_epi16(r, 3), _mm_srli_epi16(r, 2));
+    g = _mm_or_si128(_mm_slli_epi16(g, 3), _mm_srli_epi16(g, 2));
+    b = _mm_or_si128(_mm_slli_epi16(b, 3), _mm_srli_epi16(b, 2));
+    __m128i bg = _mm_or_si128(b, _mm_slli_epi16(g, 8));
+    __m128i ra = _mm_or_si128(r, alpha);
+    _mm_storeu_si128((__m128i*)(dst + i), _mm_unpacklo_epi16(bg, ra));
+    _mm_storeu_si128((__m128i*)(dst + i + 4), _mm_unpackhi_epi16(bg, ra));
+  }
+#endif
+  for (; i < width; i++) {
+    dst[i] = display_color_15(src[i]);
+  }
+}
+
+static void display_row_15(Gpu const* gpu, GpuDisplayArea const& area, iz row,
+                           u32* dst) {
+  u32 x = 0;
+  u32 sx = area.x;
+  while (x < area.width) {
+    u32 run = area.width - x;
+    if (run > GPU_VRAM_WIDTH - sx) {
+      run = GPU_VRAM_WIDTH - sx;
+    }
+    display_15_segment(gpu, row, sx, run, dst + x);
+    x += run;
+    sx += run;
+    if (sx >= GPU_VRAM_WIDTH) {
+      sx -= GPU_VRAM_WIDTH;
+    }
+  }
+}
+
+// Converts two 24bpp pixels from three contiguous VRAM halfwords and returns
+// the next halfword index. The pair shares its middle halfword.
+static inline u32 display_24_pair(u16 const* row_vram, u32 half, u32* dst) {
+  u16 lo = row_vram[half];
+  u16 mid = row_vram[half + 1];
+  u16 hi = row_vram[half + 2];
+  dst[0] = 0xFF000000u | ((u32)(lo & 0xFFu) << 16) |
+           ((u32)(lo & 0xFF00u)) | (u32)(mid & 0xFFu);
+  dst[1] = 0xFF000000u | ((u32)(mid >> 8) << 16) |
+           ((u32)(hi & 0xFFu) << 8) | (u32)(hi >> 8);
+  return half + 3;
+}
+
+static void display_row_24(Gpu const* gpu, GpuDisplayArea const& area, iz row,
+                           u32* dst) {
+  u16 const* row_vram = gpu->vram + row;
+  u32 x = 0;
+  u32 half = area.x;
+  while (x + 1 < area.width && half + 2 < GPU_VRAM_WIDTH) {
+    half = display_24_pair(row_vram, half, dst + x);
+    x += 2;
+  }
+  for (; x < area.width; x++) {
+    dst[x] = display_pixel_24(gpu, area, row, x);
+  }
+}
+
+static void display_row_black(u32 width, u32* dst) {
+  for (u32 x = 0; x < width; x++) {
+    dst[x] = 0xFF000000u;
+  }
 }
 
 u32 gpu_display_pixel(Gpu const* gpu, GpuDisplayArea const& area, u32 x,
@@ -1659,21 +1741,15 @@ void gpu_display_row(Gpu const* gpu, GpuDisplayArea const& area, u32 y,
   gpu->gpu_stats.display_pixels += area.width;
 
   if (!area.enabled) {
-    for (u32 x = 0; x < area.width; x++) {
-      dst[x] = 0xFF000000u;
-    }
+    display_row_black(area.width, dst);
     return;
   }
 
   u32 sy = (area.y + y) & (GPU_VRAM_HEIGHT - 1);
   iz row = (iz)sy * GPU_VRAM_WIDTH;
   if (area.bpp24) {
-    for (u32 x = 0; x < area.width; x++) {
-      dst[x] = display_pixel_24(gpu, area, row, x);
-    }
+    display_row_24(gpu, area, row, dst);
   } else {
-    for (u32 x = 0; x < area.width; x++) {
-      dst[x] = display_pixel_15(gpu, area, row, x);
-    }
+    display_row_15(gpu, area, row, dst);
   }
 }

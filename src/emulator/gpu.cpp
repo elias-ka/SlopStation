@@ -1446,7 +1446,7 @@ static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
         gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
     u32 const tag_pair = tag | (tag << 16);
     for (u32 i = 0; i < run; i++) {
-      mem_copy(&gpu->pixel_tags[index + i], &tag_pair,
+      mem_copy(&gpu->pixel_tags[index + i * 2], &tag_pair,
                (iz)sizeof(tag_pair));
     }
   }

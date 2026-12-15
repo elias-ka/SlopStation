@@ -142,6 +142,7 @@ static u32 gpu_status_value(Gpu const* gpu) {
 
 static void gpu_abort_read(Gpu* gpu) {
   gpu->read_active = false;
+  gpu->read_fast = false;
   gpu->read_remaining = 0;
 }
 
@@ -160,6 +161,14 @@ static void begin_read(Gpu* gpu) {
   gpu->read_cy = 0;
   gpu->read_remaining = gpu->read_count;
   gpu->read_active = true;
+  gpu->read_fast = (w & 1u) == 0 && gpu->read_x + w <= GPU_VRAM_WIDTH;
+  if (gpu->read_fast) {
+    gpu->read_fast_index =
+        gpu->read_y * GPU_VRAM_WIDTH + gpu->read_x;
+    gpu->read_fast_row_pairs = w >> 1;
+    gpu->read_fast_rows_left = h;
+    gpu->read_fast_row_gap = GPU_VRAM_WIDTH - w;
+  }
   gpu->info_valid = false; // a VRAM read replaces the GP1(10) latch
   gpu->gpu_stats.read_pixels += (u64)w * (u64)h;
 }
@@ -423,11 +432,42 @@ static void begin_upload(Gpu* gpu) {
   gpu->copy_remaining = gpu->copy_pixels;
   gpu->copy_hold_valid = false;
   gpu->copy_active = gpu->copy_pixels != 0;
+  gpu->copy_fast = false;
+  if (gpu->copy_active && (w & 1u) == 0 &&
+      gpu->copy_x + w <= GPU_VRAM_WIDTH && !gpu->mask_check &&
+      !gpu->mask_set && gpu->pixel_tags == nullptr) {
+    gpu->copy_fast = true;
+    gpu->copy_fast_row_start =
+        gpu->copy_y * GPU_VRAM_WIDTH + gpu->copy_x;
+    gpu->copy_fast_dst = gpu->copy_fast_row_start;
+    gpu->copy_fast_row_pairs = w >> 1;
+    gpu->copy_fast_rows_left = h;
+  }
   gpu->gpu_stats.upload_pixels += (u64)gpu->copy_pixels;
 }
 
 static void copy_word(Gpu* gpu, u32 word) {
   gpu->gpu_stats.data_words++;
+  if (gpu->copy_fast) {
+    mem_copy(&gpu->vram[gpu->copy_fast_dst], &word, (iz)sizeof(word));
+    gpu->copy_fast_dst += 2;
+    if (--gpu->copy_fast_row_pairs == 0) {
+      gpu->copy_fast_rows_left--;
+      if (gpu->copy_fast_rows_left == 0) {
+        gpu->copy_active = false;
+        gpu->copy_fast = false;
+        return;
+      }
+      u32 next_row = gpu->copy_fast_row_start + GPU_VRAM_WIDTH;
+      if (next_row >= (u32)GPU_VRAM_PIXELS) {
+        next_row -= (u32)GPU_VRAM_PIXELS;
+      }
+      gpu->copy_fast_row_start = next_row;
+      gpu->copy_fast_dst = next_row;
+      gpu->copy_fast_row_pairs = gpu->copy_w >> 1;
+    }
+    return;
+  }
   if (!gpu->copy_active) {
     return;
   }
@@ -1161,6 +1201,7 @@ static void gp1_write_command(Gpu* gpu, u32 command, u32 param) {
     // ps1_docs/gpu/display-control-commands-gp1.md
     flush_copy_hold(gpu);
     gpu->copy_active = false;
+    gpu->copy_fast = false;
     gpu->copy_remaining = 0;
     gpu->copy_cx = 0;
     gpu->copy_cy = 0;
@@ -1254,11 +1295,33 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
     // ps1_docs/gpu/memory-transfer-commands.md
     u32 value = 0;
     if (gpu->read_active) {
-      u32 low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-      u32 high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-      value = low | (high << 16);
-      if (gpu->read_remaining == 0) {
-        gpu->read_active = false;
+      if (gpu->read_fast) {
+        mem_copy(&value, &gpu->vram[gpu->read_fast_index],
+                 (iz)sizeof(value));
+        gpu->read_fast_index += 2;
+        gpu->read_remaining -= 2;
+        if (--gpu->read_fast_row_pairs == 0) {
+          gpu->read_fast_rows_left--;
+          if (gpu->read_fast_rows_left > 0) {
+            u32 next = gpu->read_fast_index + gpu->read_fast_row_gap;
+            if (next >= (u32)GPU_VRAM_PIXELS) {
+              next -= (u32)GPU_VRAM_PIXELS;
+            }
+            gpu->read_fast_index = next;
+            gpu->read_fast_row_pairs = gpu->read_w >> 1;
+          }
+        }
+        if (gpu->read_remaining == 0) {
+          gpu->read_active = false;
+          gpu->read_fast = false;
+        }
+      } else {
+        u32 low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+        u32 high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+        value = low | (high << 16);
+        if (gpu->read_remaining == 0) {
+          gpu->read_active = false;
+        }
       }
     } else if (gpu->info_valid) {
       value = gpu->info_latch;
@@ -1288,6 +1351,35 @@ void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count) {
   DCHECK(gpu);
   DCHECK(words || count == 0);
   while (count > 0) {
+    if (gpu->copy_fast) {
+      u32 run = (u32)count;
+      if (run > gpu->copy_fast_row_pairs) {
+        run = gpu->copy_fast_row_pairs;
+      }
+      mem_copy(&gpu->vram[gpu->copy_fast_dst], words,
+               (iz)run * (iz)sizeof(u32));
+      gpu->gpu_stats.data_words += run;
+      gpu->copy_fast_dst += run * 2;
+      gpu->copy_fast_row_pairs -= run;
+      if (gpu->copy_fast_row_pairs == 0) {
+        gpu->copy_fast_rows_left--;
+        if (gpu->copy_fast_rows_left == 0) {
+          gpu->copy_active = false;
+          gpu->copy_fast = false;
+        } else {
+          u32 next_row = gpu->copy_fast_row_start + GPU_VRAM_WIDTH;
+          if (next_row >= (u32)GPU_VRAM_PIXELS) {
+            next_row -= (u32)GPU_VRAM_PIXELS;
+          }
+          gpu->copy_fast_row_start = next_row;
+          gpu->copy_fast_dst = next_row;
+          gpu->copy_fast_row_pairs = gpu->copy_w >> 1;
+        }
+      }
+      words += run;
+      count -= (iz)run;
+      continue;
+    }
     bool const bulk = gpu->copy_active && gpu->copy_w != 0 &&
                       gpu->copy_h != 0 && !gpu->mask_check &&
                       !gpu->mask_set && !gpu->copy_hold_valid &&
@@ -1341,6 +1433,55 @@ void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count) {
     }
     gp0_write(gpu, *words++);
     count--;
+  }
+}
+
+void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count) {
+  DCHECK(gpu);
+  DCHECK(out || count == 0);
+  iz i = 0;
+  while (i < count && gpu->read_active) {
+    if (gpu->read_fast) {
+      u32 run = (u32)(count - i);
+      if (run > gpu->read_fast_row_pairs) {
+        run = gpu->read_fast_row_pairs;
+      }
+      mem_copy(out + i, &gpu->vram[gpu->read_fast_index],
+               (iz)run * (iz)sizeof(u32));
+      gpu->read_fast_index += run * 2;
+      gpu->read_remaining -= run * 2;
+      gpu->read_fast_row_pairs -= run;
+      if (gpu->read_fast_row_pairs == 0) {
+        gpu->read_fast_rows_left--;
+        if (gpu->read_fast_rows_left > 0) {
+          u32 next = gpu->read_fast_index + gpu->read_fast_row_gap;
+          if (next >= (u32)GPU_VRAM_PIXELS) {
+            next -= (u32)GPU_VRAM_PIXELS;
+          }
+          gpu->read_fast_index = next;
+          gpu->read_fast_row_pairs = gpu->read_w >> 1;
+        }
+      }
+      if (gpu->read_remaining == 0) {
+        gpu->read_active = false;
+        gpu->read_fast = false;
+      }
+      i += (iz)run;
+      continue;
+    }
+    u32 low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+    u32 high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+    out[i++] = low | (high << 16);
+    if (gpu->read_remaining == 0) {
+      gpu->read_active = false;
+    }
+  }
+  u32 fill = 0;
+  if (!gpu->read_active && gpu->info_valid) {
+    fill = gpu->info_latch;
+  }
+  for (; i < count; i++) {
+    out[i] = fill;
   }
 }
 

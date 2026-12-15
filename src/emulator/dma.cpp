@@ -313,7 +313,7 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
   u64 words = 0;
   bool bus_error = false;
   bool const batch_gpu =
-      to_device && step == 4 && machine->debug_trace == nullptr &&
+      step == 4 && machine->debug_trace == nullptr &&
       machine->trace_dev == nullptr;
 
   for (u64 i = 0; i < word_count;) {
@@ -347,8 +347,14 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
         bus_error = true;
         break;
       }
-      gpu_gp0_write_words(&machine->gpu,
-                          (u32 const*)dma_ram_byte(machine, addr), (iz)run);
+      if (to_device) {
+        gpu_gp0_write_words(&machine->gpu,
+                            (u32 const*)dma_ram_byte(machine, addr),
+                            (iz)run);
+      } else {
+        gpu_gp0_read_words(&machine->gpu,
+                           (u32*)dma_ram_byte(machine, addr), (iz)run);
+      }
       words += run;
       i += run;
       addr = (addr + (u32)run * 4u) & 0x00FFFFFFu;

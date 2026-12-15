@@ -101,6 +101,14 @@ struct Gpu {
   u32 copy_hold_x;
   u32 copy_hold_y;
   bool copy_hold_valid;
+  // Unmasked, untagged, even-width transfers with no right-edge wrap move a
+  // full word per pair through a linear destination cursor. The generic
+  // cursor/hold state stays idle while this is active.
+  bool copy_fast;
+  u32 copy_fast_dst;
+  u32 copy_fast_row_start;
+  u32 copy_fast_row_pairs;
+  u32 copy_fast_rows_left;
 
   // GP0 0x40-0x5F line/polyline stream.
   bool line_active;
@@ -193,6 +201,13 @@ struct Gpu {
   u32 read_cx;
   u32 read_cy;
   u32 read_remaining;
+  // Even-width reads with no right-edge wrap advance a linear VRAM cursor and
+  // return one adjacent halfword pair per GPUREAD word without per-word masks.
+  bool read_fast;
+  u32 read_fast_index;
+  u32 read_fast_row_pairs;
+  u32 read_fast_rows_left;
+  u32 read_fast_row_gap;
 
   // Optional command trace. Off by default; `pixel_tags` is one u16 per VRAM
   // pixel holding the ordinal of the command that last wrote it, so a suspect
@@ -239,6 +254,9 @@ void gpu_gp0_write(Gpu* gpu, u32 word);
 // Batched GP0 entry for a contiguous DMA run. Upload data is copied a row at
 // a time; non-upload words fall back to the ordinary command decoder.
 void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count);
+// Batched GPUREAD entry for a contiguous DMA run. Emits the same words as
+// `count` consecutive `gpu_read(gpu, 0, 4)` calls.
+void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count);
 bool gpu_step(Gpu* gpu, u32 cpu_cycles);
 
 // CPU cycles until the next scanline boundary. Zero means the boundary is

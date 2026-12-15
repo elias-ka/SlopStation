@@ -3,6 +3,7 @@
 #include "execution_stats.h"
 #include "fastmem_mode.h"
 #include "gpu.h"
+#include "gte.h"
 #include "jit_mode.h"
 #include "log.h"
 #include "machine.h"
@@ -34,6 +35,7 @@ enum class BenchPath {
   Game,
   Raster,
   Transfers,
+  Gte,
 };
 
 struct Options {
@@ -76,8 +78,7 @@ static void usage(char const* program) {
   std::println("  --cycles N   emulated-cycle budget (default {})", 8'000'000);
   std::println("  --frames N   field budget for the game path");
   std::println("  --path MODE  precise, scheduled, both, nocache, jit, all, "
-               "game, raster, or "
-               "transfers (default precise)");
+               "game, raster, transfers, or gte (default precise)");
   std::println(
       "  --jit MODE   host code generation for the jit path: off, on, or auto");
   std::println("  --fastmem MODE  guest memory window: off, on, or auto");
@@ -174,11 +175,13 @@ static bool parse_options(int argc, char** argv, Options* options) {
         options->path = BenchPath::Raster;
       } else if (mode == "transfers") {
         options->path = BenchPath::Transfers;
+      } else if (mode == "gte") {
+        options->path = BenchPath::Gte;
       } else {
         std::println(
             stderr,
             "invalid --path mode, expected precise, scheduled, both, nocache, "
-            "jit, all, game, raster, or transfers");
+            "jit, all, game, raster, transfers, or gte");
         return false;
       }
     } else if (arg == "--profile") {
@@ -793,6 +796,112 @@ static void print_run_stats(ExecutionStats const& stats, GpuStats const& gpu) {
   print_gpu_stats(gpu);
 }
 
+// Synthetic GTE workload. It calls the public command and register entry
+// points directly so the arithmetic paths can be compared before and after the
+// GTE changes without CPU/JIT or game variance.
+static bool run_gte() {
+  Arena* arena = arena_create(8 << 20);
+  DCHECK(arena);
+  DEFER({ arena_destroy(arena); });
+
+  Gte* gte = push_struct(arena, Gte);
+  auto setup = [](Gte* g) {
+    gte_reset(g);
+    GteVertex const verts[3] = {
+        {120, -80, 900}, {-50, 40, 700}, {10, 20, 1200}};
+    for (u32 i = 0; i < 3; i++) {
+      g->v[i] = verts[i];
+    }
+    g->rgbc.value = 0x3C80A0C0u;
+    g->otz = 0x400;
+    g->ir[0] = 0x800;
+    g->ir[1] = 0x200;
+    g->ir[2] = 0x200;
+    g->ir[3] = 0x200;
+    g->h = 0x200;
+    g->dqa = -64;
+    g->dqb = 0;
+    g->ofx = 0x000A0000u;
+    g->ofy = 0x00078000u;
+    g->tr[0] = 10;
+    g->tr[1] = -20;
+    g->tr[2] = 300;
+    g->bk[0] = 20;
+    g->bk[1] = 30;
+    g->bk[2] = 40;
+    g->fc[0] = 100;
+    g->fc[1] = 80;
+    g->fc[2] = 60;
+    s16 const rotation[9] = {0x1000, 0,      0, 0, 0x1000,
+                             0,      0, 0x1000};
+    s16 const light[9] = {0x0800, 0,      0, 0, 0x0800,
+                          0,      0, 0x0800};
+    for (u32 i = 0; i < 9; i++) {
+      g->rt[i >> 1][i & 1] = rotation[i];
+      g->l[i >> 1][i & 1] = light[i];
+      g->lr[i >> 1][i & 1] = light[i];
+    }
+    g->zsf3 = 85;
+    g->zsf4 = 64;
+  };
+  setup(gte);
+
+  auto measure = [](u32 trials, auto&& work) {
+    f64 best = 1e9;
+    for (u32 trial = 0; trial < trials; trial++) {
+      u64 start = machine_profile_now_ns();
+      work();
+      f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
+      if (seconds < best) {
+        best = seconds;
+      }
+    }
+    return best;
+  };
+
+  u64 checksum = 0;
+  constexpr u32 ITERATIONS = 2'000'000;
+  struct Case {
+    char const* name;
+    u32 command;
+  };
+  Case const cases[] = {
+      {"rtps", 0x4A080001u},
+      {"rtpt", 0x4A080030u},
+      {"nclip", 0x4A000006u},
+      {"avsz3", 0x4A00002Du},
+      {"mvmva", 0x4A080012u},
+      {"ncs", 0x4A08041Eu},
+      {"ncds", 0x4A080413u},
+      {"ncdt", 0x4A080416u},
+      {"ncct", 0x4A08043Fu},
+  };
+  for (Case const& item : cases) {
+    f64 seconds = measure(5, [&] {
+      for (u32 i = 0; i < ITERATIONS; i++) {
+        gte_execute(gte, item.command);
+        checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
+      }
+    });
+    std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name,
+                 seconds,
+                 (f64)ITERATIONS / seconds / 1'000'000.0);
+  }
+
+  u32 const mix[] = {0x4A080030u, 0x4A080030u, 0x4A000006u, 0x4A00002Du,
+                     0x4A080416u};
+  f64 seconds = measure(5, [&] {
+    for (u32 i = 0; i < ITERATIONS; i++) {
+      gte_execute(gte, mix[i % countof(mix)]);
+      checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
+    }
+  });
+  std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", "game mix", seconds,
+               (f64)ITERATIONS / seconds / 1'000'000.0);
+  std::println("gte checksum: {:016x}", checksum);
+  return true;
+}
+
 // Synthetic GPU device workload. It drives the public GP0/GPUREAD path so the
 // upload, fill, copy, and readback costs can be compared before and after the
 // host-path changes. The workload does not depend on a game or a GPU device.
@@ -1181,6 +1290,10 @@ int main(int argc, char** argv) {
 
   if (options.path == BenchPath::Transfers) {
     return run_transfers() ? 0 : 1;
+  }
+
+  if (options.path == BenchPath::Gte) {
+    return run_gte() ? 0 : 1;
   }
 
   if (options.path == BenchPath::Game) {

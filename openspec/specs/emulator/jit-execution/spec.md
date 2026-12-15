@@ -43,17 +43,18 @@ boundary. Main-RAM blocks in the first 64 KiB of physical RAM SHALL revalidate
 their instruction words before entry and SHALL not be entered through the
 unvalidated chain fast path. Every fetch from the scratchpad, I/O, or another
 non-cacheable region SHALL use the existing single-step or block-interpreter
-path.
+path. An eligible block SHALL be compiled on first entry when a JIT backend is
+available.
 
 #### Scenario: Eligible RAM block
 
 - **WHEN** the next block was built from main RAM and contains no observation PC or boundary pending load
-- **THEN** the JIT may execute it after the hot threshold
+- **THEN** the JIT compiles and executes it on first entry
 
 #### Scenario: Eligible BIOS ROM block
 
 - **WHEN** the next block was built from read-only BIOS ROM and contains no observation PC or boundary pending load
-- **THEN** the JIT may execute it after the hot threshold and the block charges the fetch cost of the BIOS address it was built from
+- **THEN** the JIT compiles and executes it on first entry and the block charges the fetch cost of the BIOS address it was built from
 
 #### Scenario: Low RAM block revalidation
 
@@ -80,17 +81,25 @@ path.
 Compiled code SHALL remain valid only while its cached block's instruction words
 and bus mapping generation match the memory it was built from. A guest flush,
 mapping change, reset, host program load, or debugger write SHALL prevent
-stale compiled code from executing.
+stale compiled code from executing. A guest flush or other code-generation
+change SHALL retire only the blocks whose instruction words no longer match;
+unchanged compiled blocks SHALL retain their code and patched callsites. A
+mapping change SHALL retire every compiled block.
 
 #### Scenario: Guest flush after writing code
 
 - **WHEN** software writes new instructions to RAM and then writes the cache-control register
 - **THEN** no compiled code built from the old words executes
 
+#### Scenario: Unchanged blocks survive a code-generation change
+
+- **WHEN** a guest flush or host code-generation change leaves a compiled block's instruction words unchanged
+- **THEN** that block keeps its compiled code and patched callsites while blocks whose words changed are retired
+
 #### Scenario: Mapping change
 
 - **WHEN** a RAM or BIOS mirror mapping changes
-- **THEN** compiled code built under the old mapping is not entered
+- **THEN** compiled code built under the old mapping is not entered and every compiled block is discarded
 
 #### Scenario: Reset or host program load
 
@@ -135,15 +144,15 @@ block entry. Device effects SHALL be visible before the next block executes.
 
 ### Requirement: JIT execution is optional and fail-safe
 
-JIT execution SHALL be optional at build and run time. A cold or ineligible block
-MAY remain in the block interpreter, a failed compilation or unavailable
-executable memory SHALL fall back to it, and disabling the JIT SHALL preserve
-guest behavior.
+JIT execution SHALL be optional at build and run time. A block whose
+compilation has not succeeded or is ineligible MAY remain in the block
+interpreter, a failed compilation or unavailable executable memory SHALL fall
+back to it, and disabling the JIT SHALL preserve guest behavior.
 
 #### Scenario: Cold block
 
-- **WHEN** a block has not reached the hot threshold
-- **THEN** the block interpreter executes it
+- **WHEN** a block is not compiled because its compilation is unavailable or failed
+- **THEN** the block interpreter executes it and execution continues
 
 #### Scenario: JIT disabled at run time
 
@@ -197,11 +206,13 @@ wall seconds, and cycles per second.
 
 While a scheduled run has no device deadline, observation PC, interrupt, or
 budget boundary pending, the JIT SHALL resolve a compiled RAM or BIOS successor
-from the code cache and enter it directly. A non-cacheable successor, an
-uncompiled block, an observation PC, or a pending boundary SHALL still return to
-the scheduled runner and use the existing resolver. A cached successor whose
-tag, mapping, or generation no longer matches SHALL fall back to the resolver
-instead of executing stale code.
+from the code cache and enter it directly. When the successor is eligible but
+not compiled yet, the chain resolver SHALL compile it and enter its chain entry
+directly instead of returning to the scheduled runner. A non-cacheable
+successor, an observation PC, a pending interrupt, or a pending boundary SHALL
+still return to the scheduled runner and use the existing resolver. A cached
+successor whose tag, mapping, or generation no longer matches SHALL fall back
+to the resolver instead of executing stale code.
 
 #### Scenario: Hot loop
 
@@ -220,8 +231,8 @@ instead of executing stale code.
 
 #### Scenario: Uncompiled successor
 
-- **WHEN** the successor block is not compiled yet
-- **THEN** the existing cold-path resolver runs it through the block interpreter and the hot threshold still applies
+- **WHEN** the successor block is eligible for compilation but has no compiled chain entry yet
+- **THEN** the chain resolver compiles it and enters its compiled entry without returning to the scheduled runner
 
 #### Scenario: Interrupt pending
 

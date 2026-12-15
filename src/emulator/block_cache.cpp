@@ -768,3 +768,29 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
 
   return code_cache_build(cache, bus, pc, watch_pc, watch_count);
 }
+
+bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {
+  DCHECK(cache);
+  DCHECK(bus);
+  DCHECK(block);
+  if (cache->jit == nullptr) {
+    return false;
+  }
+  if (block->jit_entry != nullptr) {
+    return true;
+  }
+  if (block->jit_state != JitState::None ||
+      !bus_fetch_is_cacheable(bus, block->pc)) {
+    return false;
+  }
+  if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
+    block->hot++;
+  }
+  if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
+    return false;
+  }
+  block->jit_entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  block->jit_state =
+      block->jit_entry ? JitState::Compiled : JitState::Rejected;
+  return block->jit_entry != nullptr;
+}

@@ -244,5 +244,9 @@ void code_cache_init(CodeCache* cache, Arena* arena);
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count);
 
+// Compiles an eligible block through the attached JIT backend using the
+// first-entry compile path. Returns true when the block has a root entry.
+bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block);
+
 // True when the cached block's instruction words still match guest RAM.
 bool code_cache_words_match(CachedBlock const* block, Bus* bus);

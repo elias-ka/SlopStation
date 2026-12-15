@@ -2078,27 +2078,15 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
   }
 
   // A guest flush, mapping change, reset, or host load retires compiled code.
-  // A pure flush keeps a block and its patched callsites when the words and
-  // mapping are unchanged; a mapping change discards everything.
+  // On a code-generation change, blocks whose words still match keep their
+  // compiled code and patched callsites; only changed blocks are retired. A
+  // mapping change invalidates everything because direct accesses were built
+  // under the old mapping.
   if (cache->jit != nullptr &&
       (cache->jit_generation != bus->code_generation ||
        cache->jit_map_generation != bus->map_generation)) {
     bool const map_changed = cache->jit_map_generation != bus->map_generation;
-    bool discard = map_changed;
-    if (!discard) {
-      for (u32 i = 0; i < cache->block_count; i++) {
-        CachedBlock* block = &cache->blocks[i];
-        if (block->jit_entry == nullptr) {
-          continue;
-        }
-        if (block->map_generation != bus->map_generation ||
-            !code_cache_words_match(block, bus)) {
-          discard = true;
-          break;
-        }
-      }
-    }
-    if (discard) {
+    if (map_changed) {
       for (u32 i = 0; i < cache->block_count; i++) {
         CachedBlock* block = &cache->blocks[i];
         block->jit_entry = nullptr;
@@ -2110,8 +2098,30 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
         block->hot = 0;
       }
       cache->jit->flush(cache->jit->ctx);
-      if (map_changed && cache->jit->clear_slow != nullptr) {
+      if (cache->jit->clear_slow != nullptr) {
         cache->jit->clear_slow(cache->jit->ctx);
+      }
+    } else {
+      bool const can_retire = cache->jit->retire != nullptr;
+      for (u32 i = 0; i < cache->block_count; i++) {
+        CachedBlock* block = &cache->blocks[i];
+        if (block->jit_entry == nullptr) {
+          continue;
+        }
+        if (block->map_generation == bus->map_generation &&
+            code_cache_words_match(block, bus)) {
+          continue;
+        }
+        if (can_retire && block->jit_span_rx != nullptr) {
+          cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
+        }
+        block->jit_entry = nullptr;
+        block->jit_chain_entry = nullptr;
+        block->jit_span_rx = nullptr;
+        block->jit_next_pc = 0;
+        block->jit_next_block = nullptr;
+        block->jit_state = JitState::None;
+        block->hot = 0;
       }
     }
     cache->jit_generation = bus->code_generation;
@@ -2215,19 +2225,10 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       }
     }
 
-    // Compile a block only after it proves hot. The interpreter remains the
-    // fallback for a cold block or a failed translation.
-    if (cache->jit != nullptr &&
-        block->jit_state == JitState::None &&
-        bus_fetch_is_cacheable(bus, block->pc)) {
-      if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
-        block->hot++;
-      }
-      if (block->hot >= BLOCK_JIT_HOT_THRESHOLD) {
-        block->jit_entry = cache->jit->compile(cache->jit->ctx, bus, block);
-        block->jit_state =
-            block->jit_entry ? JitState::Compiled : JitState::Rejected;
-      }
+    // Compile an eligible block on its first entry. The interpreter remains
+    // the fallback for an ineligible block or a failed translation.
+    if (cache->jit != nullptr) {
+      (void)code_cache_compile_jit(cache, bus, block);
     }
 
     if (cache->jit != nullptr && block->jit_entry != nullptr) {

@@ -2412,6 +2412,179 @@ static void test_jit_fastmem_faults() {
   arena_destroy(arena);
 }
 
+static void test_jit_selective_invalidation() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "selective invalidation JIT created");
+
+  // Establish the initial JIT generations before compiling test blocks
+  // manually.
+  reset_cpu_for_program(machine, 0x00100000);
+  cpu_run_until(&machine->cpu, bus, cache, 0, {});
+
+  u32 const pc_a = 0x00102000;
+  bus_write32(bus, pc_a + 0, 0x24080001); // addiu t0, zero, 1
+  write_jump(machine, pc_a + 4, pc_a);
+  bus_write32(bus, pc_a + 8, 0);
+  CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  check(block_a != nullptr && code_cache_compile_jit(cache, bus, block_a),
+        "selective invalidation first block compiled");
+
+  u32 const pc_b = 0x00102400;
+  bus_write32(bus, pc_b + 0, 0x3C081F80);  // lui t0, 0x1F80
+  bus_write32(bus, pc_b + 4, 0x35081070);  // ori t0, t0, 0x1070
+  bus_write32(bus, pc_b + 8, 0x8D090000);  // lw t1, 0(t0)
+  write_jump(machine, pc_b + 12, pc_b);
+  bus_write32(bus, pc_b + 16, 0);
+  CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(block_b != nullptr && block_b != block_a, "selective invalidation second block built");
+  check(code_cache_compile_jit(cache, bus, block_b),
+        "selective invalidation second block compiled");
+
+  void* b_entry = block_b->jit_entry;
+  void* b_chain_entry = block_b->jit_chain_entry;
+  u32 cycles = 0;
+  run_jit_entry_once(machine, b_entry, pc_b, &cycles);
+  u64 patches_after_first = jit_patch_count(cache->jit);
+  if (bus->fastmem_base != nullptr) {
+    check(patches_after_first > 0,
+          "unchanged block patches a fastmem callsite");
+  }
+
+  // Change only block A's word and advance the code generation.
+  bus_write32(bus, pc_a + 0, 0x24080002); // addiu t0, zero, 2
+  bus->code_generation++;
+  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total, {});
+
+  check(block_a->jit_entry == nullptr, "changed block JIT entry retired");
+  check(block_a->jit_chain_entry == nullptr,
+        "changed block chain entry retired");
+  check(block_a->jit_span_rx == nullptr, "changed block span pointer retired");
+  check(block_a->jit_state == JitState::None,
+        "changed block state reset for rebuild");
+  check(block_b->jit_entry == b_entry,
+        "unchanged block keeps its compiled entry");
+  check(block_b->jit_chain_entry == b_chain_entry,
+        "unchanged block keeps its chain entry");
+  check(block_b->jit_span_rx != nullptr,
+        "unchanged block keeps its span");
+  check(block_b->jit_state == JitState::Compiled,
+        "unchanged block stays compiled");
+  check(jit_patch_count(cache->jit) == patches_after_first,
+        "unchanged block keeps its patched callsites");
+
+  run_jit_entry_once(machine, b_entry, pc_b, &cycles);
+  check(jit_patch_count(cache->jit) == patches_after_first,
+        "unchanged block does not re-fault after invalidation");
+
+  CachedBlock* rebuilt_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  check(rebuilt_a != nullptr && rebuilt_a->jit_entry == nullptr,
+        "changed block rebuilds cold");
+  check(code_cache_compile_jit(cache, bus, rebuilt_a),
+        "changed block recompiles");
+  run_jit_entry_once(machine, rebuilt_a->jit_entry, pc_a, &cycles);
+  check(machine->cpu.gpr[8] == 2, "changed block executes its new word");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_chain_compiles_successor() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "chain compile JIT created");
+
+  u32 const pc_a = 0x00103000;
+  u32 const pc_b = 0x00103400;
+  bus_write32(bus, pc_a + 0, 0x24080001); // addiu t0, zero, 1
+  write_jump(machine, pc_a + 4, pc_b);
+  bus_write32(bus, pc_a + 8, 0);
+  bus_write32(bus, pc_b + 0, 0x24090002); // addiu t1, zero, 2
+  write_jump(machine, pc_b + 4, pc_b);
+  bus_write32(bus, pc_b + 8, 0);
+
+  CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  check(block_a != nullptr && code_cache_compile_jit(cache, bus, block_a),
+        "chain compile first block compiled");
+  u64 const compiles_before = jit_compile_count(cache->jit);
+  check(compiles_before == 1, "chain compile starts with one compiled block");
+
+  reset_cpu_for_program(machine, pc_a);
+  bus->fault = false;
+  bus->immediate = false;
+  cache->jit->bind(cache->jit->ctx, bus);
+  (void)((u32 (*)(Cpu*, Bus*, CodeCache*, u64))block_a->jit_entry)(
+      &machine->cpu, bus, cache, 100);
+  cache->jit->unbind(cache->jit->ctx);
+
+  check(jit_compile_count(cache->jit) == compiles_before + 1,
+        "chain resolver compiles an uncompiled successor");
+  CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(block_b != nullptr && block_b->jit_entry != nullptr,
+        "successor has a compiled entry");
+  check(machine->cpu.gpr[9] == 2,
+        "chain resolver enters the freshly compiled successor");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_chain_interrupt_boundary() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "chain interrupt JIT created");
+
+  u32 const pc_a = 0x00104000;
+  u32 const pc_b = 0x00104400;
+  bus_write32(bus, pc_a + 0, 0x24080001); // addiu t0, zero, 1
+  write_jump(machine, pc_a + 4, pc_b);
+  bus_write32(bus, pc_a + 8, 0);
+  bus_write32(bus, pc_b + 0, 0x24090002); // addiu t1, zero, 2
+  write_jump(machine, pc_b + 4, pc_b);
+  bus_write32(bus, pc_b + 8, 0);
+
+  CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(block_a != nullptr && block_b != nullptr,
+        "chain interrupt blocks built");
+  check(code_cache_compile_jit(cache, bus, block_a) &&
+            code_cache_compile_jit(cache, bus, block_b),
+        "chain interrupt blocks compiled");
+
+  reset_cpu_for_program(machine, pc_a);
+  machine->cpu.irq_pending = 1;
+  bus->fault = false;
+  bus->immediate = false;
+  cache->jit->bind(cache->jit->ctx, bus);
+  (void)((u32 (*)(Cpu*, Bus*, CodeCache*, u64))block_a->jit_entry)(
+      &machine->cpu, bus, cache, 100);
+  cache->jit->unbind(cache->jit->ctx);
+
+  check(machine->cpu.gpr[9] == 0,
+        "pending interrupt prevents chaining into the successor");
+  check(machine->cpu.pc == pc_b,
+        "chain boundary leaves the successor pc for the runner");
+
+  // The runner now takes the pending interrupt before the successor executes.
+  machine->cpu.cop0[COP0_SR] = SR_IEC | CAUSE_IP2;
+  machine->cpu.cop0[COP0_CAUSE] = CAUSE_IP2;
+  u64 const deadline = machine->cpu.cycles_total + 1;
+  cpu_run_until(&machine->cpu, bus, cache, deadline, {});
+  check(machine->cpu.cop0[COP0_EPC] == pc_b,
+        "runner takes the interrupt at the chain boundary EPC");
+  check(machine->cpu.gpr[9] == 0,
+        "interrupted successor does not execute");
+
+  arena_destroy(arena);
+}
+
 static void test_jit_fastmem_single_step(bool fastmem) {
   Arena* arena = arena_create(64 << 20);
   u32 bios_word = 0xDEADBEEFu;
@@ -7582,6 +7755,9 @@ int main() {
   test_jit_span_reclaim_churn();
   test_jit_fastmem_patch();
   test_jit_fastmem_faults();
+  test_jit_selective_invalidation();
+  test_jit_chain_compiles_successor();
+  test_jit_chain_interrupt_boundary();
   test_jit_fastmem_single_step();
   test_jit_memory_differential();
   test_jit_isolated_mode();

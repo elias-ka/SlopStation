@@ -36,6 +36,22 @@ asmjit::JitRuntime& jit_runtime() {
   return runtime;
 }
 
+// One reusable assembler per host thread. Block compilation is not reentrant,
+// and asmjit's reinit() keeps the CodeHolder buffers/labels alive between
+// blocks so compiling a cold block does not reconstruct the assembler arena.
+struct JitScratch {
+  asmjit::CodeHolder code;
+  x86::Assembler assembler;
+  bool initialized;
+
+  JitScratch() : code(), assembler(nullptr), initialized(false) {}
+};
+
+JitScratch& jit_scratch() {
+  static thread_local JitScratch scratch;
+  return scratch;
+}
+
 #if defined(_WIN32)
 inline constexpr u32 JIT_FRAME_SIZE =
     48; // 32 shadow, 8 store arg, 8 start cycles
@@ -1712,7 +1728,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
       (current->flags & BLOCK_FLAG_WRITES_SR) != 0) {
     return chain_fail(current);
   }
-  if (cpu->exception_taken || bus->immediate) {
+  if (cpu->exception_taken || bus->immediate || cpu->irq_pending != 0) {
     return chain_fail(current);
   }
   if (cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4) {
@@ -1724,7 +1740,14 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
 
   CachedBlock* block = code_cache_lookup(
       cache, bus, cpu->pc, cache->jit_watch_pc, cache->jit_watch_count);
-  if (block == nullptr || block->jit_chain_entry == nullptr) {
+  if (block == nullptr) {
+    return chain_fail(current);
+  }
+  if (block->jit_state == JitState::None &&
+      !code_cache_compile_jit(cache, bus, block)) {
+    return chain_fail(current);
+  }
+  if (block->jit_chain_entry == nullptr) {
     return chain_fail(current);
   }
   if (current != nullptr) {
@@ -1906,6 +1929,8 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
   } else {
     a.cmp(JIT_CYCLES_REG, x86::r13);
     a.jae(return_block);
+    a.cmp(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), asmjit::imm(0));
+    a.jne(return_block);
 
     asmjit::Label slow_chain = a.new_label();
     asmjit::Label enter_next = a.new_label();
@@ -2205,15 +2230,34 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   DCHECK(block);
   block->jit_chain_entry = nullptr;
   asmjit::JitRuntime& runtime = jit_runtime();
+  JitScratch& scratch = jit_scratch();
+  asmjit::CodeHolder& code = scratch.code;
+  x86::Assembler& a = scratch.assembler;
 
-  asmjit::CodeHolder code;
-  asmjit::Error err = code.init(runtime.environment(), runtime.cpu_features());
-  if (err != asmjit::Error::kOk) {
-    LOG_WARNING(Jit, "code.init failed: {}", (u32)err);
-    return nullptr;
+  asmjit::Error err;
+  if (scratch.initialized) {
+    err = code.reinit();
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "code.reinit failed: {}", (u32)err);
+      code.reset();
+      scratch.initialized = false;
+      return nullptr;
+    }
+  } else {
+    err = code.init(runtime.environment(), runtime.cpu_features());
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "code.init failed: {}", (u32)err);
+      return nullptr;
+    }
+    err = code.attach(&a);
+    if (err != asmjit::Error::kOk) {
+      LOG_WARNING(Jit, "code.attach failed: {}", (u32)err);
+      code.reset();
+      return nullptr;
+    }
+    scratch.initialized = true;
   }
 
-  x86::Assembler a(&code);
   JitEmitState emit{};
   emit_block(a, bus, block, &emit, jit->fault_handler, jit);
   err = a.finalize();

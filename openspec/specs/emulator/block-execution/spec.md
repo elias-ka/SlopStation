@@ -292,11 +292,6 @@ path and all suites SHALL pass.
 - **WHEN** the JIT is disabled
 - **THEN** the window is not required for correct execution
 
-#### Scenario: Paranoid verification
-
-- **WHEN** the block cache's paranoid verification is enabled
-- **THEN** fastmem patching is bypassed so the verification sees checked accesses
-
 ### Requirement: Fastmem preserves device and observation boundaries
 
 Fastmem SHALL NOT change block termination: a device-register store still sets

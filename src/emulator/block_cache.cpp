@@ -690,7 +690,6 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   CHECK(arena);
   cache->blocks = push_array(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
   cache->block_count = BLOCK_CACHE_BLOCKS;
-  cache->paranoid = false;
   cache->enabled = true;
   cache->trace = false;
   cache->no_chain = false;
@@ -724,7 +723,7 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   CachedBlock* block = &cache->blocks[block_cache_index(pc)];
   if (block->pc == pc && block->map_generation == bus->map_generation &&
       block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
-    bool stale = block->generation != bus->code_generation || cache->paranoid;
+    bool stale = block->generation != bus->code_generation;
     if (!stale && (pc & 0x1F0000u) == 0 && block->low_ram != 0) {
       // Kernel-patched low RAM can change without a guest cache flush.
       // Compare the cached words directly against the RAM backing; a block

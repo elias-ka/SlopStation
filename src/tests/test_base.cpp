@@ -2885,15 +2885,6 @@ static void test_block_flush() {
   cpu_run_block(&machine->cpu, bus, block);
   check(machine->cpu.gpr[8] == 2, "flush rebuilds the block");
 
-  bus_write32(bus, pc + 0, 0x24080003);
-  bus->immediate = false;
-  machine->cache.paranoid = true;
-  block = code_cache_lookup(&machine->cache, bus, pc, nullptr, 0);
-  reset_cpu_for_program(machine, pc);
-  cpu_run_block(&machine->cpu, bus, block);
-  check(machine->cpu.gpr[8] == 3, "paranoid verifier sees the changed word");
-  machine->cache.paranoid = false;
-
   arena_destroy(arena);
 }
 

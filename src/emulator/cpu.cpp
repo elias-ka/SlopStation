@@ -2062,8 +2062,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
   // The JIT-off, unprofiled path is the common headless and game-interpreter
   // configuration: run consecutive cached blocks with resident state.
-  if (stats == nullptr && cache->enabled && cache->jit == nullptr &&
-      !cache->paranoid) {
+  if (stats == nullptr && cache->enabled && cache->jit == nullptr) {
     return cpu_run_chained(cpu, bus, cache, deadline, watch);
   }
 
@@ -2124,7 +2123,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
   cache->jit_watch_pc = watch.pc;
   cache->jit_watch_count = watch.count;
   refresh_irq_pending(cpu);
-  bool const chain_blocks = cache->jit == nullptr && !cache->paranoid;
+  bool const chain_blocks = cache->jit == nullptr;
   CachedBlock* previous = nullptr;
 
   while (cpu->cycles_total < deadline) {
@@ -2205,9 +2204,8 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     }
 
     // Compile a block only after it proves hot. The interpreter remains the
-    // fallback for a cold block, a failed translation, or paranoid mode.
-    if (cache->jit != nullptr && !cache->paranoid &&
-        block->jit_state == JitState::None &&
+    // fallback for a cold block or a failed translation.
+    if (cache->jit != nullptr && block->jit_state == JitState::None &&
         bus_fetch_is_cacheable(bus, block->pc)) {
       if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
         block->hot++;
@@ -2219,8 +2217,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       }
     }
 
-    if (cache->jit != nullptr && !cache->paranoid &&
-        block->jit_entry != nullptr) {
+    if (cache->jit != nullptr && block->jit_entry != nullptr) {
       u32 (*entry)(Cpu*, Bus*, CodeCache*, u64) =
           (u32 (*)(Cpu*, Bus*, CodeCache*, u64))block->jit_entry;
       if (stats == nullptr) {

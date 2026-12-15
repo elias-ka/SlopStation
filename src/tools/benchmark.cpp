@@ -55,7 +55,6 @@ struct Options {
   bool profile = false;
   bool stats = false;
   bool trace = false;
-  bool paranoid = false;
   bool no_chain = false;
   bool trace_cd = false;
   bool tty = false;
@@ -82,7 +81,6 @@ static void usage(char const* program) {
   std::println(
       "  --jit MODE   host code generation for the jit path: off, on, or auto");
   std::println("  --fastmem MODE  guest memory window: off, on, or auto");
-  std::println("  --paranoid   verify cached block words on every entry");
   std::println("  --no-chain   keep JIT blocks but return to the runner at "
                "each block end");
   std::println("  --trace-cd   log CD-ROM commands and responses");
@@ -190,8 +188,6 @@ static bool parse_options(int argc, char** argv, Options* options) {
       options->stats = true;
     } else if (arg == "--trace") {
       options->trace = true;
-    } else if (arg == "--paranoid") {
-      options->paranoid = true;
     } else if (arg == "--no-chain") {
       options->no_chain = true;
     } else if (arg == "--trace-cd") {
@@ -543,7 +539,6 @@ static bool run_game(Options const& options, RunResult* out) {
   Machine* machine = machine_create(arena, config);
   machine->cache.enabled = true;
   machine->cache.trace = options.trace;
-  machine->cache.paranoid = options.paranoid;
   machine->cache.no_chain = options.no_chain;
   MachineProfile profile_data{};
   if (options.profile) {

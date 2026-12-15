@@ -1814,7 +1814,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
-  if (cache->jit == nullptr || cache->paranoid) {
+  if (cache->jit == nullptr) {
     return chain_fail(current);
   }
   if (cpu->exception_taken || bus->immediate) {

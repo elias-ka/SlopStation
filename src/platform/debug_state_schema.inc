@@ -83,7 +83,6 @@ static DebugStructDesc const debug_struct_Bus = {"Bus", DebugSubsystem::Bus, deb
 static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"blocks", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, blocks), sizeof(((CodeCache *)0)->blocks), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"block_count", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, block_count), sizeof(((CodeCache *)0)->block_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"paranoid", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, paranoid), sizeof(((CodeCache *)0)->paranoid), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"enabled", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, enabled), sizeof(((CodeCache *)0)->enabled), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"trace", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, trace), sizeof(((CodeCache *)0)->trace), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"no_chain", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, no_chain), sizeof(((CodeCache *)0)->no_chain), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},

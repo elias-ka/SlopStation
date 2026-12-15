@@ -30,7 +30,7 @@ static void print_help(char const* program, bool app) {
   if (app) {
     std::println(
         "Usage: {} [--no-audio] [--audio-stats] [--scale N] "
-        "[--precise] [--no-cache] [--paranoid] "
+        "[--precise] [--no-cache] "
         "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
         "[--tag-dump PATH] [--trace-field N] "
         "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
@@ -55,7 +55,7 @@ static void print_help(char const* program, bool app) {
                  "may tear)");
   } else {
     std::println(
-        "Usage: {} [--precise] [--no-cache] [--paranoid] [--jit MODE] "
+        "Usage: {} [--precise] [--no-cache] [--jit MODE] "
         "[--fastmem MODE] [--trace-cd] [--trace-gpu PATH] [--tag-dump PATH] "
         "[--trace-field N] "
         "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
@@ -67,7 +67,6 @@ static void print_help(char const* program, bool app) {
   std::println(
       "  --precise      single-step instead of the scheduled block path");
   std::println("  --no-cache     scheduled path without the block cache");
-  std::println("  --paranoid     verify cached block words on every entry");
   std::println(
       "  --jit MODE     host code generation: off, on, or auto (default auto)");
   std::println(
@@ -126,8 +125,6 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       options->precise = true;
     } else if (arg == "--no-cache") {
       options->no_cache = true;
-    } else if (arg == "--paranoid") {
-      options->paranoid = true;
     } else if (arg == "--jit") {
       if (i + 1 >= argc) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");

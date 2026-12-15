@@ -113,7 +113,6 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
     LOG_WARNING(Host, "fastmem is not available; using the checked path");
   }
   machine->cache.enabled = !options.no_cache;
-  machine->cache.paranoid = options.paranoid;
 
 #if SLOP_ENABLE_JIT
   bool jit_supported = jit_host_supported();

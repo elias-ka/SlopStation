@@ -163,7 +163,7 @@ struct CachedBlock {
   u8 side_exit_count;
   u8 trace; // built with the extended fall-through policy
   CachedOp ops[BLOCK_MAX_OPS];
-  u32 words[BLOCK_MAX_OPS]; // paranoid verification and flush revalidation
+  u32 words[BLOCK_MAX_OPS]; // flush revalidation
 
   // Optional JIT code. `jit_entry` is null until the block is compiled and
   // is the full entry used by the runner and the differential tests.
@@ -213,7 +213,6 @@ struct JitBackend {
 struct CodeCache {
   CachedBlock* blocks;
   u32 block_count;
-  bool paranoid;
   bool enabled; // false runs the single-step path inside the scheduler
   // Opt-in extended blocks: follow the fall-through of a safe conditional
   // branch and turn the taken path into a side exit.

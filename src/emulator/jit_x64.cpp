@@ -169,6 +169,7 @@ bool can_inline(BlockOp op) {
   case BlockOp::Jr:
   case BlockOp::Jalr:
   case BlockOp::Bc2:
+  case BlockOp::Cop2:
   case BlockOp::Mult:
   case BlockOp::Multu:
   case BlockOp::Div:
@@ -185,6 +186,8 @@ bool can_inline(BlockOp op) {
   case BlockOp::Sb:
   case BlockOp::Sh:
   case BlockOp::Sw:
+  case BlockOp::Lwc2:
+  case BlockOp::Swc2:
     return true;
   default:
     return false;
@@ -226,9 +229,17 @@ struct JitRegCache;
 static void cache_read(x86::Assembler& a, JitRegCache* cache, u32 guest,
                        x86::Gp scratch);
 
+static void emit_gte_read_data(x86::Assembler& a, u32 reg);
+static void emit_gte_write_data(x86::Assembler& a, u32 reg);
+
 static u32 emit_direct_store(x86::Assembler& a, JitRegCache* cache,
                              CachedOp const* op, u32 width, x86::Gp index) {
-  cache_read(a, cache, op->rt, x86::ecx);
+  if ((BlockOp)op->id == BlockOp::Swc2) {
+    emit_gte_read_data(a, op->rt);
+    a.mov(x86::ecx, x86::eax);
+  } else {
+    cache_read(a, cache, op->rt, x86::ecx);
+  }
   u32 offset = (u32)a.offset();
   x86::Mem mem = x86::ptr(x86::r12, index);
   mem.set_size(width);
@@ -270,6 +281,15 @@ static void emit_load_commit(x86::Assembler& a, CachedOp const* op,
     a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, pending_load) +
                                       offsetof(PendingLoad, valid)),
           asmjit::imm(1));
+  }
+}
+
+static void emit_memory_load_commit(x86::Assembler& a, CachedOp const* op,
+                                    JitRegCache* cache, u32 future_reads) {
+  if ((BlockOp)op->id == BlockOp::Lwc2) {
+    emit_gte_write_data(a, op->rt);
+  } else {
+    emit_load_commit(a, op, cache, future_reads);
   }
 }
 
@@ -403,13 +423,23 @@ struct JitSideExit {
   JitRegCache cache;
 };
 
+struct JitColdExit {
+  asmjit::Label label;
+  CachedOp const* op;
+  u32 pc;
+  u32 index;
+  JitRegCache cache;
+};
+
 struct JitEmitState {
   JitStub stubs[BLOCK_MAX_OPS];
+  JitColdExit cold_exits[BLOCK_MAX_OPS];
   JitSideExit side_exits[4];
   bool inlined[BLOCK_MAX_OPS];
   u32 future_reads[BLOCK_MAX_OPS];
   JitRegCache cache;
   u32 count;
+  u32 cold_count;
   u32 side_exit_count;
   u32 chain_offset;
 };
@@ -458,7 +488,8 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
                  asmjit::Label epilogue, JitEmitState* emit, bool patch,
                  bool slow_pc, u32 index) {
   BlockOp id = (BlockOp)op->id;
-  bool is_store = id == BlockOp::Sb || id == BlockOp::Sh || id == BlockOp::Sw;
+  bool is_store = id == BlockOp::Sb || id == BlockOp::Sh ||
+                  id == BlockOp::Sw || id == BlockOp::Swc2;
   u32 width = 4;
   bool sign = false;
   switch (id) {
@@ -477,6 +508,10 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     width = 2;
     break;
   case BlockOp::Lw:
+  case BlockOp::Lwc2:
+    width = 4;
+    break;
+  case BlockOp::Swc2:
     width = 4;
     break;
   case BlockOp::Sb:
@@ -526,7 +561,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
         } else {
           emit_bios_data_cost(a);
         }
-        emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+        emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
       }
       a.jmp(after);
       a.bind(checked);
@@ -654,7 +689,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     emit->cache = saved;
     if (!is_store) {
       a.bind(commit);
-      emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+      emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
     }
     a.bind(done);
     return;
@@ -742,7 +777,12 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
 
     a.and_(x86::edx, asmjit::imm(BUS_RAM_SIZE - 1));
     if (is_store) {
-      cache_read(a, &emit->cache, op->rt, x86::ecx);
+      if ((BlockOp)op->id == BlockOp::Swc2) {
+        emit_gte_read_data(a, op->rt);
+        a.mov(x86::ecx, x86::eax);
+      } else {
+        cache_read(a, &emit->cache, op->rt, x86::ecx);
+      }
       if (width == 1) {
         a.mov(x86::byte_ptr(x86::r12, x86::rdx), x86::cl);
       } else if (width == 2) {
@@ -779,7 +819,7 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
   emit->cache = saved;
   if (!is_store) {
     a.bind(commit);
-    emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+    emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
   }
   a.bind(done);
 }
@@ -936,6 +976,8 @@ static bool block_op_is_memory(BlockOp id) {
   case BlockOp::Sb:
   case BlockOp::Sh:
   case BlockOp::Sw:
+  case BlockOp::Lwc2:
+  case BlockOp::Swc2:
     return true;
   default:
     return false;
@@ -1015,9 +1057,414 @@ static bool block_op_uses_gpr_cache(BlockOp id) {
   case BlockOp::Ori:
   case BlockOp::Xori:
   case BlockOp::Lui:
+  case BlockOp::Cop2:
     return true;
   default:
     return false;
+  }
+}
+
+static void emit_cop2_cold_check(x86::Assembler& a, CachedOp const* op, u32 pc,
+                                 u32 index, JitEmitState* emit) {
+  DCHECK(emit->cold_count < (u32)countof(emit->cold_exits));
+  JitColdExit& cold = emit->cold_exits[emit->cold_count++];
+  cold.op = op;
+  cold.pc = pc;
+  cold.index = index;
+  cold.cache = emit->cache;
+  cold.label = a.new_label();
+  a.mov(x86::edx,
+        x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
+  a.test(x86::edx, asmjit::imm(SR_CU2));
+  a.jz(cold.label);
+}
+
+static void emit_gte_write_data(x86::Assembler& a, u32 reg) {
+  constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  auto dword = [](u32 offset) {
+    return x86::dword_ptr(x86::rbx, (int32_t)offset);
+  };
+  auto word = [](u32 offset) {
+    return x86::word_ptr(x86::rbx, (int32_t)offset);
+  };
+  switch (reg) {
+  case 0:
+  case 2:
+  case 4:
+    a.mov(dword(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6), x86::eax);
+    break;
+  case 1:
+  case 3:
+  case 5:
+    a.mov(word(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6 + 4), x86::ax);
+    break;
+  case 6:
+    a.mov(dword(GTE + (u32)offsetof(Gte, rgbc)), x86::eax);
+    break;
+  case 7:
+    a.mov(word(GTE + (u32)offsetof(Gte, otz)), x86::ax);
+    break;
+  case 8:
+  case 9:
+  case 10:
+  case 11:
+    a.mov(word(GTE + (u32)offsetof(Gte, ir) + (reg - 8) * 2), x86::ax);
+    break;
+  case 12:
+  case 13:
+  case 14:
+    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + (reg - 12) * 4), x86::eax);
+    break;
+  case 15:
+    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 12), x86::eax);
+    a.mov(x86::ecx, dword(GTE + (u32)offsetof(Gte, sxy) + 4));
+    a.mov(x86::edx, dword(GTE + (u32)offsetof(Gte, sxy) + 8));
+    a.mov(dword(GTE + (u32)offsetof(Gte, sxy)), x86::ecx);
+    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 4), x86::edx);
+    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 8), x86::eax);
+    break;
+  case 16:
+  case 17:
+  case 18:
+  case 19:
+    a.mov(word(GTE + (u32)offsetof(Gte, sz) + (reg - 16) * 2), x86::ax);
+    break;
+  case 20:
+  case 21:
+  case 22:
+    a.mov(dword(GTE + (u32)offsetof(Gte, rgb) + (reg - 20) * 4), x86::eax);
+    break;
+  case 23:
+    a.mov(dword(GTE + (u32)offsetof(Gte, res1)), x86::eax);
+    break;
+  case 24:
+  case 25:
+  case 26:
+  case 27:
+    a.mov(dword(GTE + (u32)offsetof(Gte, mac) + (reg - 24) * 4), x86::eax);
+    if (reg == 24) {
+      a.movsxd(x86::rcx, x86::eax);
+      a.mov(x86::qword_ptr(x86::rbx,
+                           (int32_t)(GTE + (u32)offsetof(Gte, s_mac0))),
+            x86::rcx);
+    } else if (reg == 27) {
+      a.movsxd(x86::rcx, x86::eax);
+      a.mov(x86::qword_ptr(x86::rbx,
+                           (int32_t)(GTE + (u32)offsetof(Gte, s_mac3))),
+            x86::rcx);
+    }
+    break;
+  case 28: {
+    a.mov(x86::ecx, x86::eax);
+    a.and_(x86::ecx, asmjit::imm(0x7FFFu));
+    a.mov(word(GTE + (u32)offsetof(Gte, irgb)), x86::cx);
+    a.mov(x86::edx, x86::ecx);
+    a.and_(x86::edx, asmjit::imm(0x1Fu));
+    a.shl(x86::edx, asmjit::imm(7));
+    a.mov(word(GTE + (u32)offsetof(Gte, ir) + 2), x86::dx);
+    a.mov(x86::edx, x86::ecx);
+    a.shr(x86::edx, asmjit::imm(5));
+    a.and_(x86::edx, asmjit::imm(0x1Fu));
+    a.shl(x86::edx, asmjit::imm(7));
+    a.mov(word(GTE + (u32)offsetof(Gte, ir) + 4), x86::dx);
+    a.mov(x86::edx, x86::ecx);
+    a.shr(x86::edx, asmjit::imm(10));
+    a.and_(x86::edx, asmjit::imm(0x1Fu));
+    a.shl(x86::edx, asmjit::imm(7));
+    a.mov(word(GTE + (u32)offsetof(Gte, ir) + 6), x86::dx);
+    break;
+  }
+  case 30: {
+    a.mov(dword(GTE + (u32)offsetof(Gte, lzcs)), x86::eax);
+    a.mov(x86::ecx, x86::eax);
+    a.sar(x86::ecx, asmjit::imm(31));
+    a.xor_(x86::ecx, x86::eax);
+    a.mov(x86::edx, asmjit::imm(32));
+    asmjit::Label done = a.new_label();
+    a.test(x86::ecx, x86::ecx);
+    a.jz(done);
+    a.bsr(x86::edx, x86::ecx);
+    a.mov(x86::ecx, asmjit::imm(31));
+    a.sub(x86::ecx, x86::edx);
+    a.mov(x86::edx, x86::ecx);
+    a.bind(done);
+    a.mov(dword(GTE + (u32)offsetof(Gte, lzcr)), x86::edx);
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+static void emit_gte_write_control(x86::Assembler& a, u32 reg) {
+  constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  auto dword = [](u32 offset) {
+    return x86::dword_ptr(x86::rbx, (int32_t)offset);
+  };
+  auto word = [](u32 offset) {
+    return x86::word_ptr(x86::rbx, (int32_t)offset);
+  };
+  switch (reg) {
+  case 0:
+  case 1:
+  case 2:
+  case 3:
+    a.mov(dword(GTE + (u32)offsetof(Gte, rt) + reg * 4), x86::eax);
+    break;
+  case 4:
+    a.mov(word(GTE + (u32)offsetof(Gte, rt) + 16), x86::ax);
+    break;
+  case 5:
+  case 6:
+  case 7:
+    a.mov(dword(GTE + (u32)offsetof(Gte, tr) + (reg - 5) * 4), x86::eax);
+    break;
+  case 8:
+  case 9:
+  case 10:
+  case 11:
+    a.mov(dword(GTE + (u32)offsetof(Gte, l) + (reg - 8) * 4), x86::eax);
+    break;
+  case 12:
+    a.mov(word(GTE + (u32)offsetof(Gte, l) + 16), x86::ax);
+    break;
+  case 13:
+  case 14:
+  case 15:
+    a.mov(dword(GTE + (u32)offsetof(Gte, bk) + (reg - 13) * 4), x86::eax);
+    break;
+  case 16:
+  case 17:
+  case 18:
+  case 19:
+    a.mov(dword(GTE + (u32)offsetof(Gte, lr) + (reg - 16) * 4), x86::eax);
+    break;
+  case 20:
+    a.mov(word(GTE + (u32)offsetof(Gte, lr) + 16), x86::ax);
+    break;
+  case 21:
+  case 22:
+  case 23:
+    a.mov(dword(GTE + (u32)offsetof(Gte, fc) + (reg - 21) * 4), x86::eax);
+    break;
+  case 24:
+    a.mov(dword(GTE + (u32)offsetof(Gte, ofx)), x86::eax);
+    break;
+  case 25:
+    a.mov(dword(GTE + (u32)offsetof(Gte, ofy)), x86::eax);
+    break;
+  case 26:
+    a.mov(word(GTE + (u32)offsetof(Gte, h)), x86::ax);
+    break;
+  case 27:
+    a.mov(word(GTE + (u32)offsetof(Gte, dqa)), x86::ax);
+    break;
+  case 28:
+    a.mov(dword(GTE + (u32)offsetof(Gte, dqb)), x86::eax);
+    break;
+  case 29:
+    a.mov(word(GTE + (u32)offsetof(Gte, zsf3)), x86::ax);
+    break;
+  case 30:
+    a.mov(word(GTE + (u32)offsetof(Gte, zsf4)), x86::ax);
+    break;
+  case 31:
+    a.and_(x86::eax, asmjit::imm(0x7FFFF000u));
+    a.mov(dword(GTE + (u32)offsetof(Gte, flag)), x86::eax);
+    break;
+  default:
+    break;
+  }
+}
+
+static void emit_gte_read_data(x86::Assembler& a, u32 reg) {
+  constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  auto dword = [](u32 offset) {
+    return x86::dword_ptr(x86::rbx, (int32_t)offset);
+  };
+  auto word = [](u32 offset) {
+    return x86::word_ptr(x86::rbx, (int32_t)offset);
+  };
+  switch (reg) {
+  case 0:
+  case 2:
+  case 4:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6));
+    break;
+  case 1:
+  case 3:
+  case 5:
+    a.movsx(x86::eax,
+            word(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6 + 4));
+    break;
+  case 6:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rgbc)));
+    break;
+  case 7:
+    a.movzx(x86::eax, word(GTE + (u32)offsetof(Gte, otz)));
+    break;
+  case 8:
+  case 9:
+  case 10:
+  case 11:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, ir) + (reg - 8) * 2));
+    break;
+  case 12:
+  case 13:
+  case 14:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, sxy) + (reg - 12) * 4));
+    break;
+  case 15:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, sxy) + 8));
+    break;
+  case 16:
+  case 17:
+  case 18:
+  case 19:
+    a.movzx(x86::eax, word(GTE + (u32)offsetof(Gte, sz) + (reg - 16) * 2));
+    break;
+  case 20:
+  case 21:
+  case 22:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rgb) + (reg - 20) * 4));
+    break;
+  case 23:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, res1)));
+    break;
+  case 24:
+  case 25:
+  case 26:
+  case 27:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, mac) + (reg - 24) * 4));
+    break;
+  case 28:
+  case 29: {
+    auto component = [&](u32 offset) {
+      a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, ir) + offset));
+      a.sar(x86::eax, asmjit::imm(7));
+      asmjit::Label non_negative = a.new_label();
+      asmjit::Label done = a.new_label();
+      a.cmp(x86::eax, asmjit::imm(0));
+      a.jge(non_negative);
+      a.xor_(x86::eax, x86::eax);
+      a.jmp(done);
+      a.bind(non_negative);
+      a.cmp(x86::eax, asmjit::imm(0x1F));
+      a.jle(done);
+      a.mov(x86::eax, asmjit::imm(0x1F));
+      a.bind(done);
+    };
+    component(2);
+    a.mov(x86::ecx, x86::eax);
+    component(4);
+    a.shl(x86::eax, asmjit::imm(5));
+    a.or_(x86::ecx, x86::eax);
+    component(6);
+    a.shl(x86::eax, asmjit::imm(10));
+    a.or_(x86::ecx, x86::eax);
+    a.mov(word(GTE + (u32)offsetof(Gte, irgb)), x86::cx);
+    a.movzx(x86::eax, x86::cx);
+    break;
+  }
+  case 30:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lzcs)));
+    break;
+  case 31:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lzcr)));
+    break;
+  default:
+    a.xor_(x86::eax, x86::eax);
+    break;
+  }
+}
+
+static void emit_gte_read_control(x86::Assembler& a, u32 reg) {
+  constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  auto dword = [](u32 offset) {
+    return x86::dword_ptr(x86::rbx, (int32_t)offset);
+  };
+  auto word = [](u32 offset) {
+    return x86::word_ptr(x86::rbx, (int32_t)offset);
+  };
+  switch (reg) {
+  case 0:
+  case 1:
+  case 2:
+  case 3:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rt) + reg * 4));
+    break;
+  case 4:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, rt) + 16));
+    break;
+  case 5:
+  case 6:
+  case 7:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, tr) + (reg - 5) * 4));
+    break;
+  case 8:
+  case 9:
+  case 10:
+  case 11:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, l) + (reg - 8) * 4));
+    break;
+  case 12:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, l) + 16));
+    break;
+  case 13:
+  case 14:
+  case 15:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, bk) + (reg - 13) * 4));
+    break;
+  case 16:
+  case 17:
+  case 18:
+  case 19:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lr) + (reg - 16) * 4));
+    break;
+  case 20:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, lr) + 16));
+    break;
+  case 21:
+  case 22:
+  case 23:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, fc) + (reg - 21) * 4));
+    break;
+  case 24:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, ofx)));
+    break;
+  case 25:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, ofy)));
+    break;
+  case 26:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, h)));
+    break;
+  case 27:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, dqa)));
+    break;
+  case 28:
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, dqb)));
+    break;
+  case 29:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, zsf3)));
+    break;
+  case 30:
+    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, zsf4)));
+    break;
+  case 31: {
+    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, flag)));
+    a.mov(x86::ecx, x86::eax);
+    a.and_(x86::eax, asmjit::imm(0x7FFFF000u));
+    a.and_(x86::ecx, asmjit::imm(0x7F87E000u));
+    asmjit::Label done = a.new_label();
+    a.test(x86::ecx, x86::ecx);
+    a.jz(done);
+    a.or_(x86::eax, asmjit::imm(0x80000000u));
+    a.bind(done);
+    break;
+  }
+  default:
+    a.xor_(x86::eax, x86::eax);
+    break;
   }
 }
 
@@ -1114,6 +1561,51 @@ void emit_inline(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     bool keep = (emit->future_reads[index] & (1u << op->rt)) != 0;
     a.mov(x86::eax, asmjit::imm(op->aux << 16));
     cache_write(a, &emit->cache, op->rt, x86::eax, keep);
+    break;
+  }
+  case BlockOp::Cop2: {
+    emit_cop2_cold_check(a, op, pc, index, emit);
+    u32 rs = (u32)op->rs;
+    u32 rd = (u32)op->rd;
+    if (rs >= 16) {
+      cache_flush(a, &emit->cache);
+#if defined(_WIN32)
+      a.lea(x86::rcx,
+            x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
+      a.mov(x86::edx, asmjit::imm(op->aux));
+#else
+      a.lea(x86::rdi,
+            x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
+      a.mov(x86::esi, asmjit::imm(op->aux));
+#endif
+      a.mov(x86::rax, asmjit::imm((u64)(uintptr_t)&gte_execute));
+      a.call(x86::rax);
+      u32 cycles = gte_command_cycles(op->aux);
+      if (cycles != 0) {
+        a.add(JIT_CYCLES_REG, asmjit::imm((u64)cycles));
+      }
+      break;
+    }
+    switch (rs) {
+    case 0:
+      emit_gte_read_data(a, rd);
+      emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+      break;
+    case 2:
+      emit_gte_read_control(a, rd);
+      emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+      break;
+    case 4:
+      cache_read(a, &emit->cache, op->rt, x86::eax);
+      emit_gte_write_data(a, rd);
+      break;
+    case 6:
+      cache_read(a, &emit->cache, op->rt, x86::eax);
+      emit_gte_write_control(a, rd);
+      break;
+    default:
+      break;
+    }
     break;
   }
   case BlockOp::Mult:
@@ -1276,6 +1768,8 @@ void emit_inline(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
   case BlockOp::Sb:
   case BlockOp::Sh:
   case BlockOp::Sw:
+  case BlockOp::Lwc2:
+  case BlockOp::Swc2:
     emit_memory(a, bus, op, pc, epilogue, emit, patch, slow_pc, index);
     break;
   default:
@@ -1348,6 +1842,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
 void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
                 JitEmitState* emit, bool patch, JitContext const* jit) {
   emit->count = 0;
+  emit->cold_count = 0;
   emit->side_exit_count = 0;
   emit->chain_offset = 0;
   u32 future = 0;
@@ -1624,6 +2119,16 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
     }
     emit_slow_memory(a, stub.op, stub.guest_pc, stub.index, return_block, emit);
     emit->cache = saved;
+  }
+
+  // Cold exits for CU2-disabled COP2 operations. The hot path checks CU2 and
+  // branches here; the shared helper raises the exception and ends the block.
+  for (u32 i = 0; i < emit->cold_count; i++) {
+    JitColdExit& cold = emit->cold_exits[i];
+    a.bind(cold.label);
+    emit->cache = cold.cache;
+    emit_helper_call(a, cold.index, &emit->cache);
+    a.jmp(return_block);
   }
 }
 

@@ -865,6 +865,54 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   return code_cache_build(cache, bus, pc, fresh, false, watch_pc, watch_count);
 }
 
+void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
+                               CachedOp* out_ops) {
+  DCHECK(bus);
+  DCHECK(block);
+  DCHECK(out_ops);
+  for (u32 i = 0; i < block->count; i++) {
+    bool control = false;
+    bool ends = false;
+    decode_cached_op(bus, block->pc + 4u * i, block->words[i], &out_ops[i],
+                     &control, &ends);
+    (void)control;
+    (void)ends;
+  }
+  if (block->slot_index != BLOCK_NO_SLOT) {
+    out_ops[block->slot_index].flags |= BLOCK_OP_DELAY_SLOT;
+  }
+  bool const trace = (block->flags & BLOCK_FLAG_TRACE) != 0;
+  u32 side_exits = 0;
+  for (u32 i = 0; i + 1 < block->count; i++) {
+    if (!trace || side_exits >= 4 || block->words[i + 1] != 0 ||
+        i + 2 >= BLOCK_MAX_OPS) {
+      continue;
+    }
+    BlockOp id = (BlockOp)out_ops[i].id;
+    if ((id != BlockOp::Beq && id != BlockOp::Bne &&
+         id != BlockOp::Blez && id != BlockOp::Bgtz) ||
+        out_ops[i].aux == block->pc + 4u * i + 8u) {
+      continue;
+    }
+    out_ops[i + 1].flags |= BLOCK_OP_DELAY_SLOT | BLOCK_OP_SIDE_EXIT;
+    side_exits++;
+  }
+  for (u32 i = 0; i + 1 < block->count; i++) {
+    CachedOp* op = &out_ops[i];
+    if (!op_queues_load(op)) {
+      continue;
+    }
+    CachedOp const* next = &out_ops[i + 1];
+    if (op_reads_reg(next, op->writes_reg)) {
+      op->load_mode = BLOCK_LOAD_DELAYED;
+    } else if (next->writes_reg == op->writes_reg) {
+      op->load_mode = BLOCK_LOAD_CANCEL;
+    } else {
+      op->load_mode = BLOCK_LOAD_IMMEDIATE;
+    }
+  }
+}
+
 bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {
   DCHECK(cache);
   DCHECK(bus);

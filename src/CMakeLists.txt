@@ -133,6 +133,7 @@ target_precompile_headers(slopstation_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 if(SLOPSTATION_BUILD_JIT)
     add_library(slopstation_jit STATIC
         "emulator/jit.h"
+        "emulator/jit_encoder.h"
         "emulator/jit_x64.cpp"
     )
     target_link_libraries(slopstation_jit PUBLIC slopstation_core asmjit::asmjit)

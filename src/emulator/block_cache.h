@@ -264,3 +264,9 @@ bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block);
 
 // True when the cached block's instruction words still match guest RAM.
 bool code_cache_words_match(CachedBlock const* block, Bus* bus);
+
+// Decodes a cached block's raw instruction words into a compiler-local op
+// buffer for the JIT so host code generation does not depend on persistent
+// decoded-op IR.
+void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
+                               CachedOp* out_ops);

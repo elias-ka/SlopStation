@@ -13,10 +13,9 @@ enum : u32 {
   BLOCK_CACHE_BLOCKS = 16384,
   BLOCK_MAX_OPS = 24,
   BLOCK_NO_SLOT = 0xFF,
-  // Compile a block once it has run this many times. Compilation costs more
-  // than a few block-interpreter runs, so cold exception and one-shot paths
-  // stay on the interpreter even with the JIT enabled.
-  BLOCK_JIT_HOT_THRESHOLD = 64,
+  // Compile a block on first entry. The block interpreter remains the fallback
+  // if compilation is unavailable or fails.
+  BLOCK_JIT_HOT_THRESHOLD = 1,
 };
 
 enum class BlockOp : u8 {

@@ -1917,11 +1917,10 @@ static void test_jit_hot_threshold() {
 
   reset_cpu_for_program(machine, pc);
   CpuWatch watch{};
-  cpu_run_until(&machine->cpu, bus, cache,
-                (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u, watch);
-  check(block->hot >= BLOCK_JIT_HOT_THRESHOLD,
-        "hot threshold counter reaches the limit");
-  check(block->jit_state == JitState::Compiled, "hot threshold block compiles");
+  cpu_run_until(&machine->cpu, bus, cache, 200, watch);
+  check(block->hot == 1, "hot threshold increments once on first entry");
+  check(block->jit_state == JitState::Compiled,
+        "hot threshold block compiles on first entry");
   check(block->jit_entry != nullptr, "hot threshold block has an entry");
 
   arena_destroy(arena);

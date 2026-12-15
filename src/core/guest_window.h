@@ -2,12 +2,11 @@
 
 #include "base.h"
 
-// A per-machine fastmem window. `base + window_offset` is the host address of
-// a physical RAM or BIOS span; the backing object is shared by every view so
-// mirrors observe the same bytes. The JIT translates guest segment aliases to
-// this physical layout. The platform implementation returns null when the host
-// cannot provide an exact 4 KiB mapping, in which case the caller keeps the
-// checked bus path.
+// A per-machine guest-address window. `base + guest_offset` is the host address
+// of a guest virtual address; the backing object is shared by every view so
+// RAM and BIOS aliases observe the same bytes. The platform implementation
+// returns null when the host cannot provide an exact 4 KiB mapping, in which
+// case the caller keeps the checked bus path.
 enum class GuestWindowAccess : u8 {
   None,
   Read,

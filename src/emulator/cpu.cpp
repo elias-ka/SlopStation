@@ -1925,7 +1925,7 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   refresh_irq_pending(cpu);
   u32 const code_gen = bus->code_generation;
   u32 const map_gen = bus->map_generation;
-  u8 const trace = cache->trace ? 1 : 0;
+  bool const trace = cache->trace;
   CachedBlock* previous = nullptr;
   BlockState state{};
   bool state_live = false;
@@ -1954,19 +1954,23 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       if (predicted != nullptr && predicted->pc == pc &&
           predicted->generation == code_gen &&
           predicted->map_generation == map_gen &&
-          predicted->count != 0 && predicted->trace == trace &&
-          predicted->low_ram == 0) {
+          predicted->count != 0 &&
+          ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
+          (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0) {
         block = predicted;
       }
     }
     if (block == nullptr) {
-      // A delay-slot entry, a non-linear successor, or a non-cacheable fetch
-      // uses the exact single-step path.
+      // A delay-slot entry, a non-linear successor, an isolated-mode fetch,
+      // or a non-cacheable fetch uses the exact single-step path.
       bool single_step;
       if (state_live) {
         single_step = state.in_delay_slot || state.next_pc != pc + 4;
       } else {
         single_step = cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4;
+      }
+      if (!single_step && (cpu->cop0[COP0_SR] & SR_ISC) != 0) {
+        single_step = true;
       }
       if (!single_step && !bus_fetch_is_cacheable(bus, pc)) {
         single_step = true;
@@ -2026,6 +2030,13 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       if (bus->immediate) {
         return CpuRunStop::Immediate;
       }
+      continue;
+    }
+    if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+      // A COP0 SR write or RFE changes the execution mode; return to the
+      // scheduler check before selecting the next block.
+      block_state_flush(cpu, &state, &state_live);
+      previous = nullptr;
       continue;
     }
     // The delay-slot bit describes the instruction just executed, not the
@@ -2147,6 +2158,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     }
 
     if (cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4 ||
+        (cpu->cop0[COP0_SR] & SR_ISC) != 0 ||
         !bus_fetch_is_cacheable(bus, cpu->pc)) {
       previous = nullptr;
       cpu_step_timed(cpu, bus, stats);
@@ -2163,8 +2175,8 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
           predicted->generation == bus->code_generation &&
           predicted->map_generation == bus->map_generation &&
           predicted->count != 0 &&
-          predicted->trace == (cache->trace ? 1 : 0) &&
-          predicted->low_ram == 0) {
+          ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace &&
+          (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0) {
         block = predicted;
       }
     }
@@ -2205,7 +2217,8 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     // Compile a block only after it proves hot. The interpreter remains the
     // fallback for a cold block or a failed translation.
-    if (cache->jit != nullptr && block->jit_state == JitState::None &&
+    if (cache->jit != nullptr &&
+        block->jit_state == JitState::None &&
         bus_fetch_is_cacheable(bus, block->pc)) {
       if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
         block->hot++;
@@ -2240,6 +2253,9 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     }
     if (bus->immediate) {
       return CpuRunStop::Immediate;
+    }
+    if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+      previous = nullptr;
     }
   }
   return CpuRunStop::Budget;

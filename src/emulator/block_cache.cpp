@@ -14,6 +14,14 @@ static bool watch_contains(u32 const* watch_pc, iz watch_count, u32 addr) {
 
 static void set_writes(CachedOp* op, u32 reg) { op->writes_reg = (u8)reg; }
 
+static bool op_writes_sr(CachedOp const* op) {
+  if ((BlockOp)op->id != BlockOp::Cop0) {
+    return false;
+  }
+  return (op->rs == 4 && op->rd == COP0_SR) ||
+         (op->rs == 16 && op->funct == 0x10);
+}
+
 // Mix the 64 KiB page number into the direct-mapped slot index so low-RAM
 // blocks (always at page-relative offset) do not collide systematically with
 // normal RAM blocks at the same low 16 address bits. A multiplicative hash
@@ -561,7 +569,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->map_generation = bus->map_generation;
   block->slot_index = BLOCK_NO_SLOT;
   block->side_exit_count = 0;
-  block->trace = cache->trace ? 1 : 0;
+  block->flags = cache->trace ? BLOCK_FLAG_TRACE : 0;
   block->count = 0;
   block->jit_entry = nullptr;
   block->jit_chain_entry = nullptr;
@@ -571,7 +579,9 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->hot = 0;
   block->jit_state = JitState::None;
   bool const low_ram = bus_fetch_is_low_ram(bus, pc);
-  block->low_ram = low_ram ? 1 : 0;
+  if (low_ram) {
+    block->flags |= BLOCK_FLAG_LOW_RAM;
+  }
 
   auto fetchable = [&](u32 addr) {
     return bus_fetch_is_cacheable(bus, addr) &&
@@ -596,6 +606,9 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     bool control = false;
     bool ends = false;
     decode_cached_op(bus, addr, inst, &op, &control, &ends);
+    if (op_writes_sr(&op)) {
+      block->flags |= BLOCK_FLAG_WRITES_SR;
+    }
     mem_copy(&block->ops[n], &op, (iz)sizeof(CachedOp));
     block->words[n] = inst;
     n++;
@@ -636,6 +649,9 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
                      &slot_ends);
     (void)slot_control;
     (void)slot_ends;
+    if (op_writes_sr(&slot)) {
+      block->flags |= BLOCK_FLAG_WRITES_SR;
+    }
     slot.flags |= BLOCK_OP_DELAY_SLOT;
 
     bool const trace_branch =
@@ -721,10 +737,13 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   DCHECK(bus);
 
   CachedBlock* block = &cache->blocks[block_cache_index(pc)];
+  bool const trace_match =
+      ((block->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace;
   if (block->pc == pc && block->map_generation == bus->map_generation &&
-      block->count > 0 && block->trace == (cache->trace ? 1 : 0)) {
+      block->count > 0 && trace_match) {
     bool stale = block->generation != bus->code_generation;
-    if (!stale && (pc & 0x1F0000u) == 0 && block->low_ram != 0) {
+    if (!stale && (pc & 0x1F0000u) == 0 &&
+        (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
       // Kernel-patched low RAM can change without a guest cache flush.
       // Compare the cached words directly against the RAM backing; a block
       // never crosses the 64 KiB low-RAM boundary.

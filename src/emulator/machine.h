@@ -55,8 +55,9 @@ struct MachineConfig {
   // Optional 128 KiB memory-card images, loaded at creation and written back
   // by machine_save_cards.
   Str card_path[2] = {};
-  // When the host can provide an exact 4 KiB guest window, RAM, BIOS, and
-  // scratch use its shared views; otherwise they fall back to the arena.
+  // When the host can provide a 4 GiB guest-VA window, RAM and BIOS use its
+  // shared views; otherwise they fall back to the arena. The scratchpad stays
+  // in the arena.
   bool fastmem = true;
 };
 

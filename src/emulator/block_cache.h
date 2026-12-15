@@ -154,6 +154,12 @@ enum class JitState : u8 {
   Rejected,
 };
 
+enum : u8 {
+  BLOCK_FLAG_TRACE = 1u << 0,     // built with the extended fall-through policy
+  BLOCK_FLAG_LOW_RAM = 1u << 1,   // revalidated from low RAM on every lookup
+  BLOCK_FLAG_WRITES_SR = 1u << 2, // can change COP0 SR (mtc0 SR or RFE)
+};
+
 struct CachedBlock {
   u32 pc;
   u32 generation;
@@ -161,7 +167,7 @@ struct CachedBlock {
   u8 count;
   u8 slot_index;
   u8 side_exit_count;
-  u8 trace; // built with the extended fall-through policy
+  u8 flags; // BLOCK_FLAG_*
   CachedOp ops[BLOCK_MAX_OPS];
   u32 words[BLOCK_MAX_OPS]; // flush revalidation
 
@@ -182,9 +188,6 @@ struct CachedBlock {
   u32 jit_next_pc;
   u16 hot;
   JitState jit_state;
-  // Low-RAM blocks revalidate their instruction words on entry because the
-  // kernel patches handlers there without a guest cache flush.
-  u8 low_ram;
   CachedBlock* jit_next_block;
   CachedBlock* chain_block;
 };

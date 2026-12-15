@@ -529,115 +529,49 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
   }
   u32 size_sign = width | (sign ? 8u : 0u);
   bool const fastmem = bus->fastmem_base != nullptr;
-  u32 const bios_span = bus->bios_mirror_enabled
-                            ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
-                            : BUS_BIOS_SIZE;
 
-  // A zero base register makes the address a compile-time constant. Ask the
-  // bus once; this is the only path that can skip a range check entirely.
+  // A zero base register makes the guest address a compile-time constant.
+  // Ask the bus once; a mapped address skips the patch slot and alignment
+  // test, and anything else takes the checked path directly.
   if (fastmem && op->rs == 0) {
     u32 addr = (u32)op->aux;
-    if (bus_can_fastmem(bus, addr, width, is_store)) {
-      // Isolated accesses go through the checked helper: only it knows
-      // the i-cache model. ps1_docs/system/memorycontrol.md
-      asmjit::Label checked = a.new_label();
-      asmjit::Label after = a.new_label();
-      u32 const paddr = addr & 0x1FFFFFFFu;
-      u32 const window_addr =
-          paddr < bus->ram_mirror_size
-              ? paddr
-              : BUS_BIOS_WINDOW_BASE + (paddr - BUS_BIOS_BASE);
-      a.mov(x86::edx,
-            x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
-      a.test(x86::edx, asmjit::imm(SR_ISC));
-      a.jnz(checked);
-      a.mov(x86::eax, asmjit::imm(window_addr));
+    if (!slow_pc && bus_can_fastmem(bus, addr, width, is_store)) {
+      a.mov(x86::edx, asmjit::imm(addr));
       if (is_store) {
-        emit_direct_store(a, &emit->cache, op, width, x86::eax);
+        (void)emit_direct_store(a, &emit->cache, op, width, x86::rdx);
       } else {
-        emit_direct_load(a, width, sign, x86::eax);
-        if (paddr < bus->ram_mirror_size) {
-          a.add(JIT_CYCLES_REG, asmjit::imm(6));
-        } else {
+        emit_direct_load(a, width, sign, x86::rdx);
+        if ((addr & 0x1F000000u) != 0) {
           emit_bios_data_cost(a);
+        } else {
+          // RAM data cost is 7 cycles; the fetch is already counted.
+          a.add(JIT_CYCLES_REG, asmjit::imm(6));
         }
         emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
       }
-      a.jmp(after);
-      a.bind(checked);
-      JitRegCache saved = emit->cache;
-      a.mov(x86::eax, asmjit::imm(addr));
-      emit_slow_memory(a, op, pc, index, epilogue, emit);
-      emit->cache = saved;
-      a.bind(after);
       return;
     }
+    emit_slow_memory(a, op, pc, index, epilogue, emit);
+    return;
   }
 
-  asmjit::Label slow = a.new_label();
-  asmjit::Label done = a.new_label();
-  asmjit::Label commit;
-  if (!is_store) {
-    commit = a.new_label();
-  }
-
-  cache_read(a, &emit->cache, op->rs, x86::eax);
-  a.add(x86::eax, asmjit::imm(op->aux));
-
-  // A direct load or store would bypass the isolated i-cache model.
-  a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
-  a.test(x86::edx, asmjit::imm(SR_ISC));
-  a.jnz(slow);
-
-  if (fastmem && patch && !slow_pc) {
-    // Only RAM and BIOS have a stable backing view in the compact window.
-    // Scratchpad, I/O, and holes take the checked path directly. A generated
-    // access uses the physical window offset; a BIOS store stays checked so
-    // it reaches the discard page without a fault.
-    // ps1_docs/system/memorymap.md
-    asmjit::Label direct = a.new_label();
-    asmjit::Label io_check = a.new_label();
-    asmjit::Label io_direct = a.new_label();
-    asmjit::Label segment_ok = a.new_label();
-    a.mov(x86::edx, x86::eax);
-    a.shr(x86::edx, 29);
-    a.cmp(x86::edx, asmjit::imm(4));
-    a.je(segment_ok);
-    a.cmp(x86::edx, asmjit::imm(5));
-    a.je(segment_ok);
-    a.test(x86::edx, x86::edx);
-    a.jne(slow);
-    a.cmp(x86::eax, asmjit::imm(0x20000000u));
-    a.jae(slow);
-    a.bind(segment_ok);
-    a.mov(x86::edx, x86::eax);
-    a.and_(x86::edx, asmjit::imm(0x1FFFFFFFu));
-    a.cmp(x86::edx, asmjit::imm(bus->ram_mirror_size));
-    a.jb(direct);
-    a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE));
-    a.jb(io_check);
-    if (is_store) {
-      a.jmp(slow);
-    } else {
-      a.sub(x86::edx, asmjit::imm(BUS_BIOS_BASE));
-      a.add(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
-      a.jmp(direct);
+  if (fastmem) {
+    if (!patch || slow_pc) {
+      emit_slow_memory(a, op, pc, index, epilogue, emit);
+      return;
     }
 
-    a.bind(io_check);
-    // I/O and expansion regions stay as a guard span in the window, so the
-    // first access faults into the checked stub exactly as before.
-    a.cmp(x86::edx, asmjit::imm(0x1F000000u));
-    a.jb(slow);
-    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE));
-    a.jb(io_direct);
-    a.cmp(x86::edx, asmjit::imm(BUS_SCRATCH_BASE + 0x1000u));
-    a.jb(slow);
-    a.bind(io_direct);
-    a.sub(x86::edx, asmjit::imm(0x1F000000u));
-    a.add(x86::edx, asmjit::imm(BUS_IO_WINDOW_BASE));
+    asmjit::Label slow = a.new_label();
+    asmjit::Label done = a.new_label();
+    asmjit::Label commit;
+    if (!is_store) {
+      commit = a.new_label();
+    }
 
-    a.bind(direct);
+    cache_read(a, &emit->cache, op->rs, x86::eax);
+    a.add(x86::eax, asmjit::imm(op->aux));
+    // Zero-extend the 32-bit guest VA for the 64-bit window index.
+    a.mov(x86::edx, x86::eax);
     if (width != 1) {
       a.test(x86::edx, asmjit::imm(width - 1));
       a.jnz(slow);
@@ -656,14 +590,14 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     } else {
       access_offset = (u32)a.offset();
       emit_direct_load(a, width, sign, x86::rdx);
-      asmjit::Label ram_cost = a.new_label();
-      a.cmp(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
-      a.jb(ram_cost);
-      emit_bios_data_cost(a);
-      a.jmp(commit);
-      a.bind(ram_cost);
+      asmjit::Label bios_cost = a.new_label();
+      a.test(x86::edx, asmjit::imm(0x1F000000u));
+      a.jnz(bios_cost);
       // RAM data cost is 7 cycles; the fetch is already counted.
       a.add(JIT_CYCLES_REG, asmjit::imm(6));
+      a.jmp(commit);
+      a.bind(bios_cost);
+      emit_bios_data_cost(a);
       a.jmp(commit);
     }
 
@@ -695,61 +629,18 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     return;
   }
 
-  if (fastmem) {
-    asmjit::Label segment_ok = a.new_label();
-    asmjit::Label ram_fast = a.new_label();
-    asmjit::Label bios_fast = a.new_label();
+  // No-window fallback: keep the software RAM fast path.
+  asmjit::Label slow = a.new_label();
+  asmjit::Label done = a.new_label();
+  asmjit::Label commit;
+  if (!is_store) {
+    commit = a.new_label();
+  }
 
-    // Valid segments are KUSEG below 512 MiB (top bits 0), KSEG0 (4), and
-    // KSEG1 (5). The KUSEG hole and KSEG2 take the checked path, where they
-    // fault instead of aliasing address zero.
-    a.mov(x86::edx, x86::eax);
-    a.shr(x86::edx, 29);
-    a.cmp(x86::edx, asmjit::imm(4));
-    a.je(segment_ok);
-    a.cmp(x86::edx, asmjit::imm(5));
-    a.je(segment_ok);
-    a.test(x86::edx, x86::edx);
-    a.jne(slow);
+  cache_read(a, &emit->cache, op->rs, x86::eax);
+  a.add(x86::eax, asmjit::imm(op->aux));
 
-    a.bind(segment_ok);
-    a.mov(x86::edx, x86::eax);
-    a.and_(x86::edx, asmjit::imm(0x1FFFFFFFu));
-    if (width != 1) {
-      a.test(x86::edx, asmjit::imm(width - 1));
-      a.jnz(slow);
-    }
-    a.cmp(x86::edx, asmjit::imm(bus->ram_mirror_size));
-    a.jb(ram_fast);
-    if (!is_store) {
-      a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE));
-      a.jb(slow);
-      a.cmp(x86::edx, asmjit::imm(BUS_BIOS_BASE + bios_span));
-      a.jae(slow);
-      a.sub(x86::edx, asmjit::imm(BUS_BIOS_BASE));
-      a.add(x86::edx, asmjit::imm(BUS_BIOS_WINDOW_BASE));
-      a.jmp(bios_fast);
-    }
-    a.jmp(slow);
-
-    a.bind(ram_fast);
-    if (is_store) {
-      emit_direct_store(a, &emit->cache, op, width, x86::rdx);
-      a.jmp(done);
-    } else {
-      emit_direct_load(a, width, sign, x86::rdx);
-      // RAM data cost is 7 cycles; the fetch is already counted.
-      a.add(JIT_CYCLES_REG, asmjit::imm(6));
-      a.jmp(commit);
-    }
-
-    if (!is_store) {
-      a.bind(bios_fast);
-      emit_direct_load(a, width, sign, x86::rdx);
-      emit_bios_data_cost(a);
-      a.jmp(commit);
-    }
-  } else {
+  {
     asmjit::Label segment_ok = a.new_label();
 
     // Valid segments are KUSEG below 512 MiB (top bits 0), KSEG0 (4), and
@@ -1817,6 +1708,10 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
   if (cache->jit == nullptr) {
     return chain_fail(current);
   }
+  if (current != nullptr &&
+      (current->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+    return chain_fail(current);
+  }
   if (cpu->exception_taken || bus->immediate) {
     return chain_fail(current);
   }
@@ -2002,68 +1897,76 @@ void emit_block(x86::Assembler& a, Bus const* bus, CachedBlock const* block,
 
   // Normal block end. Exception, device-store, delay-slot, and non-linear
   // exits already jump to the return path at their op; the block-end
-  // normalization above establishes the architectural pc state. Only the
-  // run deadline and the chain controls remain.
-  a.cmp(JIT_CYCLES_REG, x86::r13);
-  a.jae(return_block);
+  // normalization above establishes the architectural pc state. A block that
+  // can change COP0 SR (including SR.IsC) must return to the runner so the
+  // next execution mode is selected there; only the run deadline and chain
+  // controls remain for other blocks.
+  if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+    a.jmp(return_block);
+  } else {
+    a.cmp(JIT_CYCLES_REG, x86::r13);
+    a.jae(return_block);
 
-  asmjit::Label slow_chain = a.new_label();
-  asmjit::Label enter_next = a.new_label();
+    asmjit::Label slow_chain = a.new_label();
+    asmjit::Label enter_next = a.new_label();
 #if defined(_WIN32)
-  a.mov(x86::r10, x86::r15);
+    a.mov(x86::r10, x86::r15);
 #else
-  a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
+    a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
 #endif
-  a.test(x86::r10, x86::r10);
-  a.jz(return_block);
-  a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)), asmjit::imm(0));
-  a.jne(return_block);
+    a.test(x86::r10, x86::r10);
+    a.jz(return_block);
+    a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)),
+          asmjit::imm(0));
+    a.jne(return_block);
 
-  // Fast path: the block remembers its last compiled successor. The tag
-  // comparison rejects a reused block slot; a miss falls through to the
-  // resolver, which refreshes the prediction.
-  a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
-  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)), x86::eax);
-  a.jne(slow_chain);
-  a.mov(x86::rcx,
-        x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
-  a.test(x86::rcx, x86::rcx);
-  a.jz(slow_chain);
-  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
-  a.jne(slow_chain);
-  // The successor must have been built under the current mapping; its
-  // direct accesses bake mirror/BIOS immediates from compile time.
-  a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
-  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, map_generation)),
-        x86::eax);
-  a.jne(slow_chain);
-  a.mov(x86::rax,
-        x86::qword_ptr(x86::rcx, offsetof(CachedBlock, jit_chain_entry)));
-  a.test(x86::rax, x86::rax);
-  a.jz(slow_chain);
-  a.jmp(enter_next);
+    // Fast path: the block remembers its last compiled successor. The tag
+    // comparison rejects a reused block slot; a miss falls through to the
+    // resolver, which refreshes the prediction.
+    a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
+    a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)),
+          x86::eax);
+    a.jne(slow_chain);
+    a.mov(x86::rcx,
+          x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
+    a.test(x86::rcx, x86::rcx);
+    a.jz(slow_chain);
+    a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
+    a.jne(slow_chain);
+    // The successor must have been built under the current mapping; its
+    // direct accesses bake mirror/BIOS immediates from compile time.
+    a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
+    a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, map_generation)),
+          x86::eax);
+    a.jne(slow_chain);
+    a.mov(x86::rax,
+          x86::qword_ptr(x86::rcx, offsetof(CachedBlock, jit_chain_entry)));
+    a.test(x86::rax, x86::rax);
+    a.jz(slow_chain);
+    a.jmp(enter_next);
 
-  a.bind(slow_chain);
+    a.bind(slow_chain);
 #if defined(_WIN32)
-  a.mov(x86::rcx, x86::rbx);
-  a.mov(x86::rdx, x86::rbp);
-  a.mov(x86::r8, x86::r10);
-  a.mov(x86::r9, x86::r14);
+    a.mov(x86::rcx, x86::rbx);
+    a.mov(x86::rdx, x86::rbp);
+    a.mov(x86::r8, x86::r10);
+    a.mov(x86::r9, x86::r14);
 #else
-  a.mov(x86::rdi, x86::rbx);
-  a.mov(x86::rsi, x86::rbp);
-  a.mov(x86::rdx, x86::r10);
-  a.mov(x86::rcx, x86::r14);
+    a.mov(x86::rdi, x86::rbx);
+    a.mov(x86::rsi, x86::rbp);
+    a.mov(x86::rdx, x86::r10);
+    a.mov(x86::rcx, x86::r14);
 #endif
-  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_chain));
-  a.call(x86::rax);
-  a.test(x86::rax, x86::rax);
-  a.jz(return_block);
+    a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_chain));
+    a.call(x86::rax);
+    a.test(x86::rax, x86::rax);
+    a.jz(return_block);
 
-  a.bind(enter_next);
-  // The successor reuses the root block's saved registers and start-cycle
-  // slot; its own return path restores them when the chain ends.
-  a.jmp(x86::rax);
+    a.bind(enter_next);
+    // The successor reuses the root block's saved registers and start-cycle
+    // slot; its own return path restores them when the chain ends.
+    a.jmp(x86::rax);
+  }
 
   a.bind(return_block);
   a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)), asmjit::imm(0));
@@ -2364,7 +2267,9 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   // targets: the C resolver must revalidate their words through the cache
   // lookup before entering the root entry.
   block->jit_chain_entry =
-      block->low_ram != 0 ? nullptr : (u8*)span.rx() + emit.chain_offset;
+      (block->flags & BLOCK_FLAG_LOW_RAM) != 0
+          ? nullptr
+          : (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;
   for (u32 i = 0; i < emit.count; i++) {

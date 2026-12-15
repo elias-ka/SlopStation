@@ -100,19 +100,23 @@ static void bus_sync_window(Bus* bus) {
     return;
   }
 
-  for (u32 offset = 0; offset < BUS_RAM_MIRROR_MAX;
-       offset += BUS_RAM_MIRROR_MIN) {
-    GuestWindowAccess access = offset < bus->ram_mirror_size
-                                   ? GuestWindowAccess::ReadWrite
-                                   : GuestWindowAccess::None;
-    CHECK(guest_window_protect(window, offset, BUS_RAM_MIRROR_MIN, access));
-  }
-  for (u32 offset = 0; offset < BUS_BIOS_MIRROR_END - BUS_BIOS_BASE;
-       offset += BUS_BIOS_SIZE) {
-    GuestWindowAccess access = offset < bios_span ? GuestWindowAccess::Read
-                                                  : GuestWindowAccess::None;
-    CHECK(guest_window_protect(window, BUS_BIOS_WINDOW_BASE + offset,
-                               BUS_BIOS_SIZE, access));
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    u32 base = SEGMENT_BASES[i];
+    for (u32 offset = 0; offset < BUS_RAM_MIRROR_MAX;
+         offset += BUS_RAM_MIRROR_MIN) {
+      GuestWindowAccess access = offset < bus->ram_mirror_size
+                                     ? GuestWindowAccess::ReadWrite
+                                     : GuestWindowAccess::None;
+      CHECK(guest_window_protect(window, base + offset, BUS_RAM_MIRROR_MIN,
+                                 access));
+    }
+    for (u32 offset = 0; offset < BUS_BIOS_MIRROR_END - BUS_BIOS_BASE;
+         offset += BUS_BIOS_SIZE) {
+      GuestWindowAccess access = offset < bios_span ? GuestWindowAccess::Read
+                                                    : GuestWindowAccess::None;
+      CHECK(guest_window_protect(window, base + BUS_BIOS_BASE + offset,
+                                 BUS_BIOS_SIZE, access));
+    }
   }
   bus->window_ram_span = bus->ram_mirror_size;
   bus->window_bios_span = bios_span;
@@ -509,36 +513,11 @@ bool bus_can_fastmem(Bus const* bus, u32 addr, u32 width, bool write) {
   if ((addr & (width - 1u)) != 0) {
     return false;
   }
-
-  u32 const segment = addr >> 29;
-  if (segment != 0 && segment != 4 && segment != 5) {
-    return false;
-  }
-  if (segment == 0 && addr >= 0x20000000u) {
-    return false;
-  }
-
-  u32 paddr = addr & 0x1FFFFFFFu;
-  if (paddr >= BUS_SCRATCH_BASE &&
-      paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE) {
-    return false;
-  }
-  if (paddr < bus->ram_mirror_size) {
-    return guest_window_contains(bus->window, paddr, width, write);
-  }
-
-  u32 bios_span = bus->bios_mirror_enabled
-                      ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
-                      : BUS_BIOS_SIZE;
-  if (paddr >= BUS_BIOS_BASE && paddr < BUS_BIOS_BASE + bios_span) {
-    if (write) {
-      return false;
-    }
-    u32 const window_offset =
-        BUS_BIOS_WINDOW_BASE + (paddr - BUS_BIOS_BASE);
-    return guest_window_contains(bus->window, window_offset, width);
-  }
-  return false;
+  // The window maps RAM aliases read-write and BIOS aliases read-only, and
+  // leaves scratchpad, I/O, holes, KSEG2, inactive mirrors, and BIOS writes as
+  // guards or read-only views, so containment with the requested access is the
+  // whole predicate. ps1_docs/system/memorymap.md
+  return guest_window_contains(bus->window, addr, width, write);
 }
 
 u32 bus_read_checked(Bus* bus, u32 addr, u32 width) {

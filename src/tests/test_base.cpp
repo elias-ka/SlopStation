@@ -335,7 +335,7 @@ static void test_machine_fastmem_fallback() {
     check(windowed->bus.ram == windowed->bus.fastmem_base,
           "window RAM starts at the base");
     check(windowed->bus.bios ==
-              windowed->bus.fastmem_base + BUS_BIOS_WINDOW_BASE,
+              windowed->bus.fastmem_base + BUS_BIOS_BASE,
           "window BIOS view offset");
     check(windowed->bus.scratch != nullptr, "window scratch storage exists");
     bus_write32(&windowed->bus, 0x00100000, 0xCAFEBABE);
@@ -443,24 +443,21 @@ static void test_guest_window_layout() {
   Machine* machine = machine_create(arena, MachineConfig{});
   GuestWindow* window = machine->bus.window;
   if (window != nullptr) {
-    check(window->size == BUS_WINDOW_SIZE, "window reserve is compact");
-    // ps1_docs/system/memorymap.md. The window is physical: RAM mirrors are
-    // the first BUS_RAM_MIRROR_MAX bytes and BIOS mirrors follow immediately.
-    // JIT direct accesses translate the segment aliases before indexing it.
+    check(window->size == ((iz)4 << 30), "window reserves the 4 GiB guest VA");
+    // ps1_docs/system/memorymap.md. The window is indexed by guest virtual
+    // address: RAM and BIOS mirrors live at their KUSEG/KSEG0/KSEG1 aliases.
     check(guest_window_contains(window, 0x00000000u, 8 << 20),
-          "window RAM mirrors");
-    check(!guest_window_contains(window, 0x80000000u, 8 << 20),
-          "window has no KSEG0 RAM alias");
-    check(!guest_window_contains(window, 0xA0000000u, 8 << 20),
-          "window has no KSEG1 RAM alias");
-    check(guest_window_contains(window, BUS_BIOS_WINDOW_BASE, BUS_BIOS_SIZE),
-          "window BIOS");
-    check(!guest_window_contains(window, BUS_BIOS_BASE, BUS_BIOS_SIZE),
-          "window has no KUSEG BIOS alias");
-    check(!guest_window_contains(window, 0x9FC00000u, BUS_BIOS_SIZE),
-          "window has no KSEG0 BIOS alias");
-    check(!guest_window_contains(window, 0xBFC00000u, BUS_BIOS_SIZE),
-          "window has no KSEG1 BIOS alias");
+          "window KUSEG RAM mirrors");
+    check(guest_window_contains(window, 0x80000000u, 8 << 20),
+          "window KSEG0 RAM mirrors");
+    check(guest_window_contains(window, 0xA0000000u, 8 << 20),
+          "window KSEG1 RAM mirrors");
+    check(guest_window_contains(window, BUS_BIOS_BASE, BUS_BIOS_SIZE),
+          "window KUSEG BIOS");
+    check(guest_window_contains(window, 0x9FC00000u, BUS_BIOS_SIZE),
+          "window KSEG0 BIOS");
+    check(guest_window_contains(window, 0xBFC00000u, BUS_BIOS_SIZE),
+          "window KSEG1 BIOS");
     check(!guest_window_contains(window, 0x1F800000u, 0x1000),
           "window has no scratch view");
     check(!guest_window_contains(window, 0x9F800000u, 0x1000),
@@ -568,59 +565,84 @@ static void test_guest_window_mirrors() {
   Bus* bus = &machine->bus;
   GuestWindow* window = bus->window;
   if (window != nullptr) {
-    // Default: an 8 MiB RAM mirror and the 512 KiB BIOS image.
-    check(guest_window_contains(window, 0x00600000u, 4, true),
-          "window RAM mirror default");
-    check(!guest_window_contains(window, BUS_WINDOW_SIZE, 4),
-          "window end guard");
-    check(bus_can_fastmem(bus, 0x00600000u, 4, true),
-          "fastmem RAM mirror default");
-    check(!bus_can_fastmem(bus, 0x00800000u, 4, true),
-          "fastmem RAM guard default");
+    // Default: an 8 MiB RAM mirror and the 512 KiB BIOS image through every
+    // KUSEG/KSEG0/KSEG1 alias.
+    u32 const ram_aliases[] = {0x00000000u, 0x80000000u, 0xA0000000u};
+    for (u32 i = 0; i < countof(ram_aliases); i++) {
+      check(guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4,
+                                  true),
+            "window RAM mirror default");
+      check(bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, true),
+            "fastmem RAM mirror default");
+      check(!guest_window_contains(window, ram_aliases[i] + 0x00800000u, 4),
+            "fastmem RAM guard default");
+      check(!bus_can_fastmem(bus, ram_aliases[i] + 0x00800000u, 4, true),
+            "fastmem rejects RAM guard default");
+    }
+    check(!guest_window_contains(window, 0x20000000u, 4),
+          "window KUSEG hole guard");
 
     // DRAM_CTRL shrinks the mirror to a single 2 MiB bank.
     bus_write32(bus, 0x1F801060, 0x00000888);
-    check(!guest_window_contains(window, 0x00600000u, 4),
-          "window RAM shrink guard");
-    check(!guest_window_contains(window, 0x00200000u, 4),
-          "window guards above the bank");
-    check(guest_window_contains(window, 0x001FFFFCu, 4, true),
-          "window keeps the low bank");
-    check(!bus_can_fastmem(bus, 0x00600000u, 4, false),
-          "fastmem rejects shrunk RAM");
+    for (u32 i = 0; i < countof(ram_aliases); i++) {
+      check(!guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4),
+            "window RAM shrink guard");
+      check(!guest_window_contains(window, ram_aliases[i] + 0x00200000u, 4),
+            "window guards above the bank");
+      check(guest_window_contains(window, ram_aliases[i] + 0x001FFFFCu, 4,
+                                  true),
+            "window keeps the low bank");
+      check(!bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, false),
+            "fastmem rejects shrunk RAM");
+    }
     bus_write32(bus, 0x100000u, 0x55667788u);
     check(*(u32*)(bus->fastmem_base + 0x100000u) == 0x55667788u,
-          "shrink keeps window coherence");
+          "shrink keeps KUSEG window coherence");
+    check(*(u32*)(bus->fastmem_base + 0x80100000u) == 0x55667788u,
+          "shrink keeps KSEG0 window coherence");
+    check(*(u32*)(bus->fastmem_base + 0xA0100000u) == 0x55667788u,
+          "shrink keeps KSEG1 window coherence");
 
     bus_write32(bus, 0x1F801060, 0x00000B88);
-    check(guest_window_contains(window, 0x00600000u, 4, true),
-          "window RAM restore");
-    check(bus_can_fastmem(bus, 0x00600000u, 4, true), "fastmem RAM restore");
+    for (u32 i = 0; i < countof(ram_aliases); i++) {
+      check(guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4,
+                                  true),
+            "window RAM restore");
+      check(bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, true),
+            "fastmem RAM restore");
+    }
 
-    // DEV2 with 22 address bits mirrors the BIOS through the last 4 MiB.
-    u32 const bios_mirror_offset =
-        BUS_BIOS_WINDOW_BASE + (0x1FF00000u - BUS_BIOS_BASE);
+    // DEV2 with 22 address bits mirrors the BIOS through the last 4 MiB of
+    // every segment alias.
+    u32 const bios_aliases[] = {BUS_BIOS_BASE, 0x9FC00000u, 0xBFC00000u};
+    u32 const bios_mirror_offsets[] = {0x1FF00000u, 0x9FF00000u, 0xBFF00000u};
     check(!bus->bios_mirror_enabled, "bios mirror off by default");
-    check(!guest_window_contains(window, bios_mirror_offset, 4),
-          "window BIOS guard");
-    check(!bus_can_fastmem(bus, 0x1FF00000u, 4, false),
-          "fastmem BIOS mirror off");
+    for (u32 i = 0; i < countof(bios_mirror_offsets); i++) {
+      check(!guest_window_contains(window, bios_mirror_offsets[i], 4),
+            "window BIOS guard");
+      check(!bus_can_fastmem(bus, bios_mirror_offsets[i], 4, false),
+            "fastmem BIOS mirror off");
+    }
     bus_write32(bus, 0x1F801010, 0x0016243Fu);
     check(bus->bios_mirror_enabled, "dev2 enables the bios mirror");
-    check(guest_window_contains(window, bios_mirror_offset, 4),
-          "window BIOS mirror");
-    check(bus_can_fastmem(bus, 0x1FF00000u, 1, false),
-          "fastmem BIOS mirror read");
-    check(!bus_can_fastmem(bus, 0x1FF00000u, 1, true),
-          "fastmem rejects mirror writes");
-    check(*(u32*)(bus->fastmem_base + bios_mirror_offset) ==
-              *(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE),
-          "bios mirror content");
+    for (u32 i = 0; i < countof(bios_mirror_offsets); i++) {
+      check(guest_window_contains(window, bios_mirror_offsets[i], 4),
+            "window BIOS mirror");
+      check(bus_can_fastmem(bus, bios_mirror_offsets[i], 1, false),
+            "fastmem BIOS mirror read");
+      check(!bus_can_fastmem(bus, bios_mirror_offsets[i], 1, true),
+            "fastmem rejects mirror writes");
+      check(*(u32*)(bus->fastmem_base + bios_mirror_offsets[i]) ==
+                *(u32*)(bus->fastmem_base + bios_aliases[i]),
+            "bios mirror content");
+    }
 
     bus_write32(bus, 0x1F801010, 0x0013243Fu);
     check(!bus->bios_mirror_enabled, "dev2 disables the bios mirror");
-    check(!guest_window_contains(window, bios_mirror_offset, 4),
-          "window BIOS guard restored");
+    for (u32 i = 0; i < countof(bios_mirror_offsets); i++) {
+      check(!guest_window_contains(window, bios_mirror_offsets[i], 4),
+            "window BIOS guard restored");
+    }
   }
   arena_destroy(arena);
 }
@@ -641,47 +663,60 @@ static void test_fastmem_coherence() {
     check(bus->fastmem_base != other->bus.fastmem_base,
           "windows are per machine");
 
-    // LUT stores must land in the physical window view. Segment aliases are
-    // translated by the bus/JIT and share the same backing bytes.
+    // LUT stores must land in the matching guest-VA window view. Segment
+    // aliases share the same backing bytes.
     bus_write32(bus, 0x00100000u, 0x11223344u);
     check(*(u32*)(bus->fastmem_base + 0x00100000u) == 0x11223344u,
-          "LUT write reaches the RAM view");
+          "LUT write reaches the KUSEG RAM view");
+    check(*(u32*)(bus->fastmem_base + 0x80100000u) == 0x11223344u,
+          "LUT write reaches the KSEG0 RAM view");
+    check(*(u32*)(bus->fastmem_base + 0xA0100000u) == 0x11223344u,
+          "LUT write reaches the KSEG1 RAM view");
     check(bus_can_fastmem(bus, 0x80100000u, 4, false),
           "KSEG0 RAM alias is fastmem-eligible");
     check(bus_can_fastmem(bus, 0xA0100000u, 4, false),
           "KSEG1 RAM alias is fastmem-eligible");
 
-    // Window stores must be visible through the LUT.
+    // Window stores must be visible through the LUT and other aliases.
     u32 value = 0x55667788u;
     mem_copy(bus->fastmem_base + 0x00100004u, &value, sizeof(value));
     check(bus_read32(bus, 0x00100004u) == value,
           "window write reaches the KUSEG LUT");
+    check(bus_read32(bus, 0x80100004u) == value,
+          "window write reaches the KSEG0 LUT");
     check(bus_read32(bus, 0xA0100004u) == value,
           "window write reaches the KSEG1 LUT");
 
-    // BIOS reads agree through the LUT and the physical window view.
+    // BIOS reads agree through the LUT and every window alias.
     check(bus_read32(bus, BUS_BIOS_BASE) == bios_word,
           "BIOS load through the LUT");
-    check(*(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE) == bios_word,
-          "BIOS load through the window");
+    check(*(u32*)(bus->fastmem_base + BUS_BIOS_BASE) == bios_word,
+          "BIOS load through the KUSEG window");
+    check(*(u32*)(bus->fastmem_base + 0x9FC00000u) == bios_word,
+          "BIOS load through the KSEG0 window");
+    check(*(u32*)(bus->fastmem_base + 0xBFC00000u) == bios_word,
+          "BIOS load through the KSEG1 window");
     check(bus_can_fastmem(bus, 0xBFC00000u, 4, false),
           "KSEG1 BIOS alias is fastmem-eligible");
 
     // A BIOS store is discarded, not written into the shared view.
     bus_write32(bus, BUS_BIOS_BASE, ~bios_word);
-    check(*(u32*)(bus->fastmem_base + BUS_BIOS_WINDOW_BASE) == bios_word,
+    check(*(u32*)(bus->fastmem_base + BUS_BIOS_BASE) == bios_word,
           "BIOS write is discarded");
     check(bus_read32(bus, BUS_BIOS_BASE) == bios_word,
           "BIOS read after the discarded write");
 
     // With the DEV2 mirror on, the LUT and the window see the same image.
-    u32 const bios_mirror_offset =
-        BUS_BIOS_WINDOW_BASE + (0x1FF00000u - BUS_BIOS_BASE);
+    u32 const bios_mirror_offset = 0x1FF00000u;
     bus_write32(bus, 0x1F801010u, 0x0016243Fu);
     check(bus_read32(bus, 0x1FF00000u) == bios_word,
           "BIOS mirror through the LUT");
     check(*(u32*)(bus->fastmem_base + bios_mirror_offset) == bios_word,
           "BIOS mirror through the window");
+    check(*(u32*)(bus->fastmem_base + 0x9FF00000u) == bios_word,
+          "BIOS mirror through the KSEG0 window");
+    check(*(u32*)(bus->fastmem_base + 0xBFF00000u) == bios_word,
+          "BIOS mirror through the KSEG1 window");
 
     // Window-backed machines do not share RAM.
     bus_write32(&other->bus, 0x00100000u, 0xDEADBEEFu);
@@ -1312,6 +1347,15 @@ static void test_block_build() {
   bus_write32(bus, sr_pc + 4, 0x24080001); // addiu
   block = code_cache_lookup(cache, bus, sr_pc, nullptr, 0);
   check(block != nullptr && block->count == 1, "cop0 sr write ends the block");
+  check((block->flags & BLOCK_FLAG_WRITES_SR) != 0,
+        "cop0 sr write marks the block");
+
+  u32 rfe_pc = 0x001004C0;
+  bus_write32(bus, rfe_pc + 0, 0x42000010); // rfe
+  bus_write32(bus, rfe_pc + 4, 0x24080001); // addiu
+  block = code_cache_lookup(cache, bus, rfe_pc, nullptr, 0);
+  check(block != nullptr && block->count == 1, "rfe ends the block");
+  check((block->flags & BLOCK_FLAG_WRITES_SR) != 0, "rfe marks the block");
 
   arena_destroy(arena);
 }
@@ -2166,6 +2210,209 @@ static void test_jit_fastmem_patch() {
   arena_destroy(arena);
 }
 
+struct CountingDevice {
+  u32 writes;
+  u32 value;
+  u32 width;
+};
+
+static u32 counting_device_read(void*, u32, u32) { return 0; }
+
+static void counting_device_write(void* ctx, u32, u32 value, u32 width) {
+  CountingDevice* device = (CountingDevice*)ctx;
+  device->writes++;
+  device->value = value;
+  device->width = width;
+}
+
+static void run_jit_entry_once(Machine* machine, void* entry, u32 pc,
+                               u32* out_cycles) {
+  CodeCache* cache = &machine->cache;
+  reset_cpu_for_program(machine, pc);
+  machine->bus.fault = false;
+  machine->bus.immediate = false;
+  if (cache->jit->bind != nullptr) {
+    cache->jit->bind(cache->jit->ctx, &machine->bus);
+  }
+  *out_cycles = ((u32 (*)(Cpu*, Bus*, CodeCache*, u64))entry)(
+      &machine->cpu, &machine->bus, nullptr, 0);
+  if (cache->jit->unbind != nullptr) {
+    cache->jit->unbind(cache->jit->ctx);
+  }
+}
+
+static void check_jit_matches_block_prefix(Machine* machine,
+                                           CachedBlock* block,
+                                           Cpu const* jit_cpu,
+                                           u32 jit_cycles, u32 pc,
+                                           char const* label) {
+  u32 partial_count = block->count;
+  if (jit_cpu->current_pc >= block->pc &&
+      jit_cpu->current_pc < block->pc + 4u * (u32)block->count) {
+    partial_count = (jit_cpu->current_pc - block->pc) / 4u + 1u;
+  }
+  CachedBlock partial = *block;
+  partial.count = (u8)partial_count;
+  reset_cpu_for_program(machine, pc);
+  machine->bus.fault = false;
+  machine->bus.immediate = false;
+  u32 ref_cycles = cpu_run_block(&machine->cpu, &machine->bus, &partial);
+  check_cpu_same(jit_cpu, &machine->cpu, label);
+  check(jit_cycles == ref_cycles, label);
+}
+
+static void test_jit_fastmem_faults() {
+  Arena* arena = arena_create(64 << 20);
+  u32 bios_word = 0xDEADBEEFu;
+  MachineConfig config{
+      .bios = (u8 const*)&bios_word,
+      .bios_len = (iz)sizeof(bios_word),
+  };
+  Machine* machine = machine_create(arena, config);
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  if (bus->fastmem_base == nullptr) {
+    arena_destroy(arena);
+    return;
+  }
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "fastmem faults JIT created");
+
+  // First scratchpad access faults through the guard view, patches once, and
+  // returns the arena-backed scratchpad value.
+  u32 scratch_pc = 0x00100E00;
+  bus_write32(bus, 0x1F800000, 0x11223344u);
+  bus_write32(bus, scratch_pc + 0, 0x3C081F80); // lui t0, 0x1F80
+  bus_write32(bus, scratch_pc + 4, 0x8D090000); // lw t1, 0(t0)
+  bus_write32(bus, scratch_pc + 8, 0); // nop so the load commits immediately
+  CachedBlock* block = code_cache_lookup(cache, bus, scratch_pc, nullptr, 0);
+  check(block != nullptr, "fastmem scratch block built");
+  void* entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  check(entry != nullptr, "fastmem scratch block compiled");
+  u64 patches = jit_patch_count(cache->jit);
+  u32 jit_cycles = 0;
+  run_jit_entry_once(machine, entry, scratch_pc, &jit_cycles);
+  Cpu jit_cpu = machine->cpu;
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "first scratchpad fault patches once");
+  check(jit_cpu.gpr[9] == 0x11223344u, "scratchpad value loaded");
+  check_jit_matches_block_prefix(machine, block, &jit_cpu, jit_cycles,
+                                 scratch_pc,
+                                 "patched scratchpad matches interpreter");
+
+  run_jit_entry_once(machine, entry, scratch_pc, &jit_cycles);
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "patched scratchpad callsite converges");
+
+  // A BIOS store faults on the read-only view, patches once, and the checked
+  // path discards the write without changing the ROM image.
+  u32 bios_pc = 0x00100E40;
+  bus_write32(bus, bios_pc + 0, 0x3C081FC0); // lui t0, 0x1FC0
+  bus_write32(bus, bios_pc + 4, 0x24091111); // addiu t1, zero, 0x1111
+  bus_write32(bus, bios_pc + 8, 0xAD090000); // sw t1, 0(t0)
+  bus_write32(bus, bios_pc + 12, 0x8D0A0000); // lw t2, 0(t0)
+  block = code_cache_lookup(cache, bus, bios_pc, nullptr, 0);
+  check(block != nullptr, "fastmem BIOS store block built");
+  entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  check(entry != nullptr, "fastmem BIOS store block compiled");
+  patches = jit_patch_count(cache->jit);
+  run_jit_entry_once(machine, entry, bios_pc, &jit_cycles);
+  Cpu bios_cpu = machine->cpu;
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "first BIOS store fault patches once");
+  check(bus_read32(bus, 0x1FC00000) == 0xDEADBEEFu,
+        "BIOS store leaves the image unchanged");
+  check_jit_matches_block_prefix(machine, block, &bios_cpu, jit_cycles, bios_pc,
+                                 "patched BIOS store matches interpreter");
+
+  // A misaligned access takes the checked path before any host access, so it
+  // never patches the slot and raises AdEL with BADVADDR.
+  u32 misaligned_pc = 0x00100E80;
+  bus_write32(bus, misaligned_pc + 0, 0x3C080010); // lui t0, 0x0010
+  bus_write32(bus, misaligned_pc + 4, 0x35080081); // ori t0, t0, 0x0081
+  bus_write32(bus, misaligned_pc + 8, 0x8D090000); // lw t1, 0(t0)
+  bus_write32(bus, misaligned_pc + 12, 0x240A0001); // addiu t2, zero, 1
+  block = code_cache_lookup(cache, bus, misaligned_pc, nullptr, 0);
+  check(block != nullptr, "fastmem misaligned block built");
+  entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  check(entry != nullptr, "fastmem misaligned block compiled");
+  patches = jit_patch_count(cache->jit);
+  run_jit_entry_once(machine, entry, misaligned_pc, &jit_cycles);
+  Cpu misaligned_cpu = machine->cpu;
+  check(jit_patch_count(cache->jit) == patches,
+        "misaligned access does not patch");
+  check((misaligned_cpu.cop0[COP0_CAUSE] & 0x7Cu) == (EXC_ADEL << 2),
+        "misaligned load raises AdEL");
+  check(misaligned_cpu.cop0[COP0_BADVADDR] == 0x00100081u,
+        "misaligned load records BADVADDR");
+  check_jit_matches_block_prefix(machine, block, &misaligned_cpu, jit_cycles,
+                                 misaligned_pc,
+                                 "misaligned load matches interpreter");
+
+  // KSEG2 is unmapped: the first access patches and the checked path raises
+  // DBE instead of aliasing RAM.
+  u32 kseg2_pc = 0x00100EC0;
+  bus_write32(bus, kseg2_pc + 0, 0x3C08C000); // lui t0, 0xC000
+  bus_write32(bus, kseg2_pc + 4, 0x8D090000); // lw t1, 0(t0)
+  bus_write32(bus, kseg2_pc + 8, 0x240A0001); // addiu t2, zero, 1
+  block = code_cache_lookup(cache, bus, kseg2_pc, nullptr, 0);
+  check(block != nullptr, "fastmem KSEG2 block built");
+  entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  check(entry != nullptr, "fastmem KSEG2 block compiled");
+  patches = jit_patch_count(cache->jit);
+  run_jit_entry_once(machine, entry, kseg2_pc, &jit_cycles);
+  Cpu kseg2_cpu = machine->cpu;
+  bool jit_fault = bus->fault;
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "first KSEG2 fault patches once");
+  check((kseg2_cpu.cop0[COP0_CAUSE] & 0x7Cu) == (EXC_DBE << 2),
+        "KSEG2 load raises DBE");
+  check_jit_matches_block_prefix(machine, block, &kseg2_cpu, jit_cycles, kseg2_pc,
+                                 "KSEG2 load matches interpreter");
+  check(jit_fault == bus->fault && bus->fault,
+        "KSEG2 fault matches interpreter");
+
+  // A registered device store faults, patches, and reaches the device exactly
+  // once per guest store even when the block is retried.
+  CountingDevice device{};
+  check(bus_register(bus, 0x1F804000, 0x100, counting_device_read,
+                     counting_device_write, &device, RegionKind::OnDie),
+        "counting device registered");
+  u32 store_pc = 0x00100F00;
+  bus_write32(bus, store_pc + 0, 0x3C081F80);  // lui t0, 0x1F80
+  bus_write32(bus, store_pc + 4, 0x35084000);  // ori t0, t0, 0x4000
+  bus_write32(bus, store_pc + 8, 0x24091234);  // addiu t1, zero, 0x1234
+  bus_write32(bus, store_pc + 12, 0xAD090000); // sw t1, 0(t0)
+  bus_write32(bus, store_pc + 16, 0x240A5678); // addiu t2, zero, 0x5678
+  block = code_cache_lookup(cache, bus, store_pc, nullptr, 0);
+  check(block != nullptr, "fastmem device store block built");
+  entry = cache->jit->compile(cache->jit->ctx, bus, block);
+  check(entry != nullptr, "fastmem device store block compiled");
+  patches = jit_patch_count(cache->jit);
+  run_jit_entry_once(machine, entry, store_pc, &jit_cycles);
+  Cpu store_cpu = machine->cpu;
+  bool jit_immediate = bus->immediate;
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "first device store fault patches once");
+  check(device.writes == 1 && device.value == 0x1234u &&
+            device.width == 4,
+        "faulting store reaches the device once");
+  check(store_cpu.gpr[10] == 0, "device store stops the block");
+  check(jit_immediate, "device store sets immediate");
+  check_jit_matches_block_prefix(machine, block, &store_cpu, jit_cycles, store_pc,
+                                 "patched device store matches interpreter");
+  check(device.writes == 2, "interpreter device store reaches the device once");
+
+  device.writes = 0;
+  run_jit_entry_once(machine, entry, store_pc, &jit_cycles);
+  check(jit_patch_count(cache->jit) == patches + 1,
+        "patched device store does not fault again");
+  check(device.writes == 1 && device.value == 0x1234u,
+        "patched device store applies once per execution");
+
+  arena_destroy(arena);
+}
+
 static void test_jit_fastmem_single_step(bool fastmem) {
   Arena* arena = arena_create(64 << 20);
   u32 bios_word = 0xDEADBEEFu;
@@ -2404,6 +2651,94 @@ static void test_jit_memory_differential() {
   check_jit_block(machine, block, constant, "jit constant address matches");
 
   arena_destroy(arena);
+}
+
+static void test_jit_isolated_mode(bool fastmem) {
+  Arena* arena = arena_create(64 << 20);
+  MachineConfig config{
+      .fastmem = fastmem,
+  };
+  Machine* machine = machine_create(arena, config);
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check_mode(cache->jit != nullptr, fastmem, "isolated-mode JIT created");
+
+  // IS1 enables isolated i-cache data storage; TAG stays clear so code-word
+  // storage is addressed. ps1_docs/system/memorycontrol.md ("FFFE0130h - BCC").
+  bus_write32(bus, 0xFFFE0130, 0x00000800);
+  bus_write32(bus, 0x00100080, 0x12345678u);
+
+  // Each iteration enters isolated mode with SR.IsC, stores and loads through
+  // the isolated i-cache path, leaves isolated mode, then performs a normal
+  // cached-mode load from the same address. The loop makes the SR-writing and
+  // cached-mode blocks hot enough for the JIT.
+  u32 pc = 0x00103000;
+  u32 loop_pc = pc + 12;
+  u32 branch_pc = pc + 52;
+  u32 branch_offset = ((loop_pc - (branch_pc + 4)) >> 2) & 0xFFFFu;
+  u32 stop_pc = pc + 60;
+  bus_write32(bus, pc + 0, encode_i(0x0F, 0, 10, 0xAAAA)); // lui t2, 0xAAAA
+  bus_write32(bus, pc + 4, encode_i(0x0D, 10, 10, 0x5555)); // ori t2
+  bus_write32(bus, pc + 8, encode_i(0x09, 0, 13, 0));       // addiu t5, 0
+  bus_write32(bus, pc + 12, encode_i(0x09, 13, 13, 1));     // addiu t5, 1
+  bus_write32(bus, pc + 16, encode_i(0x0F, 0, 9, 0x0001));  // lui t1, IsC
+  // mtc0 t1, SR
+  bus_write32(bus, pc + 20, (0x10u << 26) | (4u << 21) | (9u << 16) |
+                                (12u << 11));
+  bus_write32(bus, pc + 24, encode_i(0x0F, 0, 8, 0x0010)); // lui t0, 0x0010
+  bus_write32(bus, pc + 28, encode_i(0x0D, 8, 8, 0x0080)); // ori t0, 0x80
+  bus_write32(bus, pc + 32, encode_i(0x2B, 8, 10, 0));     // sw t2, 0(t0)
+  bus_write32(bus, pc + 36, encode_i(0x23, 8, 11, 0));     // lw t3, 0(t0)
+  // mtc0 zero, SR
+  bus_write32(bus, pc + 40,
+              (0x10u << 26) | (4u << 21) | (12u << 11));
+  bus_write32(bus, pc + 44, encode_i(0x23, 8, 12, 0));     // lw t4, 0(t0)
+  bus_write32(bus, pc + 48, encode_i(0x0B, 13, 14, 80));   // sltiu t6, t5, 80
+  bus_write32(bus, pc + 52, encode_i(0x05, 14, 0, branch_offset)); // bne
+  bus_write32(bus, pc + 56, 0); // delay slot
+  bus_write32(bus, pc + 60, 0); // watch target
+
+  reset_cpu_for_program(machine, pc);
+  mem_zero(machine->cpu.icache_code, (iz)sizeof(machine->cpu.icache_code));
+  mem_zero(machine->cpu.icache_tag, (iz)sizeof(machine->cpu.icache_tag));
+  CpuWatch watch{&stop_pc, 1, nullptr};
+  CpuRunStop stop =
+      cpu_run_until(&machine->cpu, bus, cache, 1'000'000, watch);
+  check_mode(stop == CpuRunStop::WatchPc, fastmem,
+             "isolated-mode run reaches the watch pc");
+  check_mode(jit_compile_count(cache->jit) > 0, fastmem,
+             "isolated-mode run uses the JIT");
+  check_mode(machine->cpu.gpr[11] == 0xAAAA5555u, fastmem,
+             "isolated mode loads the i-cache value");
+  check_mode(machine->cpu.gpr[12] == 0x12345678u, fastmem,
+             "cached mode loads the RAM value");
+  check_mode(bus_read32(bus, 0x00100080) == 0x12345678u, fastmem,
+             "isolated stores leave RAM unchanged");
+  Cpu jit_cpu = machine->cpu;
+
+  reset_cpu_for_program(machine, pc);
+  mem_zero(machine->cpu.icache_code, (iz)sizeof(machine->cpu.icache_code));
+  mem_zero(machine->cpu.icache_tag, (iz)sizeof(machine->cpu.icache_tag));
+  u32 steps = 0;
+  while (machine->cpu.pc != stop_pc && steps++ < 100000) {
+    cpu_step(&machine->cpu, bus);
+  }
+  check_mode(machine->cpu.pc == stop_pc, fastmem,
+             "isolated-mode single-step reaches the watch pc");
+  check_cpu_same(&jit_cpu, &machine->cpu,
+                 "isolated-mode JIT matches single-step");
+  check_mode(memcmp(jit_cpu.icache_code, machine->cpu.icache_code,
+                    sizeof(jit_cpu.icache_code)) == 0,
+             fastmem, "isolated-mode i-cache code matches single-step");
+
+  machine_destroy(machine);
+  arena_destroy(arena);
+}
+
+static void test_jit_isolated_mode() {
+  test_jit_isolated_mode(false);
+  test_jit_isolated_mode(true);
 }
 
 static void test_jit_exception_differential() {
@@ -2658,7 +2993,8 @@ static void test_low_ram_block_invalidation() {
     bus_write32(bus, pc + i * 4, 0);
   }
   CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
-  check(block != nullptr && block->low_ram == 1, "low RAM block cached");
+  check(block != nullptr && (block->flags & BLOCK_FLAG_LOW_RAM) != 0,
+        "low RAM block cached");
   check(block->count >= 2, "low RAM block holds the code");
 
   reset_cpu_for_program(machine, pc);
@@ -7246,8 +7582,10 @@ int main() {
   test_debugger_write_invalidates_jit();
   test_jit_span_reclaim_churn();
   test_jit_fastmem_patch();
+  test_jit_fastmem_faults();
   test_jit_fastmem_single_step();
   test_jit_memory_differential();
+  test_jit_isolated_mode();
   test_jit_exception_differential();
   test_jit_block_differential();
   test_jit_chain_differential();

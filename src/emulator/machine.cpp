@@ -323,13 +323,15 @@ static void machine_dma_write(void* ctx, u32 offset, u32 value, u32 width) {
 
 #if SLOP_ENABLE_FASTMEM
 namespace {
-// The window is indexed by physical address: RAM mirrors occupy the first
-// BUS_RAM_MIRROR_MAX bytes and the BIOS mirror follows immediately. JIT direct
-// accesses translate KUSEG/KSEG0/KSEG1 aliases into this layout.
-constexpr iz GUEST_WINDOW_RESERVE = BUS_WINDOW_SIZE;
+// The window is indexed by guest virtual address (4 GiB). RAM and BIOS mirrors
+// are mapped at their KUSEG/KSEG0/KSEG1 aliases; everything else stays unmapped
+// so direct accesses fault into the checked path. ps1_docs/system/memorymap.md
+constexpr iz GUEST_WINDOW_RESERVE = (iz)4 << 30;
 constexpr iz GUEST_BACKING_BIOS = BUS_RAM_SIZE;
 constexpr iz GUEST_BACKING_SIZE = BUS_RAM_SIZE + BUS_BIOS_SIZE;
 
+constexpr u32 GUEST_RAM_ALIASES[] = {0x00000000u, 0x80000000u, 0xA0000000u};
+constexpr u32 GUEST_BIOS_ALIASES[] = {BUS_BIOS_BASE, 0x9FC00000u, 0xBFC00000u};
 constexpr u32 GUEST_RAM_VIEW_SIZE = BUS_RAM_MIRROR_MIN;
 constexpr u32 GUEST_BIOS_VIEW_SIZE = BUS_BIOS_SIZE;
 constexpr u32 GUEST_BIOS_MIRROR_SIZE = BUS_BIOS_MIRROR_END - BUS_BIOS_BASE;
@@ -338,21 +340,24 @@ static bool machine_map_guest_window(GuestWindow* window) {
   // Map the maximum mirror spans once. DRAM_CTRL and DEV2 changes only
   // toggle protection in `bus_rebuild_pages`, so a stale span faults rather
   // than exposing bytes that are no longer mapped by the bus LUT.
-  for (u32 offset = 0; offset < BUS_RAM_MIRROR_MAX;
-       offset += GUEST_RAM_VIEW_SIZE) {
-    if (!guest_window_map(window, offset & (BUS_RAM_SIZE - 1), offset,
-                          GUEST_RAM_VIEW_SIZE, true)) {
-      return false;
+  for (u32 base : GUEST_RAM_ALIASES) {
+    for (u32 offset = 0; offset < BUS_RAM_MIRROR_MAX;
+         offset += GUEST_RAM_VIEW_SIZE) {
+      if (!guest_window_map(window, offset & (BUS_RAM_SIZE - 1), base + offset,
+                            GUEST_RAM_VIEW_SIZE, true)) {
+        return false;
+      }
     }
   }
-  for (u32 offset = 0; offset < GUEST_BIOS_MIRROR_SIZE;
-       offset += GUEST_BIOS_VIEW_SIZE) {
-    // Writable until machine_create copies the configured image in;
-    // bus_init then protects every BIOS view read-only.
-    if (!guest_window_map(window, GUEST_BACKING_BIOS,
-                          BUS_BIOS_WINDOW_BASE + offset, GUEST_BIOS_VIEW_SIZE,
-                          true)) {
-      return false;
+  for (u32 base : GUEST_BIOS_ALIASES) {
+    for (u32 offset = 0; offset < GUEST_BIOS_MIRROR_SIZE;
+         offset += GUEST_BIOS_VIEW_SIZE) {
+      // Writable until machine_create copies the configured image in;
+      // bus_init then protects every BIOS view read-only.
+      if (!guest_window_map(window, GUEST_BACKING_BIOS, base + offset,
+                            GUEST_BIOS_VIEW_SIZE, true)) {
+        return false;
+      }
     }
   }
   return true;
@@ -402,7 +407,7 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   u8* scratch = push_array(persistent, u8, BUS_SCRATCH_SIZE);
   if (window != nullptr) {
     ram = window->base;
-    bios_ram = window->base + BUS_BIOS_WINDOW_BASE;
+    bios_ram = window->base + BUS_BIOS_BASE;
   } else {
     ram = push_array(persistent, u8, BUS_RAM_SIZE);
     bios_ram = push_array(persistent, u8, BUS_BIOS_SIZE);

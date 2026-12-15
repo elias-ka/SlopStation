@@ -187,6 +187,45 @@ static u32 read_next_halfword(Gpu* gpu) {
   return value;
 }
 
+// Advances the linear read cursor by `pairs` words, wrapping rows at the
+// bottom VRAM edge and ending the transfer when the last row completes.
+static void read_fast_advance(Gpu* gpu, u32 pairs) {
+  gpu->read_fast_index += pairs * 2;
+  gpu->read_remaining -= pairs * 2;
+  gpu->read_fast_row_pairs -= pairs;
+  if (gpu->read_fast_row_pairs == 0) {
+    gpu->read_fast_rows_left--;
+    if (gpu->read_fast_rows_left > 0) {
+      u32 next = gpu->read_fast_index + gpu->read_fast_row_gap;
+      if (next >= (u32)GPU_VRAM_PIXELS) {
+        next -= (u32)GPU_VRAM_PIXELS;
+      }
+      gpu->read_fast_index = next;
+      gpu->read_fast_row_pairs = gpu->read_w >> 1;
+    }
+  }
+  if (gpu->read_remaining == 0) {
+    gpu->read_active = false;
+    gpu->read_fast = false;
+  }
+}
+
+static inline u32 read_fast_word(Gpu* gpu) {
+  u32 value;
+  mem_copy(&value, &gpu->vram[gpu->read_fast_index], (iz)sizeof(value));
+  read_fast_advance(gpu, 1);
+  return value;
+}
+
+static u32 read_slow_word(Gpu* gpu) {
+  u32 const low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+  u32 const high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+  if (gpu->read_remaining == 0) {
+    gpu->read_active = false;
+  }
+  return low | (high << 16);
+}
+
 static bool gpu_interlace_enabled(Gpu const* gpu) {
   return gpu->dm_interlace != 0;
 }
@@ -437,8 +476,7 @@ static void begin_upload(Gpu* gpu) {
       gpu->copy_x + w <= GPU_VRAM_WIDTH && !gpu->mask_check &&
       !gpu->mask_set && gpu->pixel_tags == nullptr) {
     gpu->copy_fast = true;
-    gpu->copy_fast_row_start =
-        gpu->copy_y * GPU_VRAM_WIDTH + gpu->copy_x;
+    gpu->copy_fast_row_start = gpu->copy_y * GPU_VRAM_WIDTH + gpu->copy_x;
     gpu->copy_fast_dst = gpu->copy_fast_row_start;
     gpu->copy_fast_row_pairs = w >> 1;
     gpu->copy_fast_rows_left = h;
@@ -446,71 +484,73 @@ static void begin_upload(Gpu* gpu) {
   gpu->gpu_stats.upload_pixels += (u64)gpu->copy_pixels;
 }
 
-static void copy_word(Gpu* gpu, u32 word) {
-  gpu->gpu_stats.data_words++;
-  if (gpu->copy_fast) {
-    mem_copy(&gpu->vram[gpu->copy_fast_dst], &word, (iz)sizeof(word));
-    gpu->copy_fast_dst += 2;
-    if (--gpu->copy_fast_row_pairs == 0) {
-      gpu->copy_fast_rows_left--;
-      if (gpu->copy_fast_rows_left == 0) {
-        gpu->copy_active = false;
-        gpu->copy_fast = false;
-        return;
-      }
-      u32 next_row = gpu->copy_fast_row_start + GPU_VRAM_WIDTH;
-      if (next_row >= (u32)GPU_VRAM_PIXELS) {
-        next_row -= (u32)GPU_VRAM_PIXELS;
-      }
-      gpu->copy_fast_row_start = next_row;
-      gpu->copy_fast_dst = next_row;
-      gpu->copy_fast_row_pairs = gpu->copy_w >> 1;
-    }
+// Advances the linear upload cursor by `pairs` halfword pairs, wrapping rows
+// at the bottom VRAM edge and ending the transfer when the last row completes.
+static void upload_fast_advance(Gpu* gpu, u32 pairs) {
+  gpu->copy_fast_dst += pairs * 2;
+  gpu->copy_fast_row_pairs -= pairs;
+  if (gpu->copy_fast_row_pairs != 0) {
     return;
   }
-  if (!gpu->copy_active) {
-    return;
-  }
-  if (gpu->copy_w == 0 || gpu->copy_h == 0) {
+  gpu->copy_fast_rows_left--;
+  if (gpu->copy_fast_rows_left == 0) {
     gpu->copy_active = false;
+    gpu->copy_fast = false;
     return;
   }
-
-  bool const unmasked = !gpu->mask_check && !gpu->mask_set;
-  // Adjacent-pair fast path: both halfwords land in the same row at
-  // contiguous VRAM addresses, so one u32 store replaces two indexed
-  // halfword stores. No hold may be pending (it would flush first), and
-  // the pair must not cross the row end or the VRAM right edge.
-  if (unmasked && !gpu->copy_hold_valid && gpu->copy_remaining >= 2 &&
-      gpu->copy_cx + 1 < gpu->copy_w) {
-    u32 px = gpu->copy_x + gpu->copy_cx;
-    u32 py = gpu->copy_y + gpu->copy_cy;
-    if ((px & (GPU_VRAM_WIDTH - 1)) + 1 < GPU_VRAM_WIDTH) {
-      iz index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH +
-                 (iz)(px & (GPU_VRAM_WIDTH - 1));
-      mem_copy(&gpu->vram[index], &word, (iz)sizeof(word));
-      if (gpu->pixel_tags != nullptr) {
-        u32 tag = gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
-        u32 tag_pair = tag | (tag << 16);
-        mem_copy(&gpu->pixel_tags[index], &tag_pair, (iz)sizeof(tag_pair));
-      }
-      gpu->copy_remaining -= 2;
-      gpu->copy_cx += 2;
-      if (gpu->copy_cx >= gpu->copy_w) {
-        gpu->copy_cx = 0;
-        gpu->copy_cy++;
-      }
-      if (gpu->copy_remaining == 0) {
-        gpu->copy_active = false;
-      }
-      return;
-    }
+  u32 next_row = gpu->copy_fast_row_start + GPU_VRAM_WIDTH;
+  if (next_row >= (u32)GPU_VRAM_PIXELS) {
+    next_row -= (u32)GPU_VRAM_PIXELS;
   }
+  gpu->copy_fast_row_start = next_row;
+  gpu->copy_fast_dst = next_row;
+  gpu->copy_fast_row_pairs = gpu->copy_w >> 1;
+}
 
+static inline void copy_fast_word(Gpu* gpu, u32 word) {
+  mem_copy(&gpu->vram[gpu->copy_fast_dst], &word, (iz)sizeof(word));
+  upload_fast_advance(gpu, 1);
+}
+
+// Adjacent-pair fast path of the generic upload: both halfwords land in the
+// same row at contiguous VRAM addresses, so one u32 store replaces two indexed
+// halfword stores. No hold may be pending and the pair must stay in-row.
+static bool copy_word_pair(Gpu* gpu, u32 word, bool unmasked) {
+  if (!unmasked || gpu->copy_hold_valid || gpu->copy_remaining < 2 ||
+      gpu->copy_cx + 1 >= gpu->copy_w) {
+    return false;
+  }
+  u32 const px = gpu->copy_x + gpu->copy_cx;
+  u32 const py = gpu->copy_y + gpu->copy_cy;
+  if ((px & (GPU_VRAM_WIDTH - 1)) + 1 >= GPU_VRAM_WIDTH) {
+    return false;
+  }
+  iz const index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH +
+                   (iz)(px & (GPU_VRAM_WIDTH - 1));
+  mem_copy(&gpu->vram[index], &word, (iz)sizeof(word));
+  if (gpu->pixel_tags != nullptr) {
+    u32 const tag =
+        gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
+    u32 const tag_pair = tag | (tag << 16);
+    mem_copy(&gpu->pixel_tags[index], &tag_pair, (iz)sizeof(tag_pair));
+  }
+  gpu->copy_remaining -= 2;
+  gpu->copy_cx += 2;
+  if (gpu->copy_cx >= gpu->copy_w) {
+    gpu->copy_cx = 0;
+    gpu->copy_cy++;
+  }
+  if (gpu->copy_remaining == 0) {
+    gpu->copy_active = false;
+  }
+  return true;
+}
+
+static void copy_word_halfwords(Gpu* gpu, u32 word, bool unmasked) {
   for (u32 i = 0; i < 2 && gpu->copy_remaining > 0; i++) {
-    u32 px = gpu->copy_x + gpu->copy_cx;
-    u32 py = gpu->copy_y + gpu->copy_cy;
-    u16 color = (u16)(i == 0 ? word : (word >> 16));
+    u32 const px = gpu->copy_x + gpu->copy_cx;
+    u32 const py = gpu->copy_y + gpu->copy_cy;
+    u16 const color = (u16)(i == 0 ? word : (word >> 16));
 
     // An odd-width row can end in the middle of a word. The halfword that
     // starts the next row is held until the following word arrives; ending
@@ -540,10 +580,30 @@ static void copy_word(Gpu* gpu, u32 word) {
       gpu->copy_cy++;
     }
   }
-
   if (gpu->copy_remaining == 0) {
     gpu->copy_active = false;
   }
+}
+
+static void copy_word(Gpu* gpu, u32 word) {
+  gpu->gpu_stats.data_words++;
+  if (gpu->copy_fast) {
+    copy_fast_word(gpu, word);
+    return;
+  }
+  if (!gpu->copy_active) {
+    return;
+  }
+  if (gpu->copy_w == 0 || gpu->copy_h == 0) {
+    gpu->copy_active = false;
+    return;
+  }
+
+  bool const unmasked = !gpu->mask_check && !gpu->mask_set;
+  if (copy_word_pair(gpu, word, unmasked)) {
+    return;
+  }
+  copy_word_halfwords(gpu, word, unmasked);
 }
 
 // Copies a contiguous row segment in forward pixel order. Used for overlap
@@ -602,63 +662,48 @@ static void copy_row_masked(u16* dst, u16 const* src, u32 count,
   }
 }
 
-static void vram_copy(Gpu* gpu) {
-  u32 src = gpu->gp0_params[0];
-  u32 dst = gpu->gp0_params[1];
-  u32 wh = gpu->gp0_params[2];
-  u32 sx = src & 0x3FF;
-  u32 sy = (src >> 16) & 0x1FF;
-  u32 dx = dst & 0x3FF;
-  u32 dy = (dst >> 16) & 0x1FF;
-  u32 w = (((wh & 0x3FF) - 1) & 0x3FF) + 1;
-  u32 h = ((((wh >> 16) & 0x1FF) - 1) & 0x1FF) + 1;
-
-  gpu->gpu_stats.copy_pixels += (u64)w * (u64)h;
-
-  bool const mask_check = gpu->mask_check;
-  bool const mask_set = gpu->mask_set;
+// Copies one contiguous source/destination segment. Vectorized paths require
+// that a destination write cannot feed a source halfword that has not been
+// read yet (`conflict`); otherwise the forward scalar order is preserved.
+static void copy_segment(u16* dst, u16 const* src, u32 count,
+                         bool mask_check, bool mask_set, u16* tags, u16 tag) {
   bool const unmasked = !mask_check && !mask_set;
-  u16* const tags = gpu->pixel_tags;
-  u16 const tag = (u16)(gpu->prim_ordinal > 0xFFFFu
-                            ? 0xFFFFu
-                            : gpu->prim_ordinal);
-
-  // A forward row-major copy is observable when the regions overlap, and the
-  // mask bit is a per-halfword read/write. The plain row-copy path stays
-  // limited to a non-wrapping, disjoint, unmasked, untagged copy.
-  // ps1_docs/gpu/memory-transfer-commands.md
-  bool const no_wrap = sx + w <= GPU_VRAM_WIDTH && dx + w <= GPU_VRAM_WIDTH &&
-                       sy + h <= GPU_VRAM_HEIGHT && dy + h <= GPU_VRAM_HEIGHT;
-  bool const overlap = sx < dx + w && dx < sx + w && sy < dy + h && dy < sy + h;
-
-  if (no_wrap && unmasked && tags == nullptr && !overlap) {
-    for (u32 y = 0; y < h; y++) {
-      mem_copy(gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx,
-               gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx,
-               (iz)w * (iz)sizeof(u16));
+  bool const conflict =
+      dst > src && (iz)(dst - src) < (iz)count;
+  if (!unmasked && tags == nullptr && !conflict) {
+    copy_row_masked(dst, src, count, mask_check, mask_set);
+    return;
+  }
+  if (unmasked && tags == nullptr && !conflict) {
+    if (dst == src) {
+      return;
+    }
+    bool const ranges_overlap = dst < src + count && src < dst + count;
+    if (ranges_overlap) {
+      mem_move(dst, src, (iz)count * (iz)sizeof(u16));
+    } else {
+      mem_copy(dst, src, (iz)count * (iz)sizeof(u16));
     }
     return;
   }
+  copy_row_ordered(dst, src, count, mask_check, mask_set, tags, tag);
+}
 
-  if (no_wrap) {
-    // Rows advance in lockstep, so only same-row copies can overlap.
-    bool const forward_conflict =
-        sy == dy && dx > sx && dx < sx + w;
-    for (u32 y = 0; y < h; y++) {
-      u16* row_dst = gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx;
-      u16 const* row_src = gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx;
-      u16* row_tags =
-          tags ? tags + (iz)(dy + y) * GPU_VRAM_WIDTH + dx : nullptr;
-      if (!unmasked && tags == nullptr && !forward_conflict) {
-        copy_row_masked(row_dst, row_src, w, mask_check, mask_set);
-      } else {
-        copy_row_ordered(row_dst, row_src, w, mask_check, mask_set, row_tags,
-                         tag);
-      }
-    }
-    return;
+static void vram_copy_row_unwrapped(Gpu* gpu, u32 sx, u32 sy, u32 dx, u32 dy,
+                                    u32 w, u32 h, bool mask_check,
+                                    bool mask_set, u16* tags, u16 tag) {
+  for (u32 y = 0; y < h; y++) {
+    u16* row_dst = gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx;
+    u16 const* row_src = gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx;
+    u16* row_tags =
+        tags ? tags + (iz)(dy + y) * GPU_VRAM_WIDTH + dx : nullptr;
+    copy_segment(row_dst, row_src, w, mask_check, mask_set, row_tags, tag);
   }
+}
 
+static void vram_copy_row_wrapped(Gpu* gpu, u32 sx, u32 sy, u32 dx, u32 dy,
+                                  u32 w, u32 h, bool mask_check, bool mask_set,
+                                  u16* tags, u16 tag) {
   for (u32 y = 0; y < h; y++) {
     u32 const sy_row = (sy + y) & (GPU_VRAM_HEIGHT - 1);
     u32 const dy_row = (dy + y) & (GPU_VRAM_HEIGHT - 1);
@@ -676,31 +721,55 @@ static void vram_copy(Gpu* gpu) {
       u16 const* row_src = gpu->vram + (iz)sy_row * GPU_VRAM_WIDTH + sx_col;
       u16* row_tags =
           tags ? tags + (iz)dy_row * GPU_VRAM_WIDTH + dx_col : nullptr;
-
-      bool const conflict = row_dst > row_src &&
-                            (iz)(row_dst - row_src) < (iz)run;
-      if (!unmasked && tags == nullptr && !conflict) {
-        copy_row_masked(row_dst, row_src, run, mask_check, mask_set);
-      } else if (unmasked && tags == nullptr) {
-        if (conflict) {
-          copy_row_ordered(row_dst, row_src, run, mask_check, mask_set,
-                           nullptr, tag);
-        } else if (row_dst != row_src) {
-          bool const ranges_overlap =
-              row_dst < row_src + run && row_src < row_dst + run;
-          if (ranges_overlap) {
-            mem_move(row_dst, row_src, (iz)run * (iz)sizeof(u16));
-          } else {
-            mem_copy(row_dst, row_src, (iz)run * (iz)sizeof(u16));
-          }
-        }
-      } else {
-        copy_row_ordered(row_dst, row_src, run, mask_check, mask_set,
-                         row_tags, tag);
-      }
+      copy_segment(row_dst, row_src, run, mask_check, mask_set, row_tags, tag);
       pos += run;
     }
   }
+}
+
+static void vram_copy(Gpu* gpu) {
+  u32 src = gpu->gp0_params[0];
+  u32 dst = gpu->gp0_params[1];
+  u32 wh = gpu->gp0_params[2];
+  u32 sx = src & 0x3FF;
+  u32 sy = (src >> 16) & 0x1FF;
+  u32 dx = dst & 0x3FF;
+  u32 dy = (dst >> 16) & 0x1FF;
+  u32 w = (((wh & 0x3FF) - 1) & 0x3FF) + 1;
+  u32 h = ((((wh >> 16) & 0x1FF) - 1) & 0x1FF) + 1;
+
+  gpu->gpu_stats.copy_pixels += (u64)w * (u64)h;
+
+  bool const mask_check = gpu->mask_check;
+  bool const mask_set = gpu->mask_set;
+  bool const unmasked = !mask_check && !mask_set;
+  u16* const tags = gpu->pixel_tags;
+  u16 const tag =
+      (u16)(gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal);
+
+  // A forward row-major copy is observable when the regions overlap, and the
+  // mask bit is a per-halfword read/write. The plain row-copy path stays
+  // limited to a non-wrapping, disjoint, unmasked, untagged copy.
+  // ps1_docs/gpu/memory-transfer-commands.md
+  bool const no_wrap = sx + w <= GPU_VRAM_WIDTH && dx + w <= GPU_VRAM_WIDTH &&
+                       sy + h <= GPU_VRAM_HEIGHT && dy + h <= GPU_VRAM_HEIGHT;
+  bool const overlap = sx < dx + w && dx < sx + w && sy < dy + h && dy < sy + h;
+
+  if (no_wrap && unmasked && tags == nullptr && !overlap) {
+    for (u32 y = 0; y < h; y++) {
+      mem_copy(gpu->vram + (iz)(dy + y) * GPU_VRAM_WIDTH + dx,
+               gpu->vram + (iz)(sy + y) * GPU_VRAM_WIDTH + sx,
+               (iz)w * (iz)sizeof(u16));
+    }
+    return;
+  }
+  if (no_wrap) {
+    vram_copy_row_unwrapped(gpu, sx, sy, dx, dy, w, h, mask_check, mask_set,
+                            tags, tag);
+    return;
+  }
+  vram_copy_row_wrapped(gpu, sx, sy, dx, dy, w, h, mask_check, mask_set, tags,
+                        tag);
 }
 
 static RasterState const* gpu_current_raster_state(Gpu* gpu) {
@@ -1295,34 +1364,7 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
     // ps1_docs/gpu/memory-transfer-commands.md
     u32 value = 0;
     if (gpu->read_active) {
-      if (gpu->read_fast) {
-        mem_copy(&value, &gpu->vram[gpu->read_fast_index],
-                 (iz)sizeof(value));
-        gpu->read_fast_index += 2;
-        gpu->read_remaining -= 2;
-        if (--gpu->read_fast_row_pairs == 0) {
-          gpu->read_fast_rows_left--;
-          if (gpu->read_fast_rows_left > 0) {
-            u32 next = gpu->read_fast_index + gpu->read_fast_row_gap;
-            if (next >= (u32)GPU_VRAM_PIXELS) {
-              next -= (u32)GPU_VRAM_PIXELS;
-            }
-            gpu->read_fast_index = next;
-            gpu->read_fast_row_pairs = gpu->read_w >> 1;
-          }
-        }
-        if (gpu->read_remaining == 0) {
-          gpu->read_active = false;
-          gpu->read_fast = false;
-        }
-      } else {
-        u32 low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-        u32 high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-        value = low | (high << 16);
-        if (gpu->read_remaining == 0) {
-          gpu->read_active = false;
-        }
-      }
+      value = gpu->read_fast ? read_fast_word(gpu) : read_slow_word(gpu);
     } else if (gpu->info_valid) {
       value = gpu->info_latch;
     }
@@ -1347,93 +1389,111 @@ void gpu_write(Gpu* gpu, u32 offset, u32 value, u32 width) {
 
 void gpu_gp0_write(Gpu* gpu, u32 word) { gp0_write(gpu, word); }
 
+static void upload_fast_words(Gpu* gpu, u32 const** words, iz* count) {
+  u32 const* src = *words;
+  iz remaining = *count;
+  while (remaining > 0 && gpu->copy_fast) {
+    u32 run = (u32)remaining;
+    if (run > gpu->copy_fast_row_pairs) {
+      run = gpu->copy_fast_row_pairs;
+    }
+    mem_copy(&gpu->vram[gpu->copy_fast_dst], src,
+             (iz)run * (iz)sizeof(u32));
+    gpu->gpu_stats.data_words += run;
+    upload_fast_advance(gpu, run);
+    src += run;
+    remaining -= (iz)run;
+  }
+  *words = src;
+  *count = remaining;
+}
+
+// Copies one contiguous run of unmasked generic-layout upload words. Returns
+// false when the cursor cannot take a bulk run and must decode word by word.
+static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
+  if (!gpu->copy_active || gpu->copy_w == 0 || gpu->copy_h == 0 ||
+      gpu->mask_check || gpu->mask_set || gpu->copy_hold_valid ||
+      gpu->copy_remaining < 2 || gpu->copy_cx + 1 >= gpu->copy_w) {
+    return false;
+  }
+  u32 const px = gpu->copy_x + gpu->copy_cx;
+  u32 const py = gpu->copy_y + gpu->copy_cy;
+  u32 const mx = px & (GPU_VRAM_WIDTH - 1);
+  if (mx + 1 >= GPU_VRAM_WIDTH) {
+    return false;
+  }
+  u32 run = (u32)*count;
+  u32 const row_words = (gpu->copy_w - gpu->copy_cx) / 2;
+  u32 const edge_words = (GPU_VRAM_WIDTH - mx) / 2;
+  u32 const remaining_words = gpu->copy_remaining / 2;
+  if (run > row_words) {
+    run = row_words;
+  }
+  if (run > edge_words) {
+    run = edge_words;
+  }
+  if (run > remaining_words) {
+    run = remaining_words;
+  }
+  if (run == 0) {
+    return false;
+  }
+
+  iz const index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH + mx;
+  mem_copy(&gpu->vram[index], *words, (iz)run * (iz)sizeof(u32));
+  if (gpu->pixel_tags != nullptr) {
+    u32 const tag =
+        gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
+    u32 const tag_pair = tag | (tag << 16);
+    for (u32 i = 0; i < run; i++) {
+      mem_copy(&gpu->pixel_tags[index + i], &tag_pair,
+               (iz)sizeof(tag_pair));
+    }
+  }
+  gpu->gpu_stats.data_words += run;
+  gpu->copy_remaining -= run * 2;
+  gpu->copy_cx += run * 2;
+  if (gpu->copy_cx >= gpu->copy_w) {
+    gpu->copy_cx -= gpu->copy_w;
+    gpu->copy_cy++;
+  }
+  if (gpu->copy_remaining == 0) {
+    gpu->copy_active = false;
+  }
+  *words += run;
+  *count -= (iz)run;
+  return true;
+}
+
 void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count) {
   DCHECK(gpu);
   DCHECK(words || count == 0);
   while (count > 0) {
     if (gpu->copy_fast) {
-      u32 run = (u32)count;
-      if (run > gpu->copy_fast_row_pairs) {
-        run = gpu->copy_fast_row_pairs;
-      }
-      mem_copy(&gpu->vram[gpu->copy_fast_dst], words,
-               (iz)run * (iz)sizeof(u32));
-      gpu->gpu_stats.data_words += run;
-      gpu->copy_fast_dst += run * 2;
-      gpu->copy_fast_row_pairs -= run;
-      if (gpu->copy_fast_row_pairs == 0) {
-        gpu->copy_fast_rows_left--;
-        if (gpu->copy_fast_rows_left == 0) {
-          gpu->copy_active = false;
-          gpu->copy_fast = false;
-        } else {
-          u32 next_row = gpu->copy_fast_row_start + GPU_VRAM_WIDTH;
-          if (next_row >= (u32)GPU_VRAM_PIXELS) {
-            next_row -= (u32)GPU_VRAM_PIXELS;
-          }
-          gpu->copy_fast_row_start = next_row;
-          gpu->copy_fast_dst = next_row;
-          gpu->copy_fast_row_pairs = gpu->copy_w >> 1;
-        }
-      }
-      words += run;
-      count -= (iz)run;
+      upload_fast_words(gpu, &words, &count);
       continue;
     }
-    bool const bulk = gpu->copy_active && gpu->copy_w != 0 &&
-                      gpu->copy_h != 0 && !gpu->mask_check &&
-                      !gpu->mask_set && !gpu->copy_hold_valid &&
-                      gpu->copy_remaining >= 2 &&
-                      gpu->copy_cx + 1 < gpu->copy_w;
-    if (bulk) {
-      u32 const px = gpu->copy_x + gpu->copy_cx;
-      u32 const py = gpu->copy_y + gpu->copy_cy;
-      u32 const mx = px & (GPU_VRAM_WIDTH - 1);
-      if (mx + 1 < GPU_VRAM_WIDTH) {
-        u32 run = (u32)count;
-        u32 const row_words = (gpu->copy_w - gpu->copy_cx) / 2;
-        u32 const edge_words = (GPU_VRAM_WIDTH - mx) / 2;
-        u32 const remaining_words = gpu->copy_remaining / 2;
-        if (run > row_words) {
-          run = row_words;
-        }
-        if (run > edge_words) {
-          run = edge_words;
-        }
-        if (run > remaining_words) {
-          run = remaining_words;
-        }
-        if (run > 0) {
-          iz index = (iz)(py & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH + mx;
-          mem_copy(&gpu->vram[index], words, (iz)run * (iz)sizeof(u32));
-          if (gpu->pixel_tags != nullptr) {
-            u32 const tag =
-                gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal;
-            u32 const tag_pair = tag | (tag << 16);
-            for (u32 i = 0; i < run; i++) {
-              mem_copy(&gpu->pixel_tags[index + i], &tag_pair,
-                       (iz)sizeof(tag_pair));
-            }
-          }
-          gpu->gpu_stats.data_words += run;
-          gpu->copy_remaining -= run * 2;
-          gpu->copy_cx += run * 2;
-          if (gpu->copy_cx >= gpu->copy_w) {
-            gpu->copy_cx -= gpu->copy_w;
-            gpu->copy_cy++;
-          }
-          if (gpu->copy_remaining == 0) {
-            gpu->copy_active = false;
-          }
-          words += run;
-          count -= (iz)run;
-          continue;
-        }
-      }
+    if (upload_bulk_chunk(gpu, &words, &count)) {
+      continue;
     }
     gp0_write(gpu, *words++);
     count--;
   }
+}
+
+static iz read_fast_words(Gpu* gpu, u32* out, iz count) {
+  iz done = 0;
+  while (done < count && gpu->read_active && gpu->read_fast) {
+    u32 run = (u32)(count - done);
+    if (run > gpu->read_fast_row_pairs) {
+      run = gpu->read_fast_row_pairs;
+    }
+    mem_copy(out + done, &gpu->vram[gpu->read_fast_index],
+             (iz)run * (iz)sizeof(u32));
+    read_fast_advance(gpu, run);
+    done += (iz)run;
+  }
+  return done;
 }
 
 void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count) {
@@ -1442,39 +1502,10 @@ void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count) {
   iz i = 0;
   while (i < count && gpu->read_active) {
     if (gpu->read_fast) {
-      u32 run = (u32)(count - i);
-      if (run > gpu->read_fast_row_pairs) {
-        run = gpu->read_fast_row_pairs;
-      }
-      mem_copy(out + i, &gpu->vram[gpu->read_fast_index],
-               (iz)run * (iz)sizeof(u32));
-      gpu->read_fast_index += run * 2;
-      gpu->read_remaining -= run * 2;
-      gpu->read_fast_row_pairs -= run;
-      if (gpu->read_fast_row_pairs == 0) {
-        gpu->read_fast_rows_left--;
-        if (gpu->read_fast_rows_left > 0) {
-          u32 next = gpu->read_fast_index + gpu->read_fast_row_gap;
-          if (next >= (u32)GPU_VRAM_PIXELS) {
-            next -= (u32)GPU_VRAM_PIXELS;
-          }
-          gpu->read_fast_index = next;
-          gpu->read_fast_row_pairs = gpu->read_w >> 1;
-        }
-      }
-      if (gpu->read_remaining == 0) {
-        gpu->read_active = false;
-        gpu->read_fast = false;
-      }
-      i += (iz)run;
+      i += read_fast_words(gpu, out + i, count - i);
       continue;
     }
-    u32 low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-    u32 high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-    out[i++] = low | (high << 16);
-    if (gpu->read_remaining == 0) {
-      gpu->read_active = false;
-    }
+    out[i++] = read_slow_word(gpu);
   }
   u32 fill = 0;
   if (!gpu->read_active && gpu->info_valid) {

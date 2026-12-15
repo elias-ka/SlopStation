@@ -578,8 +578,9 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       return;
     }
 
+    // One out-of-line slow path serves both the alignment/misalignment branch
+    // and the fault handler's patched jump slot.
     asmjit::Label slow = a.new_label();
-    asmjit::Label done = a.new_label();
     asmjit::Label commit;
     if (!is_store) {
       commit = a.new_label();
@@ -603,25 +604,17 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
     u32 access_offset;
     if (is_store) {
       access_offset = emit_direct_store(a, &emit->cache, op, width, x86::rdx);
-      a.jmp(done);
     } else {
       access_offset = (u32)a.offset();
       emit_direct_load(a, width, sign, x86::rdx);
-      asmjit::Label bios_cost = a.new_label();
-      a.test(x86::edx, asmjit::imm(0x1F000000u));
-      a.jnz(bios_cost);
-      // RAM data cost is 7 cycles; the fetch is already counted.
-      a.add(JIT_CYCLES_REG, asmjit::imm(6));
-      a.jmp(commit);
-      a.bind(bios_cost);
-      emit_bios_data_cost(a);
-      a.jmp(commit);
     }
 
+    // Snapshot the register cache at the access point before any post-load
+    // commit changes the live guest mapping.
     DCHECK(emit->count < (u32)countof(emit->stubs));
     JitStub& stub = emit->stubs[emit->count++];
     stub = {};
-    stub.label = a.new_label();
+    stub.label = slow;
     stub.op = op;
     stub.guest_pc = pc;
     stub.index = index;
@@ -634,15 +627,18 @@ void emit_memory(x86::Assembler& a, Bus const* bus, CachedOp const* op, u32 pc,
       stub.cache_dirty[slot] = emit->cache.dirty[slot] ? 1 : 0;
     }
 
-    JitRegCache saved = emit->cache;
-    a.bind(slow);
-    emit_slow_memory(a, op, pc, index, epilogue, emit);
-    emit->cache = saved;
     if (!is_store) {
+      asmjit::Label ram_cost = a.new_label();
+      a.test(x86::edx, asmjit::imm(0x1F000000u));
+      a.jz(ram_cost);
+      emit_bios_data_cost(a);
+      a.jmp(commit);
+      a.bind(ram_cost);
+      // RAM data cost is 7 cycles; the fetch is already counted.
+      a.add(JIT_CYCLES_REG, asmjit::imm(6));
       a.bind(commit);
       emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
     }
-    a.bind(done);
     return;
   }
 

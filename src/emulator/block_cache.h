@@ -15,8 +15,10 @@ enum : u32 {
   BLOCK_NO_SLOT = 0xFF,
   BLOCK_NO_INDEX = 0xFFFF,
   // Three KUSEG/KSEG0/KSEG1 aliases over the 512 MiB physical address space at
-  // 64 KiB page granularity.
+  // 64 KiB page granularity. Each used page lazily gets a direct per-word
+  // block-slot LUT.
   BLOCK_PAGE_LUT_SIZE = 3u * (0x20000000u >> 16),
+  BLOCK_PAGE_SLOT_COUNT = 0x10000u >> 2,
   // Compile a block on first entry. The block interpreter remains the fallback
   // if compilation is unavailable or fails.
   BLOCK_JIT_HOT_THRESHOLD = 1,
@@ -244,8 +246,10 @@ struct CodeCache {
   // Optional execution-tier attribution. Null on normal runs.
   ExecutionStats* stats;
 
-  // Per-page block lists indexed by segment alias and physical 64 KiB page.
-  u16* block_pages;
+  // Per-page block-slot LUTs indexed by segment alias and physical 64 KiB page.
+  // A page's direct slot array is allocated lazily on first insert.
+  u16** block_pages;
+  Arena* arena;
   u16 free_block;
   u16 evict_cursor;
 };

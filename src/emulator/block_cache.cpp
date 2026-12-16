@@ -35,14 +35,17 @@ static u32 block_page_index(u32 pc) {
 
 static CachedBlock* block_find(CodeCache* cache, u32 pc) {
   u32 const page = block_page_index(pc);
-  for (u16 index = cache->block_pages[page]; index != BLOCK_NO_INDEX;
-       index = cache->blocks[index].page_next) {
-    CachedBlock* block = &cache->blocks[index];
-    if (block->pc == pc) {
-      return block;
-    }
+  u16* slots = cache->block_pages[page];
+  if (slots == nullptr) {
+    return nullptr;
   }
-  return nullptr;
+  u16 const index = slots[(pc & 0xFFFFu) >> 2];
+  if (index == BLOCK_NO_INDEX) {
+    return nullptr;
+  }
+  CachedBlock* block = &cache->blocks[index];
+  DCHECK(block->pc == pc);
+  return block;
 }
 
 static void block_unlink(CodeCache* cache, CachedBlock* block) {
@@ -50,18 +53,12 @@ static void block_unlink(CodeCache* cache, CachedBlock* block) {
     return;
   }
   u32 const page = block_page_index(block->pc);
-  u16 const index = block_index(cache, block);
-  u16* head = &cache->block_pages[page];
-  if (*head == index) {
-    *head = block->page_next;
-  } else {
-    for (u16 previous = *head; previous != BLOCK_NO_INDEX;
-         previous = cache->blocks[previous].page_next) {
-      CachedBlock* prev = &cache->blocks[previous];
-      if (prev->page_next == index) {
-        prev->page_next = block->page_next;
-        break;
-      }
+  u16* slots = cache->block_pages[page];
+  if (slots != nullptr) {
+    u16 const index = block_index(cache, block);
+    u16* slot = &slots[(block->pc & 0xFFFFu) >> 2];
+    if (*slot == index) {
+      *slot = BLOCK_NO_INDEX;
     }
   }
   block->page_next = BLOCK_NO_INDEX;
@@ -70,9 +67,17 @@ static void block_unlink(CodeCache* cache, CachedBlock* block) {
 
 static void block_insert(CodeCache* cache, CachedBlock* block, u32 pc) {
   u32 const page = block_page_index(pc);
+  u16* slots = cache->block_pages[page];
+  if (slots == nullptr) {
+    slots = push_array(cache->arena, u16, BLOCK_PAGE_SLOT_COUNT);
+    for (u32 i = 0; i < BLOCK_PAGE_SLOT_COUNT; i++) {
+      slots[i] = BLOCK_NO_INDEX;
+    }
+    cache->block_pages[page] = slots;
+  }
   u16 const index = block_index(cache, block);
-  block->page_next = cache->block_pages[page];
-  cache->block_pages[page] = index;
+  slots[(pc & 0xFFFFu) >> 2] = index;
+  block->page_next = BLOCK_NO_INDEX;
   block->flags |= BLOCK_FLAG_RESIDENT;
 }
 
@@ -783,10 +788,10 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   CHECK(arena);
   cache->blocks = push_array(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
   cache->block_count = BLOCK_CACHE_BLOCKS;
-  cache->block_pages = push_array(arena, u16, BLOCK_PAGE_LUT_SIZE);
-  for (u32 i = 0; i < BLOCK_PAGE_LUT_SIZE; i++) {
-    cache->block_pages[i] = BLOCK_NO_INDEX;
-  }
+  cache->block_pages = push_array(arena, u16*, BLOCK_PAGE_LUT_SIZE);
+  mem_zero(cache->block_pages,
+           (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
+  cache->arena = arena;
   for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
     cache->blocks[i].flags = 0;
     cache->blocks[i].page_next =

@@ -27,6 +27,15 @@
   logged `could not load controller mappings ... no mappings found` and the app
   continued; a valid one-line mapping file logged `loaded 1 controller
   mappings`; an absent file logged nothing.
+- Frontend virtual-gamepad harness (temporary, outside the repository, linked
+  against the built `frontend_sdl.cpp.obj`): attached SDL virtual gamepads and
+  drove the real windowed frontend event loop. Verified face-button positional
+  mapping, D-pad, trigger half-travel threshold, analog stick endpoints, digital
+  left-stick D-pad fallback and its suppression in analog mode, independent
+  port 1/2 input, identical-port assignment swap, detach-to-None neutral state,
+  third-pad fill of a freed port, unplug leaving the surviving pad on its port,
+  feedback mode/status round trip, analog request generation, and input
+  continuity while rumble output is active.
 - BIOS headless boot reached the shell with both SIO0 ports populated; the
   deterministic register/protocol behavior is covered by the temporary harness
   above.
@@ -35,9 +44,10 @@
 
 No physical gamepads, rumble-capable controller, or controller-driven game
 session were available, and the interactive window could not be driven through
-mouse/keyboard UI flows. Therefore the following end-to-end manual observations
-remain pending for a machine with controllers: real device button/stick/trigger
-feel and deadzone behavior, BIOS/game analog-mode interaction and two-player
-gameplay, physical hotplug/unplug and controller swap/persistence clicks in
-`Settings > Controllers`, live Analog/Rumble UI toggling, and checking actual
-controller rumble motors. Task 4.3 remains unchecked for these items.
+mouse/keyboard UI flows. The virtual-gamepad harness covers the frontend
+mapping and assignment paths that would otherwise need hardware, but the true
+end-to-end hardware observations still need a controller-equipped machine:
+real device deadzone feel, BIOS/game analog-mode interaction and two-player
+gameplay, physical hotplug/unplug and `Settings > Controllers` click-through,
+live Analog/Rumble menu toggling, and actual controller rumble motors. Task 4.3
+remains unchecked for these items.

@@ -73,8 +73,12 @@ static void app_status(App* app, Str message) {
 
 static bool path_ends_with_fold(Str path, char const* extension);
 
-static u16 app_pad_input(void* ctx) {
-  return frontend_pad_state(((App*)ctx)->frontend);
+static PadState app_pad_input(void* ctx, u32 port) {
+  PadState state{};
+  if (port == 0) {
+    state.buttons = frontend_pad_state(((App*)ctx)->frontend);
+  }
+  return state;
 }
 
 static bool app_should_continue(void* ctx) {

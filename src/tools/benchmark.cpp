@@ -459,16 +459,19 @@ static bool parse_game_presses(Str text, GameInput* input) {
   return true;
 }
 
-static u16 game_pad_input(void* ctx) {
+static PadState game_pad_input(void* ctx, u32 port) {
+  PadState state{};
+  if (port != 0) {
+    return state;
+  }
   GameInput* input = (GameInput*)ctx;
-  u16 buttons = PAD_BUTTONS_RELEASED;
   for (u32 i = 0; i < input->count; i++) {
     GamePress const& press = input->entries[i];
     if (input->frame >= press.frame && input->frame < press.frame + 8) {
-      buttons &= (u16)~press.buttons;
+      state.buttons &= (u16)~press.buttons;
     }
   }
-  return buttons;
+  return state;
 }
 
 // Full-machine field loop: boot a BIOS and/or disc or sideload a PS-EXE, then

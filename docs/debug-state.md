@@ -108,8 +108,9 @@ Raw values are always available. Status-heavy fields also carry a decoder id:
 - SPU control/status/ADSR: transfer mode, IRQ/reverb/noise, envelope fields.
 - CD-ROM status/cause/mode, plus the decoded command name, pickup and spacing
   deadlines, and the drive-cause queue.
-- SIO0 control, pad buttons, memory-card flag, plus the sticky controller
-  request and the receive latch.
+- SIO0 control, pad state and output (buttons, analog axes, mode, lock, and
+  motor values), memory-card flag, plus the sticky controller request and the
+  receive latch.
 
 ```cpp
 debug_state_decode(view.decoder, raw_value, visitor, ctx);

@@ -24,7 +24,39 @@ enum : u16 {
 };
 
 inline constexpr u16 PAD_BUTTONS_RELEASED = 0xFFFF;
+inline constexpr u8 PAD_ANALOG_CENTER = 0x80;
 
-// Returns the current active-low button halfword. The emulator samples this
-// once per controller poll, so the host does not need to latch anything.
-using PadInputFn = u16 (*)(void* ctx);
+// Complete host sample for one controller port, latched at the controller
+// address byte. Analog axes use the DualShock ADC range: 00h left/up,
+// 80h centered, FFh right/down. A change in analog_generation is a host
+// Analog-button request, consumed once per pad.
+struct PadState {
+  u16 buttons = PAD_BUTTONS_RELEASED;
+  u8 right_x = PAD_ANALOG_CENTER;
+  u8 right_y = PAD_ANALOG_CENTER;
+  u8 left_x = PAD_ANALOG_CENTER;
+  u8 left_y = PAD_ANALOG_CENTER;
+  u32 analog_generation = 0;
+};
+
+// State the emulated pad publishes back to the host: rumble motors, current
+// mode, and whether software locked the mode. `large` is the 00h..FFh large
+// motor speed, `small` the small motor's on/off state.
+struct PadOutput {
+  u8 large = 0;
+  bool small = false;
+  bool analog = false;
+  bool mode_locked = false;
+};
+
+inline bool pad_output_equal(PadOutput const& a, PadOutput const& b) {
+  return a.large == b.large && a.small == b.small && a.analog == b.analog &&
+         a.mode_locked == b.mode_locked;
+}
+
+// Returns the current sample for `port`. The emulator calls this once per
+// accepted controller address, so the host does not need to latch anything.
+using PadInputFn = PadState (*)(void* ctx, u32 port);
+
+// Called when a port's visible motor or mode state changes.
+using PadOutputFn = void (*)(void* ctx, u32 port, PadOutput output);

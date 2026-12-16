@@ -44,6 +44,8 @@ struct MachineConfig {
   iz bios_len = 0;
   PadInputFn pad_input = nullptr;
   void* pad_input_ctx = nullptr;
+  PadOutputFn pad_output = nullptr;
+  void* pad_output_ctx = nullptr;
   Disc const* disc = nullptr;
   ConsoleRegion region = ConsoleRegion::America;
   SpuAudioSink* audio_sink = nullptr;

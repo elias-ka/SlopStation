@@ -61,6 +61,8 @@ TYPES = [
     "Sio0",
     "Sio0Port",
     "Pad",
+    "PadState",
+    "PadOutput",
     "MemoryCard",
 ]
 
@@ -71,6 +73,7 @@ EXCLUDE_TYPES = {
     "SpuCdSource": "host callback",
     "SpuAudioSink": "host sink",
     "PadInputFn": "host callback",
+    "PadOutputFn": "host callback",
     "BusReadFn": "host callback",
     "BusWriteFn": "host callback",
     "SpuAudioFn": "host callback",
@@ -335,7 +338,7 @@ def field_initializer(type_name: str, field: dict) -> str:
     if base in EXCLUDE_TYPES:
         return (
             f'    {{"{name}", DebugValueType::Struct, DebugFieldKind::Excluded, '
-            f'DebugFieldCategory::Excluded, DebugDecoder::None, '
+            f"DebugFieldCategory::Excluded, DebugDecoder::None, "
             f'"{EXCLUDE_TYPES[base]}", {offset}, '
             f"sizeof((({type_name} *)0)->{name}), 1, 0, {{0, 0}}, nullptr, "
             f"DebugSubsystem::Count}},"
@@ -556,7 +559,9 @@ def main() -> int:
         return 1
 
     if args.check:
-        existing = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
+        existing = (
+            args.output.read_text(encoding="utf-8") if args.output.exists() else ""
+        )
         if existing != generated:
             print(
                 f"gen_debug_state: {args.output} is out of date; regenerate it",

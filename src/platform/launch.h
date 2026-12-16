@@ -3,6 +3,7 @@
 #include "base.h"
 #include "disc.h"
 #include "options.h"
+#include "pad.h"
 #include "spu.h"
 #include "trace_dev.h"
 
@@ -11,8 +12,10 @@ struct Machine;
 
 // Host callbacks the frontend supplies before the machine exists.
 struct LaunchHost {
-  u16 (*pad_input)(void* ctx) = nullptr;
+  PadInputFn pad_input = nullptr;
   void* pad_input_ctx = nullptr;
+  PadOutputFn pad_output = nullptr;
+  void* pad_output_ctx = nullptr;
   SpuAudioSink* audio_sink = nullptr;
 };
 

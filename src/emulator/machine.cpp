@@ -457,11 +457,13 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   sio1_reset(&machine->sio1);
   machine->sio0.pad_input = config.pad_input;
   machine->sio0.pad_input_ctx = config.pad_input_ctx;
+  machine->sio0.pad_output = config.pad_output;
+  machine->sio0.pad_output_ctx = config.pad_output_ctx;
   for (u32 i = 0; i < 2; i++) {
     Sio0Port* port = &machine->sio0.port[i];
     machine->card_path[i] = config.card_path[i];
     port->pad.present = config.pad_present[i];
-    port->pad.buttons = PAD_BUTTONS_RELEASED;
+    port->pad.state.buttons = PAD_BUTTONS_RELEASED;
     if (config.card_present[i]) {
       port->card.data = card_data + (iz)i * MEMORY_CARD_SIZE;
       port->card.flag = 0x08;

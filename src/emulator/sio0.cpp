@@ -5,50 +5,437 @@
 // ps1_docs/sio/serialinterfacessio.md
 // ps1_docs/sio/controllersandmemorycards/controller-and-memory-card-overview.md
 
-static void pad_receive(Pad* pad, u8 byte, u16 buttons) {
-  if (pad->phase == 0) {
-    if (byte != 0x01) {
-      pad->tx = 0xFF;
-      pad->ack = false;
-      return;
+// The emulated pad is a DualShock (CTP2.0, SCPH-1200 class). Replies and
+// configuration commands follow:
+// ps1_docs/sio/controllersandmemorycards/controllers-standard-digital-analog-controllers.md
+// ps1_docs/sio/controllersandmemorycards/controllers-communication-sequence.md
+// ps1_docs/sio/controllersandmemorycards/controllers-configuration-commands.md
+// ps1_docs/sio/controllersandmemorycards/controllers-vibration-rumble-control.md
+
+enum : u8 {
+  PAD_ADDRESS = 0x01,
+  PAD_CMD_READ = 0x42,
+  PAD_CMD_CONFIG = 0x43,
+  PAD_CMD_SET_MAIN_MODE = 0x44,
+  PAD_CMD_QUERY_MODEL = 0x45,
+  PAD_CMD_QUERY_ACT = 0x46,
+  PAD_CMD_QUERY_COMB = 0x47,
+  PAD_CMD_QUERY_MODEL_ALT = 0x48,
+  PAD_CMD_QUERY_COMB_CONT = 0x4B,
+  PAD_CMD_QUERY_MODE = 0x4C,
+  PAD_CMD_SET_ACT_ALIGN = 0x4D,
+  PAD_ID_DIGITAL = 0x41,
+  PAD_ID_ANALOG = 0x73,
+  PAD_ID_CONFIG = 0xF3,
+  PAD_ID_HIGH = 0x5A,
+};
+
+static bool pad_locked(Pad const* pad) { return (pad->config_lock & 3u) == 3u; }
+
+static u8 pad_id(Pad const* pad) {
+  if (pad->config_mode) {
+    return PAD_ID_CONFIG;
+  }
+  return pad->mode == PadMode::Analog ? PAD_ID_ANALOG : PAD_ID_DIGITAL;
+}
+
+static void pad_finish(Pad* pad) {
+  pad->phase = 0;
+  pad->tx = 0xFF;
+  pad->ack = false;
+  pad->command = 0;
+  pad->pending_mode_valid = false;
+  pad->config_exit_pending = false;
+}
+
+static void pad_commit_output(Sio0* sio0, u32 port, Pad* pad, u8 large,
+                              bool small) {
+  PadOutput next = pad->output;
+  next.large = large;
+  next.small = small;
+  next.analog = pad->mode == PadMode::Analog;
+  next.mode_locked = pad_locked(pad);
+  if (pad_output_equal(next, pad->output)) {
+    return;
+  }
+  pad->output = next;
+  if (sio0->pad_output) {
+    sio0->pad_output(sio0->pad_output_ctx, port, next);
+  }
+}
+
+static void pad_sync_output(Sio0* sio0, u32 port, Pad* pad) {
+  pad_commit_output(sio0, port, pad, pad->output.large, pad->output.small);
+}
+
+static void pad_reset_controller(Sio0* sio0, u32 port, Pad* pad) {
+  PadOutput previous = pad->output;
+  pad->state = {};
+  pad->mode = PadMode::Digital;
+  pad->config_lock = 0;
+  pad->mode = PadMode::Digital;
+  pad->config_mode = false;
+  pad->config_packet = false;
+  pad->legacy_rumble = true;
+  pad->pending_mode = 0;
+  pad->pending_lock = 0;
+  mem_zero(pad->actuator_map, (iz)sizeof(pad->actuator_map));
+  for (u32 i = 0; i < countof(pad->actuator_map); i++) {
+    pad->actuator_map[i] = 0xFF;
+    pad->align_pending[i] = 0;
+    pad->reply_data[i] = 0;
+    pad->motor_bytes[i] = 0;
+  }
+  pad->generation_valid = false;
+  pad->seen_generation = 0;
+  pad->output = {};
+  pad_finish(pad);
+  if (sio0 && sio0->pad_output && !pad_output_equal(previous, pad->output)) {
+    sio0->pad_output(sio0->pad_output_ctx, port, pad->output);
+  }
+}
+
+// Resolves the motor bytes of a read packet using the current actuator map.
+// Before any 4Dh mapping the legacy single-motor pattern applies; after it,
+// mapped bytes control the small (on/off) and large (speed) motors. The
+// initial all-FFh map is the legacy state, not an unmapped one.
+static void pad_decode_motors(Sio0* sio0, u32 port, Pad* pad, u32 count) {
+  u8 large = 0;
+  bool small = false;
+  if (pad->legacy_rumble) {
+    u8 mot_low = pad->motor_bytes[0];
+    u8 mot_high = pad->motor_bytes[1];
+    small = (mot_low & 0xC0u) == 0x40u && (mot_high & 1u) != 0;
+  } else {
+    for (u32 i = 0; i < count && i < countof(pad->actuator_map); i++) {
+      u8 actuator = pad->actuator_map[i];
+      if (actuator == 0x00) {
+        small = (pad->motor_bytes[i] & 1u) != 0;
+      } else if (actuator == 0x01) {
+        large = pad->motor_bytes[i];
+      }
     }
-    pad->buttons = buttons;
-    pad->phase = 1;
-    pad->tx = 0x41; // reply to the command byte
+  }
+  pad_commit_output(sio0, port, pad, large, small);
+}
+
+static void pad_latch_host(Sio0* sio0, u32 port, Pad* pad) {
+  PadState sample =
+      sio0->pad_input ? sio0->pad_input(sio0->pad_input_ctx, port) : PadState{};
+  pad->state = sample;
+
+  // The first sample after reset only establishes the baseline; an old host
+  // toggle must not fire as a fresh Analog press.
+  if (!pad->generation_valid) {
+    pad->seen_generation = sample.analog_generation;
+    pad->generation_valid = true;
+    return;
+  }
+  if (sample.analog_generation == pad->seen_generation) {
+    return;
+  }
+  pad->seen_generation = sample.analog_generation;
+  if (pad->config_mode || pad_locked(pad)) {
+    return;
+  }
+  pad->mode =
+      pad->mode == PadMode::Analog ? PadMode::Digital : PadMode::Analog;
+  pad_sync_output(sio0, port, pad);
+}
+
+static void pad_prepare_config_reply(Pad* pad) {
+  u8 mode_index = pad->mode == PadMode::Analog ? 1 : 0;
+  mem_zero(pad->reply_data, (iz)sizeof(pad->reply_data));
+  switch (pad->command) {
+  case PAD_CMD_READ:
+    pad->reply_data[0] = (u8)(pad->state.buttons & 0xFF);
+    pad->reply_data[1] = (u8)(pad->state.buttons >> 8);
+    pad->reply_data[2] = pad->state.right_x;
+    pad->reply_data[3] = pad->state.right_y;
+    pad->reply_data[4] = pad->state.left_x;
+    pad->reply_data[5] = pad->state.left_y;
+    break;
+  case PAD_CMD_QUERY_MODEL:
+    pad->reply_data[0] = 0x01; // PSX analog pad (not DualShock 2)
+    pad->reply_data[1] = 0x02; // digital and analog modes
+    pad->reply_data[2] = mode_index;
+    pad->reply_data[3] = 0x02; // small and large actuators
+    pad->reply_data[4] = 0x01; // one actuator combination
+    pad->reply_data[5] = 0x00;
+    break;
+  case PAD_CMD_SET_ACT_ALIGN:
+    for (u32 i = 0; i < countof(pad->reply_data); i++) {
+      pad->reply_data[i] = pad->actuator_map[i];
+      pad->align_pending[i] = 0;
+    }
+    break;
+  default:
+    break;
+  }
+}
+
+static void pad_fill_config_param_reply(Pad* pad, u8 param) {
+  switch (pad->command) {
+  case PAD_CMD_QUERY_ACT:
+    pad->reply_data[0] = 0;
+    pad->reply_data[1] = 0;
+    if (param == 0x00) {
+      pad->reply_data[2] = 0x01; // actuator function
+      pad->reply_data[3] = 0x02; // small motor
+      pad->reply_data[4] = 0x00; // 1-bit on/off
+      pad->reply_data[5] = 0x0A; // 10 units
+    } else if (param == 0x01) {
+      pad->reply_data[2] = 0x01;
+      pad->reply_data[3] = 0x01; // large motor
+      pad->reply_data[4] = 0x01; // one byte
+      pad->reply_data[5] = 0x14; // 20 units
+    } else {
+      pad->reply_data[2] = 0;
+      pad->reply_data[3] = 0;
+      pad->reply_data[4] = 0;
+      pad->reply_data[5] = 0;
+    }
+    break;
+  case PAD_CMD_QUERY_COMB:
+    pad->reply_data[0] = 0;
+    pad->reply_data[1] = 0;
+    if (param == 0x00) {
+      pad->reply_data[2] = 0x02;
+      pad->reply_data[3] = 0x00;
+      pad->reply_data[4] = 0x01;
+      pad->reply_data[5] = 0x00;
+    } else {
+      pad->reply_data[2] = 0;
+      pad->reply_data[3] = 0;
+      pad->reply_data[4] = 0;
+      pad->reply_data[5] = 0;
+    }
+    break;
+  case PAD_CMD_QUERY_MODE:
+    pad->reply_data[0] = 0;
+    pad->reply_data[1] = 0;
+    pad->reply_data[2] = 0;
+    pad->reply_data[3] = param == 0x00 ? 0x04 : (param == 0x01 ? 0x07 : 0);
+    pad->reply_data[4] = 0;
+    pad->reply_data[5] = 0;
+    break;
+  case PAD_CMD_QUERY_MODEL_ALT:
+    pad->reply_data[0] = 0;
+    pad->reply_data[1] = 0;
+    pad->reply_data[2] = 0;
+    pad->reply_data[3] = 0;
+    pad->reply_data[4] = param <= 0x01 ? 0x01 : 0x00;
+    pad->reply_data[5] = 0;
+    break;
+  default:
+    break;
+  }
+}
+
+static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
+  u8 phase = pad->phase;
+  u8 command = pad->command;
+
+  if (phase == 3) {
+    switch (command) {
+    case PAD_CMD_SET_MAIN_MODE:
+      pad->pending_mode = byte;
+      pad->pending_mode_valid = true;
+      break;
+    case PAD_CMD_SET_ACT_ALIGN:
+      pad->align_pending[0] = byte;
+      break;
+    case PAD_CMD_READ:
+      pad->motor_bytes[0] = byte;
+      break;
+    case PAD_CMD_CONFIG:
+      pad->config_exit_pending = byte == 0x00;
+      break;
+    case PAD_CMD_QUERY_ACT:
+    case PAD_CMD_QUERY_COMB:
+    case PAD_CMD_QUERY_MODE:
+    case PAD_CMD_QUERY_MODEL_ALT:
+      pad_fill_config_param_reply(pad, byte);
+      break;
+    default:
+      break;
+    }
+    pad->phase = 4;
+    pad->tx = pad->reply_data[1];
     pad->ack = true;
     return;
   }
 
-  // ps1_docs/sio/controllersandmemorycards/controllers-communication-sequence.md
-  switch (pad->phase) {
-  case 1: // command byte
-    if (byte == 0x42) {
-      pad->phase = 2;
-      pad->tx = 0x5A;
-      pad->ack = true;
-    } else {
-      pad->phase = 0;
+  if (phase == 4) {
+    switch (command) {
+    case PAD_CMD_SET_MAIN_MODE:
+      pad->pending_lock = byte;
+      pad->reply_data[2] =
+          (pad->pending_mode_valid && pad->pending_mode <= 0x01) ? 0x00 : 0xFF;
+      break;
+    case PAD_CMD_SET_ACT_ALIGN:
+      pad->align_pending[1] = byte;
+      break;
+    case PAD_CMD_READ:
+      pad->motor_bytes[1] = byte;
+      break;
+    default:
+      break;
+    }
+    pad->phase = 5;
+    pad->tx = pad->reply_data[2];
+    pad->ack = true;
+    return;
+  }
+
+  if (phase < 8) {
+    if (command == PAD_CMD_SET_ACT_ALIGN) {
+      pad->align_pending[phase - 3] = byte;
+    } else if (command == PAD_CMD_READ) {
+      pad->motor_bytes[phase - 3] = byte;
+    }
+    pad->phase = (u8)(phase + 1);
+    pad->tx = pad->reply_data[phase - 2];
+    pad->ack = true;
+    return;
+  }
+
+  // Last (9th) byte of every configuration-mode packet.
+  if (command == PAD_CMD_SET_ACT_ALIGN) {
+    pad->align_pending[5] = byte;
+    mem_copy(pad->actuator_map, pad->align_pending,
+             (iz)sizeof(pad->actuator_map));
+    pad->legacy_rumble = false;
+    pad_commit_output(sio0, port, pad, 0, false);
+  } else if (command == PAD_CMD_READ) {
+    pad->motor_bytes[5] = byte;
+    pad_decode_motors(sio0, port, pad, countof(pad->motor_bytes));
+  } else if (command == PAD_CMD_SET_MAIN_MODE) {
+    if (pad->pending_mode_valid && pad->pending_mode <= 0x01) {
+      pad->mode = pad->pending_mode == 0x01 ? PadMode::Analog : PadMode::Digital;
+      pad->config_lock = pad->pending_lock;
+      pad_sync_output(sio0, port, pad);
+    }
+  } else if (command == PAD_CMD_CONFIG) {
+    if (pad->config_exit_pending) {
+      pad->config_mode = false;
+    }
+  }
+  pad_finish(pad);
+}
+
+static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
+  if (pad->phase == 0) {
+    if (byte != PAD_ADDRESS) {
       pad->tx = 0xFF;
       pad->ack = false;
+      return;
     }
-    break;
-  case 2: // TAP
-    pad->phase = 3;
-    pad->tx = (u8)(pad->buttons & 0xFF);
+    pad_latch_host(sio0, port, pad);
+    pad->phase = 1;
+    pad->command = 0;
+    pad->config_packet = pad->config_mode;
+    pad->tx = pad_id(pad);
     pad->ack = true;
-    break;
-  case 3: // MOT low
-    pad->phase = 4;
-    pad->tx = (u8)(pad->buttons >> 8);
-    pad->ack = true;
-    break;
-  case 4: // MOT high, end of the digital packet
-  default:
-    pad->phase = 0;
-    pad->tx = 0xFF;
-    pad->ack = false;
-    break;
+    return;
   }
+
+  if (pad->phase == 1) {
+    pad->config_packet = pad->config_mode;
+    pad->pending_mode_valid = false;
+    pad->config_exit_pending = false;
+    mem_zero(pad->motor_bytes, (iz)sizeof(pad->motor_bytes));
+    if (pad->config_packet) {
+      pad->command = byte;
+      pad->phase = 2;
+      pad->tx = PAD_ID_HIGH;
+      pad->ack = true;
+      return;
+    }
+    if (byte == PAD_CMD_READ || byte == PAD_CMD_CONFIG) {
+      pad->command = byte;
+      pad->phase = 2;
+      pad->tx = PAD_ID_HIGH;
+      pad->ack = true;
+      return;
+    }
+    pad_finish(pad);
+    return;
+  }
+
+  if (pad->config_packet) {
+    if (pad->phase == 2) {
+      pad_prepare_config_reply(pad);
+      pad->phase = 3;
+      pad->tx = pad->reply_data[0];
+      pad->ack = true;
+      return;
+    }
+    pad_config_phase(sio0, port, pad, byte);
+    return;
+  }
+
+  // Normal-mode read (42h) or enter-configuration (43h). Both return the
+  // current mode's button/analog reply; 43h consumes its fourth byte as the
+  // enter flag and has no motor parameters.
+  if (pad->phase == 2) {
+    pad->reply_data[0] = (u8)(pad->state.buttons & 0xFF);
+    pad->reply_data[1] = (u8)(pad->state.buttons >> 8);
+    pad->reply_data[2] = pad->state.right_x;
+    pad->reply_data[3] = pad->state.right_y;
+    pad->reply_data[4] = pad->state.left_x;
+    pad->reply_data[5] = pad->state.left_y;
+    pad->phase = 3;
+    pad->tx = pad->reply_data[0];
+    pad->ack = true;
+    return;
+  }
+
+  if (pad->phase == 3) {
+    if (pad->command == PAD_CMD_READ) {
+      pad->motor_bytes[0] = byte;
+    } else if (pad->command == PAD_CMD_CONFIG && byte == 0x01) {
+      pad->config_mode = true;
+    }
+    pad->phase = 4;
+    pad->tx = pad->reply_data[1];
+    pad->ack = true;
+    return;
+  }
+
+  if (pad->phase == 4) {
+    if (pad->command == PAD_CMD_READ) {
+      pad->motor_bytes[1] = byte;
+    }
+    if (pad->mode == PadMode::Analog) {
+      pad->phase = 5;
+      pad->tx = pad->reply_data[2];
+      pad->ack = true;
+      return;
+    }
+    if (pad->command == PAD_CMD_READ) {
+      pad_decode_motors(sio0, port, pad, 2);
+    }
+    pad_finish(pad);
+    return;
+  }
+
+  // Analog-mode tail bytes (right X/Y, left X/Y).
+  if (pad->phase < 8) {
+    if (pad->command == PAD_CMD_READ) {
+      pad->motor_bytes[pad->phase - 3] = byte;
+    }
+    pad->phase = (u8)(pad->phase + 1);
+    pad->tx = pad->reply_data[pad->phase - 3];
+    pad->ack = true;
+    return;
+  }
+
+  if (pad->command == PAD_CMD_READ) {
+    pad->motor_bytes[5] = byte;
+    pad_decode_motors(sio0, port, pad, countof(pad->motor_bytes));
+  }
+  pad_finish(pad);
 }
 
 static void sio0_begin_packet(Sio0* sio0) {
@@ -56,9 +443,7 @@ static void sio0_begin_packet(Sio0* sio0) {
   sio0->active = Sio0Device::None;
 
   for (u32 i = 0; i < 2; i++) {
-    sio0->port[i].pad.phase = 0;
-    sio0->port[i].pad.tx = 0xFF;
-    sio0->port[i].pad.ack = false;
+    pad_finish(&sio0->port[i].pad);
     memory_card_reset_protocol(&sio0->port[i].card);
   }
 }
@@ -75,13 +460,10 @@ void sio0_reset(Sio0* sio0) {
   sio0->irq_wait_cycles = 0;
   sio0->active = Sio0Device::None;
 
-  // Inserted devices and the card image survive a machine reset.
+  // Inserted devices and the card image survive a machine reset; controller
+  // mode, rumble, and protocol state return to power-on.
   for (u32 i = 0; i < 2; i++) {
-    Pad* pad = &sio0->port[i].pad;
-    pad->buttons = PAD_BUTTONS_RELEASED;
-    pad->phase = 0;
-    pad->tx = 0xFF;
-    pad->ack = false;
+    pad_reset_controller(sio0, i, &sio0->port[i].pad);
     memory_card_reset_protocol(&sio0->port[i].card);
   }
 }
@@ -161,12 +543,7 @@ static void sio0_exchange(Sio0* sio0, u8 byte) {
       return;
     }
     sio0->rx = port->pad.tx;
-    u16 buttons = sio0->pad_input ? sio0->pad_input(sio0->pad_input_ctx)
-                                  : PAD_BUTTONS_RELEASED;
-    if (port->pad.phase != 0) {
-      buttons = port->pad.buttons;
-    }
-    pad_receive(&port->pad, byte, buttons);
+    pad_receive(sio0, port_index, &port->pad, byte);
     sio0->ack = port->pad.ack;
     if (sio0->ack) {
       sio0->irq_wait_cycles = SIO0_TRANSFER_CYCLES;

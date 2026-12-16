@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x31B50C2D;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x2BB7566C;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -93,6 +93,10 @@ static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"jit_watch_pc", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, jit_watch_pc), sizeof(((CodeCache *)0)->jit_watch_pc), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"jit_watch_count", DebugValueType::I64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_watch_count), sizeof(((CodeCache *)0)->jit_watch_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"stats", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, stats), sizeof(((CodeCache *)0)->stats), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"block_pages", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, block_pages), sizeof(((CodeCache *)0)->block_pages), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"arena", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, arena), sizeof(((CodeCache *)0)->arena), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"free_block", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, free_block), sizeof(((CodeCache *)0)->free_block), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"evict_cursor", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, evict_cursor), sizeof(((CodeCache *)0)->evict_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_CodeCache = {"CodeCache", DebugSubsystem::Cache, debug_fields_CodeCache, (u32)countof(debug_fields_CodeCache), sizeof(CodeCache)};
 
@@ -587,10 +591,45 @@ static DebugFieldDesc const debug_fields_MemoryCard[] = {
 };
 static DebugStructDesc const debug_struct_MemoryCard = {"MemoryCard", DebugSubsystem::Count, debug_fields_MemoryCard, (u32)countof(debug_fields_MemoryCard), sizeof(MemoryCard)};
 
+static DebugFieldDesc const debug_fields_PadOutput[] = {
+    {"large", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadOutput, large), sizeof(((PadOutput *)0)->large), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"small", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadOutput, small), sizeof(((PadOutput *)0)->small), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"analog", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadOutput, analog), sizeof(((PadOutput *)0)->analog), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"mode_locked", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadOutput, mode_locked), sizeof(((PadOutput *)0)->mode_locked), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_PadOutput = {"PadOutput", DebugSubsystem::Count, debug_fields_PadOutput, (u32)countof(debug_fields_PadOutput), sizeof(PadOutput)};
+
+static DebugFieldDesc const debug_fields_PadState[] = {
+    {"buttons", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, buttons), sizeof(((PadState *)0)->buttons), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"right_x", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, right_x), sizeof(((PadState *)0)->right_x), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"right_y", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, right_y), sizeof(((PadState *)0)->right_y), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"left_x", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, left_x), sizeof(((PadState *)0)->left_x), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"left_y", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, left_y), sizeof(((PadState *)0)->left_y), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"analog_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, analog_generation), sizeof(((PadState *)0)->analog_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_PadState = {"PadState", DebugSubsystem::Count, debug_fields_PadState, (u32)countof(debug_fields_PadState), sizeof(PadState)};
+
 static DebugFieldDesc const debug_fields_Pad[] = {
-    {"buttons", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::PadButtons, nullptr, offsetof(Pad, buttons), sizeof(((Pad *)0)->buttons), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"state", DebugValueType::Struct, DebugFieldKind::Struct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, state), sizeof(((Pad *)0)->state), 1, 0, {0, 0}, &debug_struct_PadState, DebugSubsystem::Count},
+    {"output", DebugValueType::Struct, DebugFieldKind::Struct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, output), sizeof(((Pad *)0)->output), 1, 0, {0, 0}, &debug_struct_PadOutput, DebugSubsystem::Count},
+    {"mode", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, mode), sizeof(((Pad *)0)->mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"config_lock", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_lock), sizeof(((Pad *)0)->config_lock), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"command", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, command), sizeof(((Pad *)0)->command), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"phase", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, phase), sizeof(((Pad *)0)->phase), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"tx", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, tx), sizeof(((Pad *)0)->tx), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"actuator_map", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, actuator_map), sizeof(((Pad *)0)->actuator_map[0]), sizeof(((Pad *)0)->actuator_map) / (sizeof(((Pad *)0)->actuator_map[0])), 1, {6, 1}, nullptr, DebugSubsystem::Count},
+    {"align_pending", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, align_pending), sizeof(((Pad *)0)->align_pending[0]), sizeof(((Pad *)0)->align_pending) / (sizeof(((Pad *)0)->align_pending[0])), 1, {6, 1}, nullptr, DebugSubsystem::Count},
+    {"motor_bytes", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, motor_bytes), sizeof(((Pad *)0)->motor_bytes[0]), sizeof(((Pad *)0)->motor_bytes) / (sizeof(((Pad *)0)->motor_bytes[0])), 1, {6, 1}, nullptr, DebugSubsystem::Count},
+    {"reply_data", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, reply_data), sizeof(((Pad *)0)->reply_data[0]), sizeof(((Pad *)0)->reply_data) / (sizeof(((Pad *)0)->reply_data[0])), 1, {6, 1}, nullptr, DebugSubsystem::Count},
+    {"pending_mode", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_mode), sizeof(((Pad *)0)->pending_mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"pending_lock", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_lock), sizeof(((Pad *)0)->pending_lock), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"pending_mode_valid", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_mode_valid), sizeof(((Pad *)0)->pending_mode_valid), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"config_exit_pending", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_exit_pending), sizeof(((Pad *)0)->config_exit_pending), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"config_packet", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_packet), sizeof(((Pad *)0)->config_packet), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"config_mode", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_mode), sizeof(((Pad *)0)->config_mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"legacy_rumble", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, legacy_rumble), sizeof(((Pad *)0)->legacy_rumble), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"generation_valid", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, generation_valid), sizeof(((Pad *)0)->generation_valid), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"seen_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, seen_generation), sizeof(((Pad *)0)->seen_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"ack", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, ack), sizeof(((Pad *)0)->ack), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"present", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, present), sizeof(((Pad *)0)->present), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
@@ -613,6 +652,8 @@ static DebugFieldDesc const debug_fields_Sio0[] = {
     {"irq_wait_cycles", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio0, irq_wait_cycles), sizeof(((Sio0 *)0)->irq_wait_cycles), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"pad_input", DebugValueType::Struct, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host callback", offsetof(Sio0, pad_input), sizeof(((Sio0 *)0)->pad_input), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"pad_input_ctx", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Sio0, pad_input_ctx), sizeof(((Sio0 *)0)->pad_input_ctx), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"pad_output", DebugValueType::Struct, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host callback", offsetof(Sio0, pad_output), sizeof(((Sio0 *)0)->pad_output), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"pad_output_ctx", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Sio0, pad_output_ctx), sizeof(((Sio0 *)0)->pad_output_ctx), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"active", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio0, active), sizeof(((Sio0 *)0)->active), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"port", DebugValueType::Struct, DebugFieldKind::ArrayOfStruct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio0, port), sizeof(((Sio0 *)0)->port[0]), sizeof(((Sio0 *)0)->port) / (sizeof(((Sio0 *)0)->port[0])), 1, {2, 1}, &debug_struct_Sio0Port, DebugSubsystem::Count},
 };
@@ -648,6 +689,8 @@ static DebugStructDesc const *const debug_all_structs[] = {
     &debug_struct_Sio0,
     &debug_struct_Sio0Port,
     &debug_struct_Pad,
+    &debug_struct_PadState,
+    &debug_struct_PadOutput,
     &debug_struct_MemoryCard,
 };
 

@@ -6895,7 +6895,7 @@ static void test_debug_state_mirrors() {
   machine->mdec.quant_y[5] = 0x4321;
   machine->mdec.depth = 2;
   machine->sio0.mode = 0x1234;
-  machine->sio0.port[0].pad.buttons = 0xFFFE;
+  machine->sio0.port[0].pad.state.buttons = 0xFFFE;
   machine->sio0.port[0].card.flag = 0x08;
   machine->sio0.port[0].card.buffer[3] = 0x5A;
   machine->cdrom.disc.track_count = 2;
@@ -6982,7 +6982,8 @@ static void test_debug_state_mirrors() {
 
   check(debug_state_get(state, "sio0.mode", &view), "sio0 mode path");
   check(view.data && *(u16 const*)view.data == 0x1234, "sio0 mode value");
-  check(debug_state_get(state, "sio0.port[0].pad.buttons", &view), "pad path");
+  check(debug_state_get(state, "sio0.port[0].pad.state.buttons", &view),
+        "pad path");
   check(view.data && *(u16 const*)view.data == 0xFFFE, "pad value");
   check(debug_state_get(state, "sio0.port[0].card.flag", &view),
         "card flag path");
@@ -7370,7 +7371,7 @@ static void test_debug_state_integration() {
   machine->spu.voice[0].pitch_reg = 0x2222;
   machine->cdrom.position_lba = 0x3333;
   machine->mdec.output_bytes = 0x4444;
-  machine->sio0.port[0].pad.buttons = 0xFFFE;
+  machine->sio0.port[0].pad.state.buttons = 0xFFFE;
   machine->cdrom.disc.track_count = 1;
   machine->cpu.gte.flag = 0x5555;
   debug_state_invalidate(state);
@@ -7392,7 +7393,7 @@ static void test_debug_state_integration() {
       {"spu.voice[0].pitch_reg", 0x2222, 2},
       {"cdrom.position_lba", 0x3333, 4},
       {"mdec.output_bytes", 0x4444, 8},
-      {"sio0.port[0].pad.buttons", 0xFFFE, 2},
+      {"sio0.port[0].pad.state.buttons", 0xFFFE, 2},
       {"disc.track_count", 1, 8},
       {"gte.flag", 0x5555, 4},
   };

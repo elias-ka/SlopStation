@@ -45,10 +45,35 @@ union Sio0ControlBits {
 // ps1_docs/sio/serialinterfacessio.md and controller request timing.
 inline constexpr u32 SIO0_TRANSFER_CYCLES = 1500;
 
+// The emulated pad is a CTP2.0 DualShock: it boots in digital mode and uses
+// 5A 41h / 5A 73h in normal mode and 5A F3h in configuration mode.
+// ps1_docs/sio/controllersandmemorycards/controllers-standard-digital-analog-controllers.md
+enum class PadMode : u8 {
+  Digital,
+  Analog,
+};
+
 struct Pad {
-  u16 buttons; // active low, sampled when the address byte matches
+  PadState state;     // latched at the address byte
+  PadOutput output;   // last published mode and motor state
+  PadMode mode;
+  u8 config_lock;     // command 44h lock byte
+  u8 command;         // active read/configuration command
   u8 phase;
   u8 tx;
+  u8 actuator_map[6]; // command 4Dh alignment; FFh = unmapped
+  u8 align_pending[6];
+  u8 motor_bytes[6];  // command bytes after TAP for rumble decoding
+  u8 reply_data[6];   // configuration replies after 5A
+  u8 pending_mode;
+  u8 pending_lock;
+  bool pending_mode_valid;
+  bool config_exit_pending;
+  bool config_packet;
+  bool config_mode;
+  bool legacy_rumble;
+  bool generation_valid;
+  u32 seen_generation;
   bool ack;
   bool present;
 };
@@ -77,6 +102,8 @@ struct Sio0 {
 
   PadInputFn pad_input;
   void* pad_input_ctx;
+  PadOutputFn pad_output;
+  void* pad_output_ctx;
 
   Sio0Device active;
   Sio0Port port[2];

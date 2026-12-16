@@ -6,6 +6,7 @@ endif()
 
 if(WIN32)
     set(SLOPSTATION_PLATFORM_SOURCE "core/win32_base.cpp")
+    enable_language(RC)
 elseif(UNIX)
     set(SLOPSTATION_PLATFORM_SOURCE "core/posix_base.cpp")
 else()
@@ -206,6 +207,9 @@ add_executable(slopstation_cli
 )
 target_link_libraries(slopstation_cli PRIVATE slopstation_host)
 slopstation_set_compile_options(slopstation_cli)
+if(WIN32)
+    target_sources(slopstation_cli PRIVATE "app/slopstation.rc")
+endif()
 
 if(SLOPSTATION_BUILD_SDL)
     add_executable(slopstation
@@ -217,6 +221,9 @@ if(SLOPSTATION_BUILD_SDL)
     )
     target_link_libraries(slopstation PRIVATE slopstation_host SDL3::SDL3 imgui)
     slopstation_set_compile_options(slopstation)
+    if(WIN32)
+        target_sources(slopstation PRIVATE "app/slopstation.rc")
+    endif()
 
     # The shell font travels with the binary so the interface looks the same on
     # every machine. See externals/fonts/OFL.txt.

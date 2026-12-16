@@ -1,0 +1,3 @@
+// The first icon group in the executable is used by Windows for Explorer and
+// by SDL for the window class, so the emulator carries one icon resource.
+1 ICON "slopstation.ico"

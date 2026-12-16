@@ -256,19 +256,26 @@ static u32 gpu_field_lines_for(Gpu const* gpu, bool long_field) {
 // VBlank starts at Y2 and ends at Y1. The normal display range has Y1 < Y2, so
 // VBlank wraps across the field boundary.
 // ps1_docs/gpu/display-control-commands-gp1.md
-static bool gpu_in_vblank(Gpu const* gpu) {
+static bool gpu_in_vblank_at(Gpu const* gpu, u32 scanline) {
   u32 y1 = gpu->display_v_start;
   u32 y2 = gpu->display_v_end;
   // A Y2 past the field end suppresses the hardware VBlank IRQ, but software
   // that programs an out-of-field display area still needs the field-boundary
   // interrupt to advance its VSync counter. Clamp instead of suppressing.
+  if (gpu->field_lines == 0) {
+    return false;
+  }
   if (y2 >= gpu->field_lines) {
     y2 = gpu->field_lines - 1;
   }
   if (y1 < y2) {
-    return gpu->scanline >= y2 || gpu->scanline < y1;
+    return scanline >= y2 || scanline < y1;
   }
-  return gpu->scanline >= y2 && gpu->scanline < y1;
+  return scanline >= y2 && scanline < y1;
+}
+
+static bool gpu_in_vblank(Gpu const* gpu) {
+  return gpu_in_vblank_at(gpu, gpu->scanline);
 }
 
 // Bit 31 is the field/odd-line indicator and bit 13 distinguishes interlaced
@@ -1533,13 +1540,68 @@ bool gpu_step(Gpu* gpu, u32 cpu_cycles) {
   return vblank_started;
 }
 
-u32 gpu_next_event_cycles(Gpu const* gpu) {
-  DCHECK(gpu);
-  if (gpu->line_accumulator >= (u64)gpu->line_half_cycles) {
+static u32 gpu_cycles_to_scanlines(Gpu const* gpu, u32 crossings) {
+  if (crossings == 0) {
     return 0;
   }
-  u64 remaining = (u64)gpu->line_half_cycles - gpu->line_accumulator;
-  return (u32)((remaining + 1u) / 2u);
+  u64 const half_cycles = (u64)gpu->line_half_cycles;
+  if (gpu->line_accumulator >= half_cycles) {
+    return 0;
+  }
+  u64 const total = (u64)crossings * half_cycles;
+  if (gpu->line_accumulator >= total) {
+    return 0;
+  }
+  u64 const remaining = total - gpu->line_accumulator;
+  u64 const cycles = (remaining + 1u) / 2u;
+  return cycles > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)cycles;
+}
+
+u32 gpu_next_scanline_cycles(Gpu const* gpu) {
+  DCHECK(gpu);
+  return gpu_cycles_to_scanlines(gpu, 1);
+}
+
+static u32 gpu_next_field_cycles(Gpu const* gpu) {
+  DCHECK(gpu);
+  if (gpu->field_lines == 0) {
+    return 0;
+  }
+  u32 scanline = gpu->scanline;
+  if (scanline >= gpu->field_lines) {
+    scanline %= gpu->field_lines;
+  }
+  return gpu_cycles_to_scanlines(gpu, gpu->field_lines - scanline);
+}
+
+static u32 gpu_next_vblank_cycles(Gpu const* gpu) {
+  DCHECK(gpu);
+  if (gpu->field_lines == 0) {
+    return 0;
+  }
+  u32 scanline = gpu->scanline;
+  if (scanline >= gpu->field_lines) {
+    scanline %= gpu->field_lines;
+  }
+  u32 const crossings_to_wrap = gpu->field_lines - scanline;
+  for (u32 n = 1; n <= crossings_to_wrap; n++) {
+    u32 const previous = (scanline + n - 1u) % gpu->field_lines;
+    u32 const next = (scanline + n) % gpu->field_lines;
+    if (!gpu_in_vblank_at(gpu, previous) && gpu_in_vblank_at(gpu, next)) {
+      return gpu_cycles_to_scanlines(gpu, n);
+    }
+  }
+  return gpu_cycles_to_scanlines(gpu, crossings_to_wrap);
+}
+
+u32 gpu_next_deadline_cycles(Gpu const* gpu, bool need_hblank) {
+  DCHECK(gpu);
+  if (need_hblank) {
+    return gpu_next_scanline_cycles(gpu);
+  }
+  u32 const vblank = gpu_next_vblank_cycles(gpu);
+  u32 const field = gpu_next_field_cycles(gpu);
+  return vblank < field ? vblank : field;
 }
 
 u64 gpu_field_duration_ns(Gpu const* gpu) {

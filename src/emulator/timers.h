@@ -56,3 +56,13 @@ void timers_write(Timers* timers, u32 offset, u32 value, u32 width);
 // step; a pulse line is true for exactly one step and callers raise the
 // interrupt on a zero-to-one transition.
 u32 timers_step(Timers* timers, u32 cycles, u32 hblank_ticks, u32 vblank_ticks);
+
+// Cycles until the earliest tick-driven timer event (compare, overflow, or
+// pulse INTF restoration), relative to the current timer state. Returns
+// 0xFFFFFFFFu when only GPU-synchronized events or stopped channels remain.
+u32 timers_next_event_cycles(Timers const* timers);
+
+// True when any timer needs scanline (hblank) or VBlank edges to advance its
+// source or gating state; the scheduler then keeps the GPU on that cadence.
+bool timers_needs_hblank(Timers const* timers);
+bool timers_needs_vblank(Timers const* timers);

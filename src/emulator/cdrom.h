@@ -227,6 +227,13 @@ void cdrom_reset(Cdrom* cdrom);
 u32 cdrom_read(Cdrom* cdrom, u32 offset, u32 width);
 void cdrom_write(Cdrom* cdrom, u32 offset, u32 value, u32 width);
 void cdrom_step(Cdrom* cdrom, u32 cycles);
+
+// Cycles until the earliest CD-ROM timer expiry or zero when queued work is
+// runnable at the current cycle. Returns 0xFFFFFFFFu when the drive is idle.
+u32 cdrom_next_event_cycles(Cdrom const* cdrom);
+// Advances the drive across every timer and state transition in `cycles` with
+// exact per-event accounting; used when materializing the CD-ROM to now.
+void cdrom_advance(Cdrom* cdrom, u32 cycles);
 bool cdrom_irq_level(Cdrom const* cdrom);
 char const* cdrom_command_name(u8 command);
 

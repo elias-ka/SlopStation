@@ -1478,3 +1478,89 @@ void cdrom_step(Cdrom* cdrom, u32 cycles) {
     cdrom_deliver_response(cdrom);
   }
 }
+
+u32 cdrom_next_event_cycles(Cdrom const* cdrom) {
+  DCHECK(cdrom);
+  if (!cdrom->disc.present) {
+    return 0xFFFFFFFFu;
+  }
+  // Zero-time transitions that cdrom_step performs at the end of a pass are
+  // due now even when another timer is still running.
+  if (cdrom->cause == CDROM_CAUSE_NONE && cdrom->promote_timer == 0 &&
+      (cdrom->pending_count != 0 ||
+       (cdrom->drive_pending_count != 0 &&
+        cdrom->interrupt_spacing == 0))) {
+    return 0;
+  }
+  if (cdrom->busy && cdrom->cause == CDROM_CAUSE_NONE &&
+      cdrom->command_timer == 0) {
+    return 0;
+  }
+  if (cdrom->seeking && cdrom->seek_timer == 0) {
+    return 0;
+  }
+  if (cdrom->reading && cdrom->sector_timer == 0) {
+    return 0;
+  }
+
+  u32 next = 0xFFFFFFFFu;
+  if (cdrom->command_timer != 0 && cdrom->command_timer < next) {
+    next = cdrom->command_timer;
+  }
+  if (cdrom->promote_timer != 0 && cdrom->promote_timer < next) {
+    next = cdrom->promote_timer;
+  }
+  if (cdrom->interrupt_spacing != 0 &&
+      cdrom->interrupt_spacing < next) {
+    next = cdrom->interrupt_spacing;
+  }
+  if (cdrom->seeking && cdrom->seek_timer != 0 &&
+      cdrom->seek_timer < next) {
+    next = cdrom->seek_timer;
+  }
+  if (cdrom->reading && cdrom->sector_timer != 0 &&
+      cdrom->sector_timer < next) {
+    next = cdrom->sector_timer;
+  }
+  if (next != 0xFFFFFFFFu) {
+    return next;
+  }
+  return cdrom_step_active(cdrom) ? 0u : 0xFFFFFFFFu;
+}
+
+void cdrom_advance(Cdrom* cdrom, u32 cycles) {
+  DCHECK(cdrom);
+  if (!cdrom->disc.present) {
+    return;
+  }
+  u32 remaining = cycles;
+  u32 zero_steps = 0;
+  for (;;) {
+    if (!cdrom_step_active(cdrom)) {
+      return;
+    }
+    u32 const next = cdrom_next_event_cycles(cdrom);
+    if (next == 0xFFFFFFFFu) {
+      return;
+    }
+    if (next == 0) {
+      // A queued command, response, seek, or sector is runnable without
+      // consuming time. Each step makes progress; cap the chain defensively.
+      if (++zero_steps > 16u) {
+        return;
+      }
+      cdrom_step(cdrom, 0);
+      continue;
+    }
+    zero_steps = 0;
+    if (remaining == 0) {
+      return;
+    }
+    if (next > remaining) {
+      cdrom_step(cdrom, remaining);
+      return;
+    }
+    cdrom_step(cdrom, next);
+    remaining -= next;
+  }
+}

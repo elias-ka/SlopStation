@@ -129,12 +129,13 @@ struct Machine {
   iz watch_count;
   u32 watch_hash[CPU_WATCH_HASH_SLOTS];
   u64 gpu_last_cycle;
-  u64 slow_last_cycle;
+  u64 timers_last_cycle;
+  u64 sio0_last_cycle;
+  u64 cdrom_last_cycle;
   u64 dma_last_cycle;
   u64 spu_last_cycle;
   u64 mdec_last_cycle;
-  u32 hblank_cursor;
-  u32 vblank_cursor;
+  u64 trace_last_cycle;
   bool scheduler_started;
   bool watch_ack;
   u8 io_regs[0x1000];

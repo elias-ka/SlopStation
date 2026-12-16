@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x2BB7566C;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x2EFBAF34;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -34,12 +34,13 @@ static DebugFieldDesc const debug_fields_Machine[] = {
     {"watch_count", DebugValueType::I64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, watch_count), sizeof(((Machine *)0)->watch_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"watch_hash", DebugValueType::U32, DebugFieldKind::Array, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, watch_hash), sizeof(((Machine *)0)->watch_hash[0]), sizeof(((Machine *)0)->watch_hash) / (sizeof(((Machine *)0)->watch_hash[0])), 1, {64, 1}, nullptr, DebugSubsystem::Count},
     {"gpu_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, gpu_last_cycle), sizeof(((Machine *)0)->gpu_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"slow_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, slow_last_cycle), sizeof(((Machine *)0)->slow_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"timers_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, timers_last_cycle), sizeof(((Machine *)0)->timers_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"sio0_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, sio0_last_cycle), sizeof(((Machine *)0)->sio0_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"cdrom_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, cdrom_last_cycle), sizeof(((Machine *)0)->cdrom_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"dma_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, dma_last_cycle), sizeof(((Machine *)0)->dma_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"spu_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, spu_last_cycle), sizeof(((Machine *)0)->spu_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"mdec_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, mdec_last_cycle), sizeof(((Machine *)0)->mdec_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"hblank_cursor", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, hblank_cursor), sizeof(((Machine *)0)->hblank_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"vblank_cursor", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, vblank_cursor), sizeof(((Machine *)0)->vblank_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"trace_last_cycle", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, trace_last_cycle), sizeof(((Machine *)0)->trace_last_cycle), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"scheduler_started", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, scheduler_started), sizeof(((Machine *)0)->scheduler_started), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"watch_ack", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, watch_ack), sizeof(((Machine *)0)->watch_ack), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"io_regs", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, io_regs), sizeof(((Machine *)0)->io_regs[0]), sizeof(((Machine *)0)->io_regs) / (sizeof(((Machine *)0)->io_regs[0])), 1, {4096, 1}, nullptr, DebugSubsystem::Count},

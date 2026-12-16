@@ -118,3 +118,7 @@ void sio0_write(Sio0* sio0, u32 offset, u32 value, u32 width);
 // Advances the controller interrupt timing. Returns true while interrupt
 // source 7 is requested.
 bool sio0_step(Sio0* sio0, u32 cycles);
+
+// Cycles until the armed controller transfer window expires, or 0xFFFFFFFFu
+// when no window is pending.
+u32 sio0_next_event_cycles(Sio0 const* sio0);

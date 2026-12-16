@@ -270,3 +270,81 @@ u32 timers_step(Timers* timers, u32 cycles, u32 hblank_ticks,
   }
   return mask;
 }
+
+u32 timers_next_event_cycles(Timers const* timers) {
+  DCHECK(timers);
+  u32 best = 0xFFFFFFFFu;
+  for (u32 i = 0; i < TIMERS_COUNT; i++) {
+    TimerChannel const* channel = &timers->channel[i];
+    bool const gated = channel->mode_sync_enable != 0;
+    u32 const gatm = (u32)channel->mode_sync_mode;
+
+    if (channel->pulse_restore && best > 1u) {
+      best = 1u;
+    }
+    if (gated) {
+      if (i == 2 && (gatm == 0 || gatm == 3)) {
+        continue; // stopped until the mode is rewritten
+      }
+      if ((i == 0 || i == 1) && gatm == 3 && !channel->sync_started) {
+        continue; // waits for the first hblank/VBlank event (GPU-synced)
+      }
+    }
+    if (i == 1 && channel->mode_ext_clock != 0) {
+      continue; // Timer1 hblank source ticks only on GPU scanline events
+    }
+
+    // Next tick that can set compare or overflow flags. Keep the same
+    // distance rules as timers_step: a target equal to the counter does not
+    // match until a full 16-bit wrap, and overflow occurs on reaching FFFFh.
+    u32 to_compare = (u32)((channel->target - channel->counter) & 0xFFFFu);
+    if (to_compare == 0) {
+      to_compare = 0x10000u;
+    }
+    u32 overflow_distance = (u32)((0xFFFFu - channel->counter) & 0xFFFFu);
+    u32 to_overflow = overflow_distance == 0 ? 0x10000u : overflow_distance;
+    u32 ticks = to_compare < to_overflow ? to_compare : to_overflow;
+
+    u64 cycles = ticks;
+    if (i == 2 && channel->mode_prescaler != 0) {
+      u64 need = (u64)ticks * 8u;
+      u64 have = channel->sub_cycles;
+      cycles = need > have ? need - have : 0;
+    } else if (i == 0 && channel->mode_ext_clock != 0) {
+      // Dotclock: ext_accumulator gains 11 per CPU cycle and ticks every 7.
+      u64 need = (u64)ticks * 7u;
+      u64 have = channel->ext_accumulator;
+      cycles = need > have ? (need - have + 10u) / 11u : 0;
+    }
+    if (cycles > 0xFFFFFFFFu) {
+      cycles = 0xFFFFFFFFu;
+    }
+    if ((u32)cycles < best) {
+      best = (u32)cycles;
+    }
+  }
+  return best;
+}
+
+bool timers_needs_hblank(Timers const* timers) {
+  DCHECK(timers);
+  TimerChannel const* timer0 = &timers->channel[0];
+  if (timer0->mode_sync_enable != 0) {
+    u32 const gatm = (u32)timer0->mode_sync_mode;
+    if (gatm == 1 || (gatm == 3 && !timer0->sync_started)) {
+      return true;
+    }
+  }
+  TimerChannel const* timer1 = &timers->channel[1];
+  return timer1->mode_ext_clock != 0;
+}
+
+bool timers_needs_vblank(Timers const* timers) {
+  DCHECK(timers);
+  TimerChannel const* timer1 = &timers->channel[1];
+  if (timer1->mode_sync_enable == 0) {
+    return false;
+  }
+  u32 const gatm = (u32)timer1->mode_sync_mode;
+  return gatm == 1 || (gatm == 3 && !timer1->sync_started);
+}

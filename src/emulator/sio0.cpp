@@ -648,3 +648,8 @@ bool sio0_step(Sio0* sio0, u32 cycles) {
   // re-raised on every service pass.
   return sio0->irq;
 }
+
+u32 sio0_next_event_cycles(Sio0 const* sio0) {
+  DCHECK(sio0);
+  return sio0->irq_wait_cycles != 0 ? sio0->irq_wait_cycles : 0xFFFFFFFFu;
+}

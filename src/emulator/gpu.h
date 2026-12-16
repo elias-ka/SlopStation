@@ -261,7 +261,11 @@ bool gpu_step(Gpu* gpu, u32 cpu_cycles);
 
 // CPU cycles until the next scanline boundary. Zero means the boundary is
 // already due; callers should service the GPU before running more CPU.
-u32 gpu_next_event_cycles(Gpu const* gpu);
+u32 gpu_next_scanline_cycles(Gpu const* gpu);
+// CPU cycles until the next guest-visible GPU boundary: next VBlank start or
+// field wrap, or the next scanline when `need_hblank` is true because a timer
+// consumes hblank events.
+u32 gpu_next_deadline_cycles(Gpu const* gpu, bool need_hblank);
 GpuResult gpu_scan_peterlemon(Gpu* gpu);
 
 // Derives the visible rectangle from GP1(03), GP1(05)..GP1(08).

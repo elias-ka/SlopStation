@@ -416,6 +416,11 @@ static void test_settings_vsync() {
   Options saved{};
   check(saved.vsync, "vsync defaults on");
   saved.vsync = false;
+  saved.controller[0] =
+      str_from_cstr("0123456789ABCDEF0123456789ABCDEF");
+  saved.controller[1] = str_from_cstr(
+      "0123456789ABCDEF0123456789ABCDEF:A1B2");
+  saved.rumble_enabled = false;
   RecentMedia recent{};
   Str error;
   check(settings_save(arena, path, saved, recent, &error),
@@ -425,6 +430,11 @@ static void test_settings_vsync() {
   Str warnings;
   settings_load(arena, path, &loaded, &recent, &warnings);
   check(!loaded.vsync, "stored vsync off survives a restart");
+  check(str_compare(loaded.controller[0], saved.controller[0]) == 0,
+        "stored port 1 controller identity survives a restart");
+  check(str_compare(loaded.controller[1], saved.controller[1]) == 0,
+        "stored port 2 controller identity with serial survives a restart");
+  check(!loaded.rumble_enabled, "stored rumble setting survives a restart");
 
   Str damaged_text = "[video]\nvsync = banana\n";
   check(file_write(path, (u8 const*)damaged_text.data, damaged_text.len),
@@ -433,6 +443,19 @@ static void test_settings_vsync() {
   settings_load(arena, path, &damaged, &recent, &warnings);
   check(damaged.vsync, "damaged vsync value keeps the default");
   check(warnings.len > 0, "damaged vsync value warns");
+
+  Str damaged_controller =
+      "[controllers]\nport1 = not-a-controller\n";
+  check(file_write(path, (u8 const*)damaged_controller.data,
+                   damaged_controller.len),
+        "damaged controller settings written");
+  Options damaged_ctrl{};
+  settings_load(arena, path, &damaged_ctrl, &recent, &warnings);
+  check(damaged_ctrl.controller[0].len == 0,
+        "damaged controller identity keeps automatic assignment");
+  check(damaged_ctrl.rumble_enabled,
+        "damaged controller section keeps rumble enabled");
+  check(warnings.len > 0, "damaged controller identity warns");
 
   std::remove(str_to_cstr(arena, path));
   arena_destroy(arena);

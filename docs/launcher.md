@@ -62,6 +62,11 @@ cache   = 1
 [cards]
 card0 =
 card1 =
+
+[controllers]
+port1 =
+port2 =
+rumble = 1
 ```
 
 | Section | Key | Values |
@@ -79,15 +84,51 @@ card1 =
 | | `fastmem` | `off`, `on`, `auto` |
 | | `cache` | `0` or `1`, block cache |
 | `[cards]` | `card0`, `card1` | 128 KiB memory-card images |
+| `[controllers]` | `port1`, `port2` | saved controller identity (32 hex GUID digits plus optional `:` and hex serial), empty for automatic |
+| | `rumble` | `0` or `1`, host rumble motor enable |
 
 `0`/`1`, `true`/`false`, and `on`/`off` are accepted for every boolean.
+
+## Controllers
+
+Up to two connected SDL gamepads drive the two PlayStation controller ports
+independently, while the keyboard remains combined into port 1. `Settings >
+Controllers` shows both ports with their assigned controller or `None`, lists
+connected controllers (including unassigned ones), applies a different
+assignment or swap immediately, and persists the chosen identities in
+`slopstation.ini`. Without a saved choice, connected gamepads fill free ports
+in connection order. Disconnecting a gamepad releases its port.
+
+Button mapping follows physical position regardless of printer glyphs: the
+bottom/right/left/top face buttons are Cross/Circle/Square/Triangle, Back is
+Select, Start is Start, shoulders are L1/R1, triggers past half travel are
+L2/R2, the directional pad is the PS1 directional buttons, and stick clicks
+are L3/R3. The sticks feed the DualShock right/left analog axes with a center
+deadzone. While the emulated pad is in digital mode, the left stick also
+presses the directional buttons; while in analog mode, directions stay on the
+d-pad.
+
+Each port's `Analog` control is the equivalent of pressing an original
+controller's Analog button: a game can also switch modes itself, and a mode
+locked by the game ignores the control until it unlocks. A boot or reset starts
+the pad in digital mode again. `Rumble` controls host vibration; both settings
+apply while a game runs, with the Rumble choice stored in `slopstation.ini`.
+
+Extra controller mappings from [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)
+can be supplied as `gamecontrollerdb.txt` next to the executable. SDL's
+built-in mappings remain the fallback when the file is absent. A file that
+exists but cannot be loaded produces a warning and the application continues
+with the built-in mappings.
 
 ## What applies when
 
 Video and audio changes take effect immediately: scale, fullscreen, bilinear
-filtering, the title stats readout, and volume. Emulation settings and the
-memory-card slots are marked **restart required** while a game runs; they are
-saved at once and applied at the next boot.
+filtering, the title stats readout, and volume. Controller assignment, the
+Analog control, and the Rumble toggle also apply immediately; the controller
+identities and Rumble choice persist, while a pad's current analog mode resets
+at the next boot. Emulation settings and the memory-card slots are marked
+**restart required** while a game runs; they are saved at once and applied at
+the next boot.
 
 ## Drag and drop
 

@@ -110,6 +110,42 @@ static bool parse_fastmem(Str value, FastmemMode* mode) {
   return false;
 }
 
+static bool is_hex_digit(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+
+static bool parse_controller_identity(Str value, Str* out) {
+  if (value.len == 0) {
+    *out = {};
+    return true;
+  }
+  // SDL controller identity: 32 hex GUID digits and an optional colon plus
+  // hex-encoded serial bytes. Anything else is a damaged value.
+  if (value.len < 32) {
+    return false;
+  }
+  for (iz i = 0; i < 32; i++) {
+    if (!is_hex_digit(value.data[i])) {
+      return false;
+    }
+  }
+  if (value.len == 32) {
+    *out = value;
+    return true;
+  }
+  if (value.data[32] != ':' || value.len < 35 || ((value.len - 33) & 1) != 0) {
+    return false;
+  }
+  for (iz i = 33; i < value.len; i++) {
+    if (!is_hex_digit(value.data[i])) {
+      return false;
+    }
+  }
+  *out = value;
+  return true;
+}
+
 static Str clone_cstr(Arena* arena, Str s) {
   char* text = push_array(arena, char, s.len + 1);
   mem_copy(text, s.data, s.len);
@@ -232,6 +268,19 @@ static bool apply_value(Arena* arena, Options* options, RecentMedia* recent,
     if (key_is(key, "card1")) {
       options->card1 = value;
       return true;
+    }
+    return true;
+  }
+
+  if (section_is(section, "controllers")) {
+    if (key_is(key, "port1")) {
+      return parse_controller_identity(value, &options->controller[0]);
+    }
+    if (key_is(key, "port2")) {
+      return parse_controller_identity(value, &options->controller[1]);
+    }
+    if (key_is(key, "rumble")) {
+      return parse_bool(value, &options->rumble_enabled);
     }
     return true;
   }
@@ -377,6 +426,11 @@ bool settings_save(Arena* arena, Str path, Options const& options,
   text += "\n[cards]\n";
   text += std::format("card0 = {}\n", options.card0);
   text += std::format("card1 = {}\n", options.card1);
+
+  text += "\n[controllers]\n";
+  text += std::format("port1 = {}\n", options.controller[0]);
+  text += std::format("port2 = {}\n", options.controller[1]);
+  text += std::format("rumble = {}\n", options.rumble_enabled ? 1 : 0);
 
   Str temp = str_concat(arena, path, str_from_cstr(".tmp"));
   if (!file_write(temp, (u8 const*)text.data(), (iz)text.size())) {

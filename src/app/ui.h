@@ -19,6 +19,29 @@ struct UiMedia {
   Str status; // last failure or warning, empty when there is nothing to say
 };
 
+// Connected gamepads and the live state of the two controller ports. Views are
+// owned by the frontend for the duration of the UI frame.
+inline constexpr u32 UI_CONTROLLER_LIMIT = 8;
+
+struct UiControllerDevice {
+  u32 device;
+  Str name;
+  s32 port; // -1 unassigned, otherwise 0/1
+};
+
+struct UiControllerPort {
+  bool has_device;
+  Str name;
+  bool analog;
+  bool mode_locked;
+};
+
+struct UiControllers {
+  UiControllerDevice devices[UI_CONTROLLER_LIMIT];
+  u32 device_count;
+  UiControllerPort ports[2];
+};
+
 // Everything the shell reads and edits. `options` and `recent` are mutated in
 // place; main.cpp saves and applies the result when `settings_changed` is set.
 struct UiModel {
@@ -26,6 +49,7 @@ struct UiModel {
   UiMedia media;
   Options* options;
   RecentMedia* recent;
+  UiControllers const* controllers;
   bool settings_locked; // a machine is running: boot-time settings wait
 };
 
@@ -50,6 +74,12 @@ struct UiCommand {
   bool settings_changed = false;
   s32 window_scale_request =
       -1; // one-shot resize: 0 = fit desktop, 1..8 = whole multiples
+  bool controller_assign = false;
+  s32 controller_assign_port = 0;
+  u32 controller_assign_device = 0;
+  bool controller_assign_detach = false; // assign device 0 = free the port
+  bool controller_analog_request = false;
+  s32 controller_analog_port = 0;
 };
 
 struct Ui;

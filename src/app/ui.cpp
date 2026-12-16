@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include <imgui.h>
+#include <cstdio>
 
 struct Ui {
   bool about_open;
@@ -546,6 +547,66 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::End();
 }
 
+static void controller_port_row(UiControllers const* controllers, u32 port,
+                                AppState state, UiCommand* command) {
+  UiControllerPort const& port_state = controllers->ports[port];
+  ImGui::PushID((int)port);
+  ImGui::Text("Port %u", port + 1);
+  char preview[128];
+  if (port_state.has_device && port_state.name.len > 0) {
+    std::snprintf(preview, sizeof(preview), "%.*s",
+                  (int)port_state.name.len, port_state.name.data);
+  } else {
+    std::snprintf(preview, sizeof(preview), "None");
+  }
+  ImGui::SetNextItemWidth(220.0f);
+  if (ImGui::BeginCombo("##assigned_controller", preview)) {
+    if (ImGui::Selectable("None", !port_state.has_device)) {
+      if (port_state.has_device) {
+        command->controller_assign = true;
+        command->controller_assign_port = (s32)port;
+        command->controller_assign_device = 0;
+        command->controller_assign_detach = true;
+      }
+    }
+    for (u32 i = 0; i < controllers->device_count; i++) {
+      UiControllerDevice const& device = controllers->devices[i];
+      bool selected = device.port == (s32)port;
+      char suffix[24];
+      if (device.port >= 0) {
+        std::snprintf(suffix, sizeof(suffix), " (Port %d)", device.port + 1);
+      } else {
+        suffix[0] = '\0';
+      }
+      char label[176];
+      std::snprintf(label, sizeof(label), "%.*s%s##controller_device_%u",
+                    (int)device.name.len, device.name.data, suffix,
+                    device.device);
+      if (ImGui::Selectable(label, selected)) {
+        command->controller_assign = true;
+        command->controller_assign_port = (s32)port;
+        command->controller_assign_device = device.device;
+        command->controller_assign_detach = false;
+      }
+    }
+    ImGui::EndCombo();
+  }
+
+  char analog_label[48];
+  if (port_state.mode_locked) {
+    std::snprintf(analog_label, sizeof(analog_label), "Analog (locked)");
+  } else {
+    std::snprintf(analog_label, sizeof(analog_label), "Analog");
+  }
+  bool analog = port_state.analog;
+  bool analog_disabled = !port_state.has_device || state != AppState::Running;
+  if (toggle_item(analog_label, &analog, analog_disabled)) {
+    command->controller_analog_request = true;
+    command->controller_analog_port = (s32)port;
+  }
+  ImGui::PopID();
+}
+
 void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
   bool locked = model.settings_locked;
@@ -676,6 +737,42 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
           command->open_card1 = true;
         }
         ImGui::PopID();
+        ImGui::EndMenu();
+      }
+      if (ImGui::BeginMenu("Controllers")) {
+        UiControllers const* controllers = model.controllers;
+        if (controllers) {
+          for (u32 port = 0; port < 2; port++) {
+            controller_port_row(controllers, port, model.state, command);
+          }
+          ImGui::Separator();
+          if (controllers->device_count == 0) {
+            ImGui::MenuItem("No controllers connected", nullptr, false, false);
+          } else {
+            for (u32 i = 0; i < controllers->device_count; i++) {
+              UiControllerDevice const& device = controllers->devices[i];
+              char suffix[24];
+              if (device.port >= 0) {
+                std::snprintf(suffix, sizeof(suffix), " - Port %d",
+                              device.port + 1);
+              } else {
+                std::snprintf(suffix, sizeof(suffix), " - unassigned");
+              }
+              char label[176];
+              std::snprintf(label, sizeof(label),
+                            "%.*s%s##connected_controller_%u",
+                            (int)device.name.len, device.name.data, suffix,
+                            device.device);
+              ImGui::MenuItem(label, nullptr, false, false);
+            }
+          }
+        } else {
+          ImGui::MenuItem("Controller state unavailable", nullptr, false,
+                          false);
+        }
+        ImGui::Separator();
+        command->settings_changed |=
+            toggle_item("Rumble", &options->rumble_enabled, false);
         ImGui::EndMenu();
       }
       ImGui::EndMenu();

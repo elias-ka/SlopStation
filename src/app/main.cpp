@@ -74,11 +74,11 @@ static void app_status(App* app, Str message) {
 static bool path_ends_with_fold(Str path, char const* extension);
 
 static PadState app_pad_input(void* ctx, u32 port) {
-  PadState state{};
-  if (port == 0) {
-    state.buttons = frontend_pad_state(((App*)ctx)->frontend);
-  }
-  return state;
+  return frontend_pad_state(((App*)ctx)->frontend, port);
+}
+
+static void app_pad_output(void* ctx, u32 port, PadOutput output) {
+  frontend_pad_output(((App*)ctx)->frontend, port, output);
 }
 
 static bool app_should_continue(void* ctx) {
@@ -138,6 +138,7 @@ static bool app_start_session(App* app) {
 static void app_release_launch(App* app) {
   frontend_set_gpu(app->frontend, nullptr);
   frontend_set_title(app->frontend, Str{});
+  frontend_reset_pad_feedback(app->frontend);
   frontend_clear_content(app->frontend);
   if (app->launch.persistent) {
     launch_finish(&app->launch);
@@ -214,6 +215,7 @@ static void app_reset(App* app) {
     return;
   }
   frontend_stop_worker(app->frontend);
+  frontend_reset_pad_feedback(app->frontend);
   machine_reset(app->launch.machine);
   if (!app_start_session(app)) {
     app->state = AppState::Paused;
@@ -384,6 +386,74 @@ static void app_apply_live_settings(App* app) {
   frontend_set_volume(app->frontend,
                       app->options.no_audio ? 0 : app->options.volume);
   frontend_stats_enable(app->frontend, app->options.stats);
+  frontend_set_rumble_enabled(app->frontend, app->options.rumble_enabled);
+}
+
+// Mirrors the current gamepad-to-port assignment into Options so the next
+// save stores the identities of the controllers on ports 1 and 2.
+static void app_sync_controller_options(App* app) {
+  FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
+  u32 count = frontend_gamepad_list(app->frontend, infos,
+                                    FRONTEND_GAMEPAD_LIMIT);
+  for (u32 port = 0; port < 2; port++) {
+    Str identity{};
+    for (u32 i = 0; i < count; i++) {
+      if (infos[i].port == (s32)port) {
+        identity = str_clone(app->arena, infos[i].identity);
+        break;
+      }
+    }
+    app->options.controller[port] = identity;
+    app->saved_options.controller[port] = identity;
+  }
+  app->settings_dirty = true;
+}
+
+static void app_assign_controller(App* app, s32 port, u32 device,
+                                  bool detach) {
+  if (port < 0 || port > 1) {
+    return;
+  }
+  if (detach) {
+    FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
+    u32 count = frontend_gamepad_list(app->frontend, infos,
+                                      FRONTEND_GAMEPAD_LIMIT);
+    for (u32 i = 0; i < count; i++) {
+      if (infos[i].port == port) {
+        (void)frontend_assign_gamepad(app->frontend, infos[i].device, -1);
+        break;
+      }
+    }
+  } else {
+    (void)frontend_assign_gamepad(app->frontend, device, port);
+  }
+  app_sync_controller_options(app);
+}
+
+static void app_fill_controllers(App* app, UiControllers* out) {
+  *out = {};
+  FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
+  u32 count = frontend_gamepad_list(app->frontend, infos,
+                                    FRONTEND_GAMEPAD_LIMIT);
+  u32 listed = count < UI_CONTROLLER_LIMIT ? count : UI_CONTROLLER_LIMIT;
+  out->device_count = listed;
+  for (u32 i = 0; i < listed; i++) {
+    out->devices[i] = {infos[i].device, infos[i].name, infos[i].port};
+  }
+  for (u32 port = 0; port < 2; port++) {
+    UiControllerPort& view = out->ports[port];
+    for (u32 i = 0; i < count; i++) {
+      if (infos[i].port == (s32)port) {
+        view.has_device = true;
+        view.name = infos[i].name;
+        break;
+      }
+    }
+    FrontendPadStatus status{};
+    (void)frontend_pad_status(app->frontend, port, &status);
+    view.analog = status.analog;
+    view.mode_locked = status.mode_locked;
+  }
 }
 
 // Copies the settings the menus can edit into the snapshot that slopstation.ini
@@ -411,6 +481,9 @@ static void app_sync_saved_options(App* app) {
   to.no_cache = from.no_cache;
   to.card0 = from.card0;
   to.card1 = from.card1;
+  to.controller[0] = from.controller[0];
+  to.controller[1] = from.controller[1];
+  to.rumble_enabled = from.rumble_enabled;
 }
 
 // Copies the frontend's remembered windowed placement into Options. Returns
@@ -502,6 +575,17 @@ static void app_apply_commands(App* app) {
                                                    : MediaKind::Disc,
                   path);
   }
+  if (command.controller_assign) {
+    app_assign_controller(app, command.controller_assign_port,
+                          command.controller_assign_device,
+                          command.controller_assign_detach);
+  }
+  if (command.controller_analog_request &&
+      command.controller_analog_port >= 0 &&
+      command.controller_analog_port < 2) {
+    frontend_pad_request_analog(app->frontend,
+                                (u32)command.controller_analog_port);
+  }
   if (command.settings_changed) {
     app_apply_live_settings(app);
     app_sync_saved_options(app);
@@ -538,11 +622,14 @@ static void app_apply_commands(App* app) {
 // Runs on the main thread between ImGui::NewFrame and ImGui::Render.
 static void window_draw_ui(void* ctx) {
   App* app = (App*)ctx;
+  UiControllers controllers{};
+  app_fill_controllers(app, &controllers);
   UiModel model{
       .state = app->state,
       .media = app->media,
       .options = &app->options,
       .recent = &app->recent,
+      .controllers = &controllers,
       .settings_locked = app->state != AppState::Launcher,
   };
   ui_frame(app->ui, model, &app->commands);
@@ -606,6 +693,7 @@ int main(int argc, char** argv) {
       .launch_host =
           {
               .pad_input = app_pad_input,
+              .pad_output = app_pad_output,
           },
       .host =
           {
@@ -639,6 +727,7 @@ int main(int argc, char** argv) {
 
   // The callbacks point back at the app, so wire them after it exists.
   app.launch_host.pad_input_ctx = &app;
+  app.launch_host.pad_output_ctx = &app;
   app.launch_host.audio_sink = options.no_audio ? nullptr : &app.sink;
   app.host.ctx = &app;
 
@@ -656,9 +745,13 @@ int main(int argc, char** argv) {
   saved_placement.y = options.window_y;
   saved_placement.width = options.window_width;
   saved_placement.height = options.window_height;
-  app.frontend =
-      frontend_create(arena, options.scale, options.scale_set, &saved_placement,
-                      Str{}, app.launch_host.audio_sink);
+  FrontendControllerConfig controller_config{};
+  controller_config.saved_identity[0] = options.controller[0];
+  controller_config.saved_identity[1] = options.controller[1];
+  controller_config.rumble_enabled = options.rumble_enabled;
+  app.frontend = frontend_create(arena, options.scale, options.scale_set,
+                                 &saved_placement, Str{},
+                                 app.launch_host.audio_sink, controller_config);
   if (!app.frontend) {
     return 1;
   }

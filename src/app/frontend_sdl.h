@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base.h"
+#include "pad.h"
 #include "spu.h"
 
 // Host window and presenter. SDL is confined to frontend_sdl.cpp; this header
@@ -19,6 +20,13 @@ struct FrontendWindowPlacement {
   u32 height = 0;
 };
 
+// Saved gamepad and rumble choices applied when the frontend opens devices.
+// Strings are arena-owned views copied into the frontend's arena.
+struct FrontendControllerConfig {
+  Str saved_identity[2];
+  bool rumble_enabled = true;
+};
+
 // Creates the window and streaming texture. Prints the SDL error and returns
 // null if initialization fails. The window exists before a machine does, so
 // initial sizing uses the default 320x240 base image. When `saved` holds a
@@ -31,7 +39,8 @@ struct FrontendWindowPlacement {
 // allocated from `arena`, which must outlive the frontend value.
 Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
                           FrontendWindowPlacement const* saved, Str title,
-                          SpuAudioSink* sink);
+                          SpuAudioSink* sink,
+                          FrontendControllerConfig const& controllers);
 
 // Copies the last windowed placement (fullscreen, minimized, and maximized
 // sizes never replace it) into `out`.
@@ -78,12 +87,55 @@ void frontend_invalidate(Frontend* frontend);
 // the emulated field runs.
 u64 frontend_now_ns();
 
-// Active-low controller button halfword from the current keyboard state.
-// Returns PAD_BUTTONS_RELEASED when nothing is held.
-u16 frontend_pad_buttons(Frontend* frontend);
+// Latest sampled state for one SIO0 port, safe to read from the worker thread.
+PadState frontend_pad_state(Frontend* frontend, u32 port);
 
-// Latest sampled controller state, safe to read from the worker thread.
-u16 frontend_pad_state(Frontend* frontend);
+// Worker-side: publishes the emulated pad's mode and motor output for the
+// main thread to apply to the assigned gamepad and show in the shell.
+void frontend_pad_output(Frontend* frontend, u32 port, PadOutput output);
+
+// Main-thread controller queries and controls. Device handles are stable only
+// while the device stays connected. Names and identities are arena-owned.
+inline constexpr u32 FRONTEND_GAMEPAD_LIMIT = 8;
+
+struct FrontendGamepadInfo {
+  u32 device;
+  Str name;
+  Str identity;
+  s32 port; // -1 when not assigned to either controller port
+};
+
+u32 frontend_gamepad_list(Frontend* frontend, FrontendGamepadInfo* out,
+                          u32 capacity);
+
+// Assigns a connected device to port 0/1 or -1 to leave it unassigned. Moving
+// a device already assigned to the other port swaps the two assignments; a
+// device selected for an occupied port replaces the previous occupant, which
+// becomes unassigned. Applying a choice persists the identity for that port.
+bool frontend_assign_gamepad(Frontend* frontend, u32 device, s32 port);
+
+struct FrontendPadStatus {
+  bool analog = false;
+  bool mode_locked = false;
+};
+
+// Main-thread view of the emulated pad's current mode and lock state.
+bool frontend_pad_status(Frontend* frontend, u32 port,
+                         FrontendPadStatus* status);
+
+// Equivalent to pressing the Analog button on the given port's pad.
+void frontend_pad_request_analog(Frontend* frontend, u32 port);
+
+// Enables or disables host rumble; disabling stops assigned motors at once.
+void frontend_set_rumble_enabled(Frontend* frontend, bool enabled);
+
+// Stops all assigned gamepads' motors without discarding the pad's output
+// snapshot (used when pausing so a later resume follows the emulated motors).
+void frontend_stop_rumble(Frontend* frontend);
+
+// Clears the published pad mode/output and stops rumble (used when a machine
+// or session is released so a new boot starts from the power-on state).
+void frontend_reset_pad_feedback(Frontend* frontend);
 
 // Attaches the machine's GPU for frame capture. `gpu` must stay valid until the
 // next call; the frontend only reads it, from the worker thread.

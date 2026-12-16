@@ -39,6 +39,10 @@ struct Options {
   bool vsync = true; // present waits for the display refresh (disable for
                      // lowest latency)
   u32 volume = 100;  // percent
+  // Saved gamepad identities assigned to controller ports 1 and 2; empty means
+  // automatic assignment. `rumble_enabled` is the host motor toggle.
+  Str controller[2];
+  bool rumble_enabled = true;
   bool trace_cd = false;
   Str trace_gpu;
   Str trace_dev;

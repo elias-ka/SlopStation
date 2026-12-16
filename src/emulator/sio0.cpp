@@ -73,13 +73,11 @@ static void pad_reset_controller(Sio0* sio0, u32 port, Pad* pad) {
   pad->state = {};
   pad->mode = PadMode::Digital;
   pad->config_lock = 0;
-  pad->mode = PadMode::Digital;
   pad->config_mode = false;
   pad->config_packet = false;
   pad->legacy_rumble = true;
   pad->pending_mode = 0;
   pad->pending_lock = 0;
-  mem_zero(pad->actuator_map, (iz)sizeof(pad->actuator_map));
   for (u32 i = 0; i < countof(pad->actuator_map); i++) {
     pad->actuator_map[i] = 0xFF;
     pad->align_pending[i] = 0;

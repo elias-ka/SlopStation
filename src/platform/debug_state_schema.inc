@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x2EFBAF34;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xB23C8CF4;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -98,6 +98,7 @@ static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"arena", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, arena), sizeof(((CodeCache *)0)->arena), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"free_block", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, free_block), sizeof(((CodeCache *)0)->free_block), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"evict_cursor", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, evict_cursor), sizeof(((CodeCache *)0)->evict_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"ram_code_bits", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, ram_code_bits), sizeof(((CodeCache *)0)->ram_code_bits), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_CodeCache = {"CodeCache", DebugSubsystem::Cache, debug_fields_CodeCache, (u32)countof(debug_fields_CodeCache), sizeof(CodeCache)};
 

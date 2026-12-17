@@ -252,6 +252,10 @@ struct CodeCache {
   Arena* arena;
   u16 free_block;
   u16 evict_cursor;
+  // One bit per 4-byte word of physical RAM. A set bit marks a word that an
+  // executed cached block covered, so a DMA write to that word can retire the
+  // affected block instead of returning stale code indefinitely.
+  u8* ram_code_bits;
 };
 
 // True when `op` reads guest register `reg` (register 0 never counts). Used
@@ -261,6 +265,11 @@ bool op_reads_reg(CachedOp const* op, u32 reg);
 void code_cache_init(CodeCache* cache, Arena* arena);
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count);
+
+// A DMA transfer writes RAM behind the CPU's instruction path. If the written
+// word belonged to an executed cached block, advance the code generation so
+// the block revalidates or rebuilds instead of serving cleared code forever.
+void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address);
 
 // Compiles an eligible block through the attached JIT backend using the
 // first-entry compile path. Returns true when the block has a root entry.

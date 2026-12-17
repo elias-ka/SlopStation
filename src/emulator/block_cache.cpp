@@ -780,6 +780,13 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   if (!resident) {
     block_insert(cache, block, pc);
   }
+  if (bus_fetch_is_ram(bus, pc) || bus_fetch_is_low_ram(bus, pc)) {
+    for (u32 i = 0; i < (u32)n; i++) {
+      u32 const paddr = (pc + 4u * i) & (BUS_RAM_SIZE - 1u);
+      u32 const word = paddr >> 2;
+      cache->ram_code_bits[word >> 3] |= (u8)(1u << (word & 7u));
+    }
+  }
   return block;
 }
 
@@ -791,6 +798,8 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   cache->block_pages = push_array(arena, u16*, BLOCK_PAGE_LUT_SIZE);
   mem_zero(cache->block_pages,
            (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
+  cache->ram_code_bits = push_array(arena, u8, BUS_RAM_SIZE / 32);
+  mem_zero(cache->ram_code_bits, (iz)(BUS_RAM_SIZE / 32));
   cache->arena = arena;
   for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
     cache->blocks[i].flags = 0;
@@ -821,6 +830,18 @@ bool code_cache_words_match(CachedBlock const* block, Bus* bus) {
   }
   bus->fault = false;
   return true;
+}
+
+void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address) {
+  DCHECK(cache);
+  DCHECK(bus);
+  DCHECK(cache->ram_code_bits);
+  u32 const word = (address & (BUS_RAM_SIZE - 1u)) >> 2;
+  if ((cache->ram_code_bits[word >> 3] & (u8)(1u << (word & 7u))) == 0) {
+    return;
+  }
+  bus->code_generation++;
+  bus->immediate = true;
 }
 
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,

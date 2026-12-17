@@ -3431,6 +3431,60 @@ static u32 mult_then_read(Machine* machine, u32 rs, u32 mult_instruction,
   return run_one_instruction(machine, 0x00100204, read_instruction);
 }
 
+static void test_dma_write_invalidates_code_cache() {
+  Arena* arena = arena_create(64 << 20);
+  Disc disc{};
+  disc.present = true;
+  Machine* machine = machine_create(arena, MachineConfig{.disc = &disc});
+  Bus* bus = &machine->bus;
+  u32 const pc = 0x00100000;
+
+  bus_write32(bus, pc + 0, 0x24080001); // addiu t0, zero, 1
+  write_jump(machine, pc + 4, pc);
+  bus_write32(bus, pc + 8, 0); // delay-slot nop
+  CachedBlock* block =
+      code_cache_lookup(&machine->cache, bus, pc, nullptr, 0);
+  check(block != nullptr && block->count == 3,
+        "dma invalidation block built");
+
+  // Prepare a four-byte CD-ROM DMA source containing addiu t0, zero, 2.
+  u8 const replacement[4] = {0x02, 0x00, 0x08, 0x24};
+  mem_copy(machine->cdrom.data, replacement, (iz)sizeof(replacement));
+  machine->cdrom.data_len = (u16)sizeof(replacement);
+  machine->cdrom.data_pending = true;
+  machine->cdrom.data_pos = 0;
+  machine->cdrom.data_request = false;
+
+  bus_write8(bus, 0x1F801800, 0);
+  bus_write8(bus, 0x1F801803, 0x80); // BFRD
+  bus_write32(bus, 0x1F8010F0, DMA_DPCR_RESET | 0x00008000u);
+  bus_write32(bus, 0x1F8010F4, 0x00880000u);
+  bus_write32(bus, 0x1F8010B0, pc);        // D3_MADR
+  bus_write32(bus, 0x1F8010B4, 1u);        // D3_BCR, one manual word
+  bus_write32(bus, 0x1F8010B8, 0x11000000u); // start, device to RAM
+  dma_run_pending(machine);
+  check(bus_read32(bus, pc) == 0x24080002u,
+        "dma invalidation replacement reached RAM");
+
+  u32 const generation = bus->code_generation;
+  bus_write32(bus, 0x1F8010B0, pc + 0x1000u);
+  bus_write32(bus, 0x1F8010B4, 1u);
+  bus_write32(bus, 0x1F8010B8, 0x11000000u);
+  dma_run_pending(machine);
+  check(bus->code_generation == generation,
+        "unrelated dma keeps cached code generation");
+
+  block = code_cache_lookup(&machine->cache, bus, pc, nullptr, 0);
+  check(block != nullptr, "dma invalidation block rebuilt");
+  reset_cpu_for_program(machine, pc);
+  bus->immediate = false;
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 2u,
+        "dma-written instruction replaces stale cached code");
+
+  arena_destroy(arena);
+}
+
 static void test_muldiv_cycles() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -8470,6 +8524,7 @@ int main() {
   test_load_delay_modes();
   test_block_entry_interrupt_epc();
   test_block_flush();
+  test_dma_write_invalidates_code_cache();
   test_muldiv_cycles();
   test_gte_cycles();
   test_load_completes_on_interrupt();

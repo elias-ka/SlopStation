@@ -24,7 +24,8 @@ enum : u32 {
   BLOCK_CHUNK_SLOT_COUNT = BLOCK_CHUNK_SIZE >> 2,
   BLOCK_CHUNK_RAM_PAGES = 0x1000000u >> BLOCK_CHUNK_SHIFT,
   BLOCK_CHUNK_BIOS_PAGES = 0x400000u >> BLOCK_CHUNK_SHIFT,
-  BLOCK_CHUNK_PAGES_PER_SEGMENT = BLOCK_CHUNK_RAM_PAGES + BLOCK_CHUNK_BIOS_PAGES,
+  BLOCK_CHUNK_PAGES_PER_SEGMENT = BLOCK_CHUNK_RAM_PAGES +
+      BLOCK_CHUNK_BIOS_PAGES,
   BLOCK_PAGE_LUT_SIZE = 3u * BLOCK_CHUNK_PAGES_PER_SEGMENT,
   // Compile a block on first entry. The block interpreter remains the fallback
   // if compilation is unavailable or fails.
@@ -180,7 +181,7 @@ struct CachedBlock {
   u8 count;
   u8 slot_index;
   u8 side_exit_count;
-  u8 flags; // BLOCK_FLAG_*
+  u8 flags;      // BLOCK_FLAG_*
   u16 page_next; // next block index in the same page, or BLOCK_NO_INDEX
   CachedOp ops[BLOCK_MAX_OPS];
   u32 words[BLOCK_MAX_OPS]; // flush revalidation

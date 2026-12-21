@@ -83,8 +83,7 @@ struct SpuNibbleTable {
   constexpr SpuNibbleTable() : values{} {
     for (u32 shift = 0; shift < 16; shift++) {
       for (u32 nibble = 0; nibble < 16; nibble++) {
-        values[shift][nibble] =
-            (s16)(((s16)(nibble << 12)) >> shift);
+        values[shift][nibble] = (s16)(((s16)(nibble << 12)) >> shift);
       }
     }
   }
@@ -596,7 +595,7 @@ static SLOP_FORCEINLINE s16 voice_output(Spu* spu, SpuVoice* voice, u32 step) {
 // Advances one voice by one 44.1 kHz frame and returns its envelope-scaled
 // sample.
 static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
-                                      bool noise) {
+                                       bool noise) {
   voice_env_tick(spu, voice, index);
   if (!voice->playing) {
     return 0;

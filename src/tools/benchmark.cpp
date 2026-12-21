@@ -830,10 +830,8 @@ static bool run_gte() {
     g->fc[0] = 100;
     g->fc[1] = 80;
     g->fc[2] = 60;
-    s16 const rotation[9] = {0x1000, 0,      0, 0, 0x1000,
-                             0,      0, 0x1000};
-    s16 const light[9] = {0x0800, 0,      0, 0, 0x0800,
-                          0,      0, 0x0800};
+    s16 const rotation[9] = {0x1000, 0, 0, 0, 0x1000, 0, 0, 0x1000};
+    s16 const light[9] = {0x0800, 0, 0, 0, 0x0800, 0, 0, 0x0800};
     for (u32 i = 0; i < 9; i++) {
       g->rt[i >> 1][i & 1] = rotation[i];
       g->l[i >> 1][i & 1] = light[i];
@@ -864,15 +862,9 @@ static bool run_gte() {
     u32 command;
   };
   Case const cases[] = {
-      {"rtps", 0x4A080001u},
-      {"rtpt", 0x4A080030u},
-      {"nclip", 0x4A000006u},
-      {"avsz3", 0x4A00002Du},
-      {"mvmva", 0x4A080012u},
-      {"ncs", 0x4A08041Eu},
-      {"ncds", 0x4A080413u},
-      {"ncdt", 0x4A080416u},
-      {"ncct", 0x4A08043Fu},
+      {"rtps", 0x4A080001u},  {"rtpt", 0x4A080030u},  {"nclip", 0x4A000006u},
+      {"avsz3", 0x4A00002Du}, {"mvmva", 0x4A080012u}, {"ncs", 0x4A08041Eu},
+      {"ncds", 0x4A080413u},  {"ncdt", 0x4A080416u},  {"ncct", 0x4A08043Fu},
   };
   for (Case const& item : cases) {
     f64 seconds = measure(5, [&] {
@@ -882,8 +874,7 @@ static bool run_gte() {
       }
     });
     std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name,
-                 seconds,
-                 (f64)ITERATIONS / seconds / 1'000'000.0);
+                 seconds, (f64)ITERATIONS / seconds / 1'000'000.0);
   }
 
   u32 const mix[] = {0x4A080030u, 0x4A080030u, 0x4A000006u, 0x4A00002Du,
@@ -989,8 +980,8 @@ static bool run_transfers() {
                "bulk GP0 upload", seconds,
                (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
                (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
-  bool const bulk_ok = gpu->vram[0] == 0x5678u &&
-                       gpu->vram[GPU_VRAM_PIXELS - 1] == 0x1234u;
+  bool const bulk_ok =
+      gpu->vram[0] == 0x5678u && gpu->vram[GPU_VRAM_PIXELS - 1] == 0x1234u;
   std::println("transfer bulk upload: {}", bulk_ok ? "ok" : "FAIL");
   if (!bulk_ok) {
     return false;

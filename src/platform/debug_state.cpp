@@ -74,8 +74,8 @@ static constexpr DebugRegionInfo DEBUG_REGIONS[] = {
      DebugBuffer::Card0},
     {"card1", 0xF2020000u, MEMORY_CARD_SIZE, DebugSubsystem::Count, true,
      DebugBuffer::Card1},
-    {"mdec_in", 0xF3000000u, MDEC_INPUT_WORDS * 4u, DebugSubsystem::Count,
-     true, DebugBuffer::MdecIn},
+    {"mdec_in", 0xF3000000u, MDEC_INPUT_WORDS * 4u, DebugSubsystem::Count, true,
+     DebugBuffer::MdecIn},
     {"mdec_out", 0xF4000000u, MDEC_OUTPUT_BYTES, DebugSubsystem::Count, true,
      DebugBuffer::MdecOut},
 };

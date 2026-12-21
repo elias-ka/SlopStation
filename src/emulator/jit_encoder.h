@@ -75,12 +75,11 @@ public:
     }
     for (u32 i = 0; i < fixup_count_; i++) {
       Fixup const& fixup = fixups_[i];
-      if (fixup.label_id >= MAX_LABELS ||
-          !label_bound_[fixup.label_id]) {
+      if (fixup.label_id >= MAX_LABELS || !label_bound_[fixup.label_id]) {
         return false;
       }
-      s64 delta = (s64)label_offsets_[fixup.label_id] -
-                  (s64)(fixup.disp_offset + 4);
+      s64 delta =
+          (s64)label_offsets_[fixup.label_id] - (s64)(fixup.disp_offset + 4);
       if (delta < INT32_MIN || delta > INT32_MAX) {
         return false;
       }
@@ -490,8 +489,7 @@ public:
   }
   void jmp(Mem mem) {
     MemEnc me = decode_mem(mem);
-    emit_rex(false, 0, me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(false, 0, me.has_index ? me.index : 0, me.has_base ? me.base : 0);
     put8(0xFF);
     emit_mem_rm(4, me);
   }

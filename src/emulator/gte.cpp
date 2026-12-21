@@ -451,14 +451,14 @@ static void gte_rtp(Gte* gte, u32 vector, bool depth_cue) {
 }
 
 static inline __m128i gte_clamp_epi32(__m128i value, __m128i minimum,
-                                     __m128i maximum, bool* saturated) {
+                                      __m128i maximum, bool* saturated) {
   __m128i below = _mm_cmpgt_epi32(minimum, value);
   __m128i above = _mm_cmpgt_epi32(value, maximum);
   __m128i sat = _mm_or_si128(below, above);
-  __m128i result =
-      _mm_or_si128(_mm_andnot_si128(below, value), _mm_and_si128(below, minimum));
-  result =
-      _mm_or_si128(_mm_andnot_si128(above, result), _mm_and_si128(above, maximum));
+  __m128i result = _mm_or_si128(_mm_andnot_si128(below, value),
+                                _mm_and_si128(below, minimum));
+  result = _mm_or_si128(_mm_andnot_si128(above, result),
+                        _mm_and_si128(above, maximum));
   *saturated = _mm_movemask_ps(_mm_castsi128_ps(sat)) != 0;
   return result;
 }
@@ -494,17 +494,17 @@ static bool gte_rtpt_fast(Gte* gte) {
     u64 mag = (u64)(value < 0 ? -value : value);
     max_tr = mag > max_tr ? mag : max_tr;
   }
-  u64 bound = (max_tr << 12) +
-              (u64)max_matrix * ((u64)max_x + (u64)max_y + (u64)max_z);
+  u64 bound =
+      (max_tr << 12) + (u64)max_matrix * ((u64)max_x + (u64)max_y + (u64)max_z);
   if (bound > (u64)GTE_MAC0_MAX) {
     return false;
   }
 
-  __m128i const vxy = _mm_setr_epi16(
-      gte->v[0].x, gte->v[0].y, gte->v[1].x, gte->v[1].y, gte->v[2].x,
-      gte->v[2].y, 0, 0);
-  __m128i const vz = _mm_setr_epi16(gte->v[0].z, 0, gte->v[1].z, 0,
-                                    gte->v[2].z, 0, 0, 0);
+  __m128i const vxy =
+      _mm_setr_epi16(gte->v[0].x, gte->v[0].y, gte->v[1].x, gte->v[1].y,
+                     gte->v[2].x, gte->v[2].y, 0, 0);
+  __m128i const vz =
+      _mm_setr_epi16(gte->v[0].z, 0, gte->v[1].z, 0, gte->v[2].z, 0, 0, 0);
 
   __m128i raw[3];
   for (u32 row = 0; row < 3; row++) {
@@ -513,12 +513,12 @@ static bool gte_rtpt_fast(Gte* gte) {
     s16 m2 = matrix_element(gte->rt, row * 3 + 2);
     __m128i m01 = _mm_setr_epi16(m0, m1, m0, m1, m0, m1, 0, 0);
     __m128i m2v = _mm_setr_epi16(m2, 0, m2, 0, m2, 0, 0, 0);
-    __m128i sum = _mm_add_epi32(_mm_madd_epi16(vxy, m01),
-                                _mm_madd_epi16(vz, m2v));
+    __m128i sum =
+        _mm_add_epi32(_mm_madd_epi16(vxy, m01), _mm_madd_epi16(vz, m2v));
     s32 translated = (s32)((s64)gte->tr[row] * 4096);
     __m128i const lane_mask = _mm_setr_epi32(-1, -1, -1, 0);
-    raw[row] = _mm_and_si128(
-        _mm_add_epi32(sum, _mm_set1_epi32(translated)), lane_mask);
+    raw[row] = _mm_and_si128(_mm_add_epi32(sum, _mm_set1_epi32(translated)),
+                             lane_mask);
   }
 
   u32 flag = 0;
@@ -536,9 +536,8 @@ static bool gte_rtpt_fast(Gte* gte) {
       }
     } else {
       bool ir3_saturated = false;
-      (void)gte_clamp_epi32(_mm_srai_epi32(raw[2], 12),
-                            _mm_set1_epi32(-0x8000), ir_max,
-                            &ir3_saturated);
+      (void)gte_clamp_epi32(_mm_srai_epi32(raw[2], 12), _mm_set1_epi32(-0x8000),
+                            ir_max, &ir3_saturated);
       if (ir3_saturated) {
         flag |= GTE_FLAG_IR3;
       }
@@ -1001,8 +1000,7 @@ static constexpr GteRegAccess GTE_DATA_REGS[32] = {
     gte_stored_access((u16)offsetof(Gte, sxy) + 0, 4, false),
     gte_stored_access((u16)offsetof(Gte, sxy) + 4, 4, false),
     gte_stored_access((u16)offsetof(Gte, sxy) + 8, 4, false),
-    gte_write_only_access((u16)offsetof(Gte, sxy) + 8, 4,
-                          GteRegWrite::SxyFifo),
+    gte_write_only_access((u16)offsetof(Gte, sxy) + 8, 4, GteRegWrite::SxyFifo),
     gte_stored_access((u16)offsetof(Gte, sz) + 0, 2, false),
     gte_stored_access((u16)offsetof(Gte, sz) + 2, 2, false),
     gte_stored_access((u16)offsetof(Gte, sz) + 4, 2, false),
@@ -1082,8 +1080,7 @@ static u32 gte_read_stored(Gte const* gte, GteRegAccess const* access) {
   return access->sign ? (u32)(s32)(s16)half : (u32)half;
 }
 
-static void gte_write_stored(Gte* gte, GteRegAccess const* access,
-                             u32 value) {
+static void gte_write_stored(Gte* gte, GteRegAccess const* access, u32 value) {
   u8* p = (u8*)gte + access->offset;
   if (access->size == 4) {
     mem_copy(p, &value, (iz)sizeof(value));

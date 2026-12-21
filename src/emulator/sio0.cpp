@@ -136,8 +136,7 @@ static void pad_latch_host(Sio0* sio0, u32 port, Pad* pad) {
   if (pad->config_mode || pad_locked(pad)) {
     return;
   }
-  pad->mode =
-      pad->mode == PadMode::Analog ? PadMode::Digital : PadMode::Analog;
+  pad->mode = pad->mode == PadMode::Analog ? PadMode::Digital : PadMode::Analog;
   pad_sync_output(sio0, port, pad);
 }
 
@@ -310,7 +309,8 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     pad_decode_motors(sio0, port, pad, countof(pad->motor_bytes));
   } else if (command == PAD_CMD_SET_MAIN_MODE) {
     if (pad->pending_mode_valid && pad->pending_mode <= 0x01) {
-      pad->mode = pad->pending_mode == 0x01 ? PadMode::Analog : PadMode::Digital;
+      pad->mode =
+          pad->pending_mode == 0x01 ? PadMode::Analog : PadMode::Digital;
       pad->config_lock = pad->pending_lock;
       pad_sync_output(sio0, port, pad);
     }

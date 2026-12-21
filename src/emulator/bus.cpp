@@ -147,8 +147,7 @@ static void update_ram_mirror_pages(Bus* bus) {
 // Updates the BIOS ROM and discard-write mappings and their cost entries in
 // place for both the 512 KiB window and the 4 MiB mirror span.
 static void update_bios_mirror_pages(Bus* bus) {
-  u32 const max_pages =
-      (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE) >> BUS_PAGE_SHIFT;
+  u32 const max_pages = (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE) >> BUS_PAGE_SHIFT;
   u32 const mapped_pages =
       (bus->bios_mirror_enabled ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
                                 : BUS_BIOS_SIZE) >>

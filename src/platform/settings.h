@@ -26,5 +26,6 @@ void settings_load(Arena* arena, Str path, Options* options,
 // dropping the oldest past the cap.
 void settings_recent_add(Arena* arena, RecentMedia* recent, Str path);
 
-// `<executable dir>/slopstation.ini`. Empty when the directory cannot be determined.
+// `<executable dir>/slopstation.ini`. Empty when the directory cannot be
+// determined.
 Str settings_default_path(Arena* arena);

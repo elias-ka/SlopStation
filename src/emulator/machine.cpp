@@ -810,9 +810,8 @@ static void machine_sync_sio0(Machine* machine) {
     return;
   }
   u64 const now = machine->cpu.cycles_total;
-  u64 const elapsed = now > machine->sio0_last_cycle
-                          ? now - machine->sio0_last_cycle
-                          : 0;
+  u64 const elapsed =
+      now > machine->sio0_last_cycle ? now - machine->sio0_last_cycle : 0;
   u32 const delta = elapsed > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)elapsed;
   if ((machine->sio0.irq || machine->sio0.irq_wait_cycles != 0) &&
       sio0_step(&machine->sio0, delta)) {
@@ -826,12 +825,10 @@ static void machine_sync_cdrom(Machine* machine) {
     return;
   }
   u64 const now = machine->cpu.cycles_total;
-  u64 remaining = now > machine->cdrom_last_cycle
-                      ? now - machine->cdrom_last_cycle
-                      : 0;
+  u64 remaining =
+      now > machine->cdrom_last_cycle ? now - machine->cdrom_last_cycle : 0;
   do {
-    u32 const chunk =
-        remaining > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)remaining;
+    u32 const chunk = remaining > 0x7FFFFFFFu ? 0x7FFFFFFFu : (u32)remaining;
     cdrom_advance(&machine->cdrom, chunk);
     remaining -= chunk;
   } while (remaining > 0);
@@ -1255,7 +1252,7 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
   u64 start = machine->cpu.cycles_total;
   u64 end = start + cycle_limit;
   CpuWatch watch{machine->watch_pc, machine->watch_count, &machine->watch_ack,
-                machine->watch_hash};
+                 machine->watch_hash};
 
   for (;;) {
     u64 now = machine->cpu.cycles_total;

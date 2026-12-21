@@ -96,9 +96,9 @@ void write(Channel channel, Level level, SourceLoc loc,
 // `channel` is the bare enumerator name: LOG_ERROR(Cpu, "...") writes to
 // slop::log::Channel::Cpu.
 #define LOG_GENERIC(level, channel, ...)                                       \
-  ::slop::log::write(::slop::log::Channel::channel, ::slop::log::Level::level,    \
-                    ::slop::log::SourceLoc{__FILE__, __LINE__, __func__},       \
-                    __VA_ARGS__)
+  ::slop::log::write(::slop::log::Channel::channel, ::slop::log::Level::level, \
+                     ::slop::log::SourceLoc{__FILE__, __LINE__, __func__},     \
+                     __VA_ARGS__)
 #define LOG_TRACE(channel, ...) LOG_GENERIC(Trace, channel, __VA_ARGS__)
 #define LOG_DEBUG(channel, ...) LOG_GENERIC(Debug, channel, __VA_ARGS__)
 #define LOG_INFO(channel, ...) LOG_GENERIC(Info, channel, __VA_ARGS__)

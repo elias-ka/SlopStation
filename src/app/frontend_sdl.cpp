@@ -519,7 +519,8 @@ static bool frontend_ui_init(Frontend* frontend) {
   ui_apply_style();
 
   ImGuiIO& io = ImGui::GetIO();
-  // slopstation.ini is the application's file; ImGui must not create one of its own.
+  // slopstation.ini is the application's file; ImGui must not create one of its
+  // own.
   io.IniFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
@@ -565,11 +566,13 @@ static void frontend_ui_shutdown(Frontend* frontend) {
 }
 
 // The title names the build first: `SlopStation <version>` in the launcher and
-// `SlopStation <version> | <game>` while a game runs. The stats readout appends to
-// whichever one is current.
+// `SlopStation <version> | <game>` while a game runs. The stats readout appends
+// to whichever one is current.
 static Str compose_title(Arena* arena, Str title) {
   return title.len > 0
-             ? str_concat(arena, str_from_cstr("SlopStation " SLOP_VERSION " | "), title)
+             ? str_concat(arena,
+                          str_from_cstr("SlopStation " SLOP_VERSION " | "),
+                          title)
              : str_from_cstr("SlopStation " SLOP_VERSION);
 }
 
@@ -683,8 +686,7 @@ void frontend_stop_rumble(Frontend* frontend) {
 static void frontend_auto_assign(Frontend* frontend) {
   bool used[2] = {false, false};
   for (u32 i = 0; i < frontend->device_count; i++) {
-    if (frontend->devices[i].port >= 0 &&
-        frontend->devices[i].port < 2) {
+    if (frontend->devices[i].port >= 0 && frontend->devices[i].port < 2) {
       used[frontend->devices[i].port] = true;
     } else {
       frontend->devices[i].port = -1;
@@ -868,8 +870,7 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
     frontend_load_gamepad_mappings(frontend);
     frontend_open_gamepads(frontend);
   } else {
-    LOG_WARNING(Shell, "SDL gamepad subsystem unavailable: {}",
-                SDL_GetError());
+    LOG_WARNING(Shell, "SDL gamepad subsystem unavailable: {}", SDL_GetError());
   }
 
   // Resolve the opening placement. Saved geometry wins unless this run
@@ -1244,8 +1245,7 @@ bool frontend_present(Frontend* frontend) {
     }
     u32 const row_bytes = frame_width * (u32)sizeof(u32);
     if ((u32)pitch == row_bytes) {
-      mem_copy(pixels, frontend->frame,
-               (iz)frame_height * (iz)row_bytes);
+      mem_copy(pixels, frontend->frame, (iz)frame_height * (iz)row_bytes);
     } else {
       for (u32 y = 0; y < frame_height; y++) {
         u8* dst = (u8*)pixels + (iz)y * (iz)pitch;
@@ -1471,7 +1471,8 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
   };
 
   // Positional mapping: SDL's face buttons name physical positions, not
-  // vendor glyphs. ps1_docs/sio/controllersandmemorycards/controllers-standard-digital-analog-controllers.md
+  // vendor glyphs.
+  // ps1_docs/sio/controllersandmemorycards/controllers-standard-digital-analog-controllers.md
   press(SDL_GAMEPAD_BUTTON_SOUTH, PAD_BUTTON_CROSS);
   press(SDL_GAMEPAD_BUTTON_EAST, PAD_BUTTON_CIRCLE);
   press(SDL_GAMEPAD_BUTTON_WEST, PAD_BUTTON_SQUARE);
@@ -1541,8 +1542,7 @@ static void frontend_apply_rumble(Frontend* frontend) {
       continue;
     }
     PadOutput output = feedback_read(&frontend->feedback[port]);
-    if (!frontend->rumble_enabled ||
-        (output.large == 0 && !output.small)) {
+    if (!frontend->rumble_enabled || (output.large == 0 && !output.small)) {
       frontend_device_stop_rumble(device);
       continue;
     }
@@ -1580,7 +1580,8 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
   if (!frontend || port < -1 || port > 1) {
     return false;
   }
-  GamepadDevice* device = frontend_id_device(frontend, (SDL_JoystickID)device_id);
+  GamepadDevice* device =
+      frontend_id_device(frontend, (SDL_JoystickID)device_id);
   if (!device) {
     return false;
   }
@@ -1592,8 +1593,7 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
     frontend_device_stop_rumble(device);
     device->port = -1;
   } else {
-    GamepadDevice* occupant =
-        frontend_port_device(frontend, (u32)port);
+    GamepadDevice* occupant = frontend_port_device(frontend, (u32)port);
     if (old_port >= 0) {
       if (occupant) {
         frontend_device_stop_rumble(occupant);

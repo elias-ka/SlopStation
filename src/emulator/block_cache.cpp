@@ -34,8 +34,8 @@ static bool block_chunk_index(u32 pc, u32* out) {
   if (paddr < BUS_RAM_MIRROR_MAX) {
     page = paddr >> BLOCK_CHUNK_SHIFT;
   } else if (paddr >= BUS_BIOS_BASE && paddr < BUS_BIOS_MIRROR_END) {
-    page = BLOCK_CHUNK_RAM_PAGES +
-           ((paddr - BUS_BIOS_BASE) >> BLOCK_CHUNK_SHIFT);
+    page =
+        BLOCK_CHUNK_RAM_PAGES + ((paddr - BUS_BIOS_BASE) >> BLOCK_CHUNK_SHIFT);
   } else {
     return false;
   }
@@ -66,9 +66,9 @@ static u16* block_chunk_alloc(CodeCache* cache) {
   if (slots != nullptr) {
     mem_copy(&cache->free_chunk, slots, (iz)sizeof(cache->free_chunk));
   } else {
-    slots = (u16*)arena_push(cache->arena,
-                             (iz)sizeof(u16) * BLOCK_CHUNK_SLOT_COUNT,
-                             (iz)alignof(u16*));
+    slots =
+        (u16*)arena_push(cache->arena, (iz)sizeof(u16) * BLOCK_CHUNK_SLOT_COUNT,
+                         (iz)alignof(u16*));
   }
   for (u32 i = 0; i < BLOCK_CHUNK_SLOT_COUNT; i++) {
     slots[i] = BLOCK_NO_INDEX;
@@ -839,8 +839,7 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   cache->blocks = push_array_no_zero(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
   cache->block_count = BLOCK_CACHE_BLOCKS;
   cache->block_pages = push_array_no_zero(arena, u16*, BLOCK_PAGE_LUT_SIZE);
-  mem_zero(cache->block_pages,
-           (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
+  mem_zero(cache->block_pages, (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
   cache->ram_code_bits = push_array_no_zero(arena, u8, BUS_RAM_SIZE / 32);
   mem_zero(cache->ram_code_bits, (iz)(BUS_RAM_SIZE / 32));
   cache->arena = arena;
@@ -899,8 +898,8 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
   if (block != nullptr) {
     bool const trace_match =
         ((block->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace;
-    if (block->map_generation == bus->map_generation &&
-        block->count > 0 && trace_match) {
+    if (block->map_generation == bus->map_generation && block->count > 0 &&
+        trace_match) {
       bool stale = block->generation != bus->code_generation;
       if (!stale && (pc & 0x1F0000u) == 0 &&
           (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
@@ -925,8 +924,7 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
         block->count = 0;
       }
     }
-    return code_cache_build(cache, bus, pc, block, true, watch_pc,
-                            watch_count);
+    return code_cache_build(cache, bus, pc, block, true, watch_pc, watch_count);
   }
 
   CachedBlock* fresh = block_alloc(cache);
@@ -960,8 +958,8 @@ void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
       continue;
     }
     BlockOp id = (BlockOp)out_ops[i].id;
-    if ((id != BlockOp::Beq && id != BlockOp::Bne &&
-         id != BlockOp::Blez && id != BlockOp::Bgtz) ||
+    if ((id != BlockOp::Beq && id != BlockOp::Bne && id != BlockOp::Blez &&
+         id != BlockOp::Bgtz) ||
         out_ops[i].aux == block->pc + 4u * i + 8u) {
       continue;
     }
@@ -1005,7 +1003,6 @@ bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {
     return false;
   }
   block->jit_entry = cache->jit->compile(cache->jit->ctx, bus, block);
-  block->jit_state =
-      block->jit_entry ? JitState::Compiled : JitState::Rejected;
+  block->jit_state = block->jit_entry ? JitState::Compiled : JitState::Rejected;
   return block->jit_entry != nullptr;
 }

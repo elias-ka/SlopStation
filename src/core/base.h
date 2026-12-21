@@ -311,7 +311,7 @@ struct ScopedDefer {
 #define SLOP_DEFER_CAT(a, b) SLOP_DEFER_CAT_(a, b)
 
 #define DEFER(...)                                                             \
-  [[maybe_unused]] const auto SLOP_DEFER_CAT(defer_, __LINE__) =                \
+  [[maybe_unused]] const auto SLOP_DEFER_CAT(defer_, __LINE__) =               \
       ::defer_detail::ScopedDefer {                                            \
     [&]() __VA_ARGS__                                                          \
   }

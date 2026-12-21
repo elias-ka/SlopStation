@@ -156,8 +156,7 @@ static void jit_grow_sites(JitContext* jit, u32 needed) {
   }
   JitCallsite* sites = push_array_no_zero(jit->arena, JitCallsite, cap);
   if (jit->site_count > 0) {
-    mem_copy(sites, jit->sites,
-             (iz)sizeof(JitCallsite) * (iz)jit->site_count);
+    mem_copy(sites, jit->sites, (iz)sizeof(JitCallsite) * (iz)jit->site_count);
   }
   jit->sites = sites;
   jit->site_capacity = cap;
@@ -167,8 +166,7 @@ static void jit_grow_slow_pcs(JitContext* jit, u32 needed) {
   if (needed <= jit->slow_capacity) {
     return;
   }
-  u32 cap =
-      jit->slow_capacity ? jit->slow_capacity * 2 : JIT_INITIAL_SLOW_PCS;
+  u32 cap = jit->slow_capacity ? jit->slow_capacity * 2 : JIT_INITIAL_SLOW_PCS;
   if (cap < needed) {
     cap = needed;
   }
@@ -177,8 +175,7 @@ static void jit_grow_slow_pcs(JitContext* jit, u32 needed) {
   }
   u32* slow_pcs = push_array_no_zero(jit->arena, u32, cap);
   if (jit->slow_pc_count > 0) {
-    mem_copy(slow_pcs, jit->slow_pcs,
-             (iz)sizeof(u32) * (iz)jit->slow_pc_count);
+    mem_copy(slow_pcs, jit->slow_pcs, (iz)sizeof(u32) * (iz)jit->slow_pc_count);
   }
   jit->slow_pcs = slow_pcs;
   jit->slow_capacity = cap;
@@ -333,8 +330,6 @@ static u32 emit_direct_store(JitEncoder& a, JitRegCache* cache,
   }
   return offset;
 }
-
-
 
 // The checked BIOS data cost changes with COM_DELAY, so read it at run time.
 static void emit_bios_data_cost(JitEncoder& a) {
@@ -572,8 +567,8 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
                  asmjit::Label epilogue, JitEmitState* emit, bool patch,
                  bool slow_pc, u32 index) {
   BlockOp id = (BlockOp)op->id;
-  bool is_store = id == BlockOp::Sb || id == BlockOp::Sh ||
-                  id == BlockOp::Sw || id == BlockOp::Swc2;
+  bool is_store = id == BlockOp::Sb || id == BlockOp::Sh || id == BlockOp::Sw ||
+                  id == BlockOp::Swc2;
   u32 width = 4;
   bool sign = false;
   if (id == BlockOp::Lwc2 || id == BlockOp::Swc2) {
@@ -1049,8 +1044,7 @@ static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
   cold.index = index;
   cold.cache = emit->cache;
   cold.label = a.new_label();
-  a.mov(x86::edx,
-        x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
+  a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
   a.test(x86::edx, asmjit::imm(SR_CU2));
   a.jz(cold.label);
 }
@@ -1078,14 +1072,14 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
     }
     if (reg == 24) {
       a.movsxd(x86::rcx, x86::eax);
-      a.mov(x86::qword_ptr(x86::rbx,
-                           (int32_t)(GTE + (u32)offsetof(Gte, s_mac0))),
-            x86::rcx);
+      a.mov(
+          x86::qword_ptr(x86::rbx, (int32_t)(GTE + (u32)offsetof(Gte, s_mac0))),
+          x86::rcx);
     } else if (reg == 27) {
       a.movsxd(x86::rcx, x86::eax);
-      a.mov(x86::qword_ptr(x86::rbx,
-                           (int32_t)(GTE + (u32)offsetof(Gte, s_mac3))),
-            x86::rcx);
+      a.mov(
+          x86::qword_ptr(x86::rbx, (int32_t)(GTE + (u32)offsetof(Gte, s_mac3))),
+          x86::rcx);
     }
     break;
   case GteRegWrite::SxyFifo: {
@@ -1352,12 +1346,10 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     if (rs >= 16) {
       cache_flush(a, &emit->cache);
 #if defined(_WIN32)
-      a.lea(x86::rcx,
-            x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
+      a.lea(x86::rcx, x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
       a.mov(x86::edx, asmjit::imm(op->aux));
 #else
-      a.lea(x86::rdi,
-            x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
+      a.lea(x86::rdi, x86::qword_ptr(x86::rbx, (int32_t)offsetof(Cpu, gte)));
       a.mov(x86::esi, asmjit::imm(op->aux));
 #endif
       a.mov(x86::rax, asmjit::imm((u64)(uintptr_t)&gte_execute));
@@ -1599,8 +1591,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
   if (cache->jit == nullptr) {
     return chain_fail(current);
   }
-  if (current != nullptr &&
-      (current->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+  if (current != nullptr && (current->flags & BLOCK_FLAG_WRITES_SR) != 0) {
     return chain_fail(current);
   }
   if (cpu->exception_taken || bus->immediate || cpu->irq_pending != 0) {
@@ -1702,8 +1693,7 @@ static void emit_shared_return(JitEncoder& a) {
   a.ret();
 }
 
-static void emit_chain_dispatch(JitEncoder& a,
-                                asmjit::Label return_label) {
+static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
   asmjit::Label slow = a.new_label();
   a.cmp(JIT_CYCLES_REG, x86::r13);
   a.jae(return_label);
@@ -1712,20 +1702,17 @@ static void emit_chain_dispatch(JitEncoder& a,
 #if defined(_WIN32)
   a.test(x86::r15, x86::r15);
   a.jz(return_label);
-  a.cmp(x86::byte_ptr(x86::r15, offsetof(CodeCache, no_chain)),
-        asmjit::imm(0));
+  a.cmp(x86::byte_ptr(x86::r15, offsetof(CodeCache, no_chain)), asmjit::imm(0));
   a.jne(return_label);
 #else
   a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
   a.test(x86::r10, x86::r10);
   a.jz(return_label);
-  a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)),
-        asmjit::imm(0));
+  a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)), asmjit::imm(0));
   a.jne(return_label);
 #endif
   a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
-  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)),
-        x86::eax);
+  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)), x86::eax);
   a.jne(slow);
   a.mov(x86::rcx,
         x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
@@ -1955,9 +1942,8 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   // can change COP0 SR (including SR.IsC) must return to the runner so the
   // next execution mode is selected there; only the run deadline and chain
   // controls remain for other blocks.
-  void* tail = (block->flags & BLOCK_FLAG_WRITES_SR) != 0
-                   ? shared->return_entry
-                   : shared->chain_entry;
+  void* tail = (block->flags & BLOCK_FLAG_WRITES_SR) != 0 ? shared->return_entry
+                                                          : shared->chain_entry;
   a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)tail));
   a.jmp(x86::rax);
 
@@ -2242,10 +2228,9 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   // code cannot jump into a released span. Low-RAM blocks are never chain
   // targets: the C resolver must revalidate their words through the cache
   // lookup before entering the root entry.
-  block->jit_chain_entry =
-      (block->flags & BLOCK_FLAG_LOW_RAM) != 0
-          ? nullptr
-          : (u8*)span.rx() + emit.chain_offset;
+  block->jit_chain_entry = (block->flags & BLOCK_FLAG_LOW_RAM) != 0
+                               ? nullptr
+                               : (u8*)span.rx() + emit.chain_offset;
   block->jit_body_entry = (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;

@@ -1,7 +1,7 @@
 #include "ui.h"
 
-#include <imgui.h>
 #include <cstdio>
+#include <imgui.h>
 
 struct Ui {
   bool about_open;
@@ -554,8 +554,8 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
   ImGui::Text("Port %u", port + 1);
   char preview[128];
   if (port_state.has_device && port_state.name.len > 0) {
-    std::snprintf(preview, sizeof(preview), "%.*s",
-                  (int)port_state.name.len, port_state.name.data);
+    std::snprintf(preview, sizeof(preview), "%.*s", (int)port_state.name.len,
+                  port_state.name.data);
   } else {
     std::snprintf(preview, sizeof(preview), "None");
   }

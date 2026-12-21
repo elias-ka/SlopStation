@@ -125,8 +125,7 @@ static void check_interrupt(Cpu* cpu, Bus* bus) {
   // 10. ps1_docs/cpu/cpuspecifications.md, cop0r13 and SR bit table.
   u32 const sr = cpu->cop0[COP0_SR];
   if ((sr & SR_IEC) == 0 ||
-      (cpu->cop0[COP0_CAUSE] & sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2)) ==
-          0) {
+      (cpu->cop0[COP0_CAUSE] & sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2)) == 0) {
     return;
   }
   {
@@ -1181,8 +1180,7 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   u32 inst = 0;
   if (fetch_page != nullptr) [[likely]] {
     bus->fault = false;
-    mem_copy(&inst, fetch_page + (fetch_pc & BUS_PAGE_MASK),
-             (iz)sizeof(inst));
+    mem_copy(&inst, fetch_page + (fetch_pc & BUS_PAGE_MASK), (iz)sizeof(inst));
   } else {
     inst = bus_fetch32(bus, fetch_pc);
   }
@@ -1320,7 +1318,7 @@ struct BlockState {
 };
 
 static SLOP_FORCEINLINE void block_state_load(BlockState* state,
-                                             Cpu const* cpu) {
+                                              Cpu const* cpu) {
   state->pc = cpu->pc;
   state->next_pc = cpu->next_pc;
   state->current_pc = cpu->current_pc;
@@ -1336,7 +1334,7 @@ static SLOP_FORCEINLINE void block_state_load(BlockState* state,
 }
 
 static SLOP_FORCEINLINE void block_state_store(Cpu* cpu,
-                                              BlockState const* state) {
+                                               BlockState const* state) {
   cpu->pc = state->pc;
   cpu->next_pc = state->next_pc;
   cpu->current_pc = state->current_pc;
@@ -1353,8 +1351,8 @@ static SLOP_FORCEINLINE void block_state_store(Cpu* cpu,
 
 // Writes resident block state back to Cpu and clears the delay-slot bit that
 // describes the just-executed instruction, matching cpu_run_block's exit.
-static SLOP_FORCEINLINE void block_state_flush(Cpu* cpu, BlockState const* state,
-                                              bool* live) {
+static SLOP_FORCEINLINE void
+block_state_flush(Cpu* cpu, BlockState const* state, bool* live) {
   if (*live) {
     block_state_store(cpu, state);
     cpu->in_delay_slot = false;
@@ -1363,7 +1361,7 @@ static SLOP_FORCEINLINE void block_state_flush(Cpu* cpu, BlockState const* state
 }
 
 static SLOP_FORCEINLINE void state_set_gpr(Cpu* cpu, BlockState* state,
-                                          u32 index, u32 value) {
+                                           u32 index, u32 value) {
   if (index != 0) {
     cpu->gpr[index] = value;
     state->written_mask |= 1u << index;
@@ -1371,7 +1369,7 @@ static SLOP_FORCEINLINE void state_set_gpr(Cpu* cpu, BlockState* state,
 }
 
 static SLOP_FORCEINLINE void state_branch(BlockState* state, u32 target,
-                                         bool take) {
+                                          bool take) {
   state->delay_next = true;
   state->branch_taken = take;
   if (take) {
@@ -1380,7 +1378,7 @@ static SLOP_FORCEINLINE void state_branch(BlockState* state, u32 target,
 }
 
 static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
-                                                BlockState* state, u32 pc) {
+                                                 BlockState* state, u32 pc) {
   switch ((BlockOp)op->id) {
   case BlockOp::Nop:
     break;
@@ -1558,7 +1556,7 @@ bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index) {
 // The local non-memory ops cannot take an exception or queue a load, so the
 // only cross-op state they need is the previous load's deferred commit.
 static SLOP_FORCEINLINE void block_finish_local(Cpu* cpu, BlockState* state,
-                                               PendingLoad previous) {
+                                                PendingLoad previous) {
   if (previous.valid && (state->written_mask & (1u << previous.reg)) == 0) {
     state_set_gpr(cpu, state, previous.reg, previous.value);
   }
@@ -1569,9 +1567,8 @@ static SLOP_FORCEINLINE void block_finish_local(Cpu* cpu, BlockState* state,
 // when the access lands in a fast RAM/BIOS page and isolated mode is off. Any
 // misalignment, slow/device page, or isolated-cache access returns false so
 // the caller takes the existing full `step_cached_op` path unchanged.
-static SLOP_FORCEINLINE bool block_run_fast_mem(Cpu* cpu, Bus* bus,
-                                                CachedOp const* op,
-                                                BlockState* state) {
+static SLOP_FORCEINLINE bool
+block_run_fast_mem(Cpu* cpu, Bus* bus, CachedOp const* op, BlockState* state) {
   if ((op->flags & (BLOCK_OP_LOADS | BLOCK_OP_STORE)) == 0) {
     return false;
   }
@@ -1873,8 +1870,7 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       CachedBlock* predicted = previous->chain_block;
       if (predicted != nullptr && predicted->pc == pc &&
           predicted->generation == code_gen &&
-          predicted->map_generation == map_gen &&
-          predicted->count != 0 &&
+          predicted->map_generation == map_gen && predicted->count != 0 &&
           ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
           (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0) {
         block = predicted;
@@ -2123,8 +2119,7 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       }
       continue;
     }
-    if (chain_blocks && previous != nullptr &&
-        previous->chain_block != block) {
+    if (chain_blocks && previous != nullptr && previous->chain_block != block) {
       previous->chain_block = block;
     }
     previous = block;

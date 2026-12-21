@@ -393,8 +393,8 @@ static void app_apply_live_settings(App* app) {
 // save stores the identities of the controllers on ports 1 and 2.
 static void app_sync_controller_options(App* app) {
   FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-  u32 count = frontend_gamepad_list(app->frontend, infos,
-                                    FRONTEND_GAMEPAD_LIMIT);
+  u32 count =
+      frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
   for (u32 port = 0; port < 2; port++) {
     Str identity{};
     for (u32 i = 0; i < count; i++) {
@@ -409,15 +409,14 @@ static void app_sync_controller_options(App* app) {
   app->settings_dirty = true;
 }
 
-static void app_assign_controller(App* app, s32 port, u32 device,
-                                  bool detach) {
+static void app_assign_controller(App* app, s32 port, u32 device, bool detach) {
   if (port < 0 || port > 1) {
     return;
   }
   if (detach) {
     FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-    u32 count = frontend_gamepad_list(app->frontend, infos,
-                                      FRONTEND_GAMEPAD_LIMIT);
+    u32 count =
+        frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == port) {
         (void)frontend_assign_gamepad(app->frontend, infos[i].device, -1);
@@ -433,8 +432,8 @@ static void app_assign_controller(App* app, s32 port, u32 device,
 static void app_fill_controllers(App* app, UiControllers* out) {
   *out = {};
   FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-  u32 count = frontend_gamepad_list(app->frontend, infos,
-                                    FRONTEND_GAMEPAD_LIMIT);
+  u32 count =
+      frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
   u32 listed = count < UI_CONTROLLER_LIMIT ? count : UI_CONTROLLER_LIMIT;
   out->device_count = listed;
   for (u32 i = 0; i < listed; i++) {
@@ -652,7 +651,8 @@ int main(int argc, char** argv) {
   DEFER({ slop::log::shutdown(); });
   Str log_directory;
   if (os_executable_dir(arena, &log_directory)) {
-    Str log_path = str_join(arena, log_directory, str_from_cstr("slopstation.log"));
+    Str log_path =
+        str_join(arena, log_directory, str_from_cstr("slopstation.log"));
     (void)slop::log::add_file_sink(log_path, 1 << 20);
   }
   LOG_INFO(Shell, "slopstation started");
@@ -666,8 +666,8 @@ int main(int argc, char** argv) {
   settings_load(arena, settings_path, &options, &recent, &warnings);
   Options saved_options = options;
 
-  // Only the command line may start a game. Paths remembered in slopstation.ini fill
-  // the launcher, but they never boot on their own.
+  // Only the command line may start a game. Paths remembered in slopstation.ini
+  // fill the launcher, but they never boot on their own.
   bool args_disc = false;
   bool args_exe = false;
   for (int i = 1; i < argc; i++) {
@@ -749,9 +749,9 @@ int main(int argc, char** argv) {
   controller_config.saved_identity[0] = options.controller[0];
   controller_config.saved_identity[1] = options.controller[1];
   controller_config.rumble_enabled = options.rumble_enabled;
-  app.frontend = frontend_create(arena, options.scale, options.scale_set,
-                                 &saved_placement, Str{},
-                                 app.launch_host.audio_sink, controller_config);
+  app.frontend =
+      frontend_create(arena, options.scale, options.scale_set, &saved_placement,
+                      Str{}, app.launch_host.audio_sink, controller_config);
   if (!app.frontend) {
     return 1;
   }

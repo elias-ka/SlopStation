@@ -2,11 +2,12 @@
 
 #include "base.h"
 
-// Optional execution-tier attribution for `slopstation_bench --stats`. The counters are
-// null on normal runs, so the hot path pays only a pointer test at a block or
-// raster boundary. Time is collected as raw counter ticks and converted once at
-// report time. `now_ticks` and `ticks_per_second` are supplied by the
-// benchmark; the core does not depend on the machine profiling clock.
+// Optional execution-tier attribution for `slopstation_bench --stats`. The
+// counters are null on normal runs, so the hot path pays only a pointer test at
+// a block or raster boundary. Time is collected as raw counter ticks and
+// converted once at report time. `now_ticks` and `ticks_per_second` are
+// supplied by the benchmark; the core does not depend on the machine profiling
+// clock.
 struct ExecutionStats {
   u64 jit_cycles;
   u64 block_cycles;

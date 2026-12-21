@@ -130,7 +130,8 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
 #else
   if (options.jit == JitMode::On) {
     return launch_fail(
-        launch, "this build has no JIT backend; rebuild with SLOPSTATION_BUILD_JIT=ON");
+        launch,
+        "this build has no JIT backend; rebuild with SLOPSTATION_BUILD_JIT=ON");
   }
 #endif
 

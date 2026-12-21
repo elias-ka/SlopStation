@@ -168,8 +168,7 @@ bool debug_state_region_lookup(u32 address, DebugRegionInfo const** region,
                                u32* offset);
 // Live backing storage for a buffer region, or null when the region is not a
 // buffer or its backing is absent (an ejected memory card).
-u8* debug_state_region_buffer(DebugState* state,
-                              DebugRegionInfo const& region);
+u8* debug_state_region_buffer(DebugState* state, DebugRegionInfo const& region);
 
 bool debug_state_read(DebugState* state, DebugSubsystem subsystem, u32 offset,
                       u32 len, void* dst);

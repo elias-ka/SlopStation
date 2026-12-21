@@ -334,8 +334,7 @@ static void test_machine_fastmem_fallback() {
   if (windowed->bus.fastmem_base != nullptr) {
     check(windowed->bus.ram == windowed->bus.fastmem_base,
           "window RAM starts at the base");
-    check(windowed->bus.bios ==
-              windowed->bus.fastmem_base + BUS_BIOS_BASE,
+    check(windowed->bus.bios == windowed->bus.fastmem_base + BUS_BIOS_BASE,
           "window BIOS view offset");
     check(windowed->bus.scratch != nullptr, "window scratch storage exists");
     bus_write32(&windowed->bus, 0x00100000, 0xCAFEBABE);
@@ -416,10 +415,8 @@ static void test_settings_vsync() {
   Options saved{};
   check(saved.vsync, "vsync defaults on");
   saved.vsync = false;
-  saved.controller[0] =
-      str_from_cstr("0123456789ABCDEF0123456789ABCDEF");
-  saved.controller[1] = str_from_cstr(
-      "0123456789ABCDEF0123456789ABCDEF:A1B2");
+  saved.controller[0] = str_from_cstr("0123456789ABCDEF0123456789ABCDEF");
+  saved.controller[1] = str_from_cstr("0123456789ABCDEF0123456789ABCDEF:A1B2");
   saved.rumble_enabled = false;
   RecentMedia recent{};
   Str error;
@@ -444,8 +441,7 @@ static void test_settings_vsync() {
   check(damaged.vsync, "damaged vsync value keeps the default");
   check(warnings.len > 0, "damaged vsync value warns");
 
-  Str damaged_controller =
-      "[controllers]\nport1 = not-a-controller\n";
+  Str damaged_controller = "[controllers]\nport1 = not-a-controller\n";
   check(file_write(path, (u8 const*)damaged_controller.data,
                    damaged_controller.len),
         "damaged controller settings written");
@@ -592,9 +588,9 @@ static void test_guest_window_mirrors() {
     // KUSEG/KSEG0/KSEG1 alias.
     u32 const ram_aliases[] = {0x00000000u, 0x80000000u, 0xA0000000u};
     for (u32 i = 0; i < countof(ram_aliases); i++) {
-      check(guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4,
-                                  true),
-            "window RAM mirror default");
+      check(
+          guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4, true),
+          "window RAM mirror default");
       check(bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, true),
             "fastmem RAM mirror default");
       check(!guest_window_contains(window, ram_aliases[i] + 0x00800000u, 4),
@@ -612,9 +608,9 @@ static void test_guest_window_mirrors() {
             "window RAM shrink guard");
       check(!guest_window_contains(window, ram_aliases[i] + 0x00200000u, 4),
             "window guards above the bank");
-      check(guest_window_contains(window, ram_aliases[i] + 0x001FFFFCu, 4,
-                                  true),
-            "window keeps the low bank");
+      check(
+          guest_window_contains(window, ram_aliases[i] + 0x001FFFFCu, 4, true),
+          "window keeps the low bank");
       check(!bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, false),
             "fastmem rejects shrunk RAM");
     }
@@ -628,9 +624,9 @@ static void test_guest_window_mirrors() {
 
     bus_write32(bus, 0x1F801060, 0x00000B88);
     for (u32 i = 0; i < countof(ram_aliases); i++) {
-      check(guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4,
-                                  true),
-            "window RAM restore");
+      check(
+          guest_window_contains(window, ram_aliases[i] + 0x00600000u, 4, true),
+          "window RAM restore");
       check(bus_can_fastmem(bus, ram_aliases[i] + 0x00600000u, 4, true),
             "fastmem RAM restore");
     }
@@ -2035,10 +2031,9 @@ static void test_debugger_write_invalidates_jit() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "debugger write JIT created");
   reset_cpu_for_program(machine, pc);
-  cpu_run_until(&machine->cpu, bus, cache,
-                machine->cpu.cycles_total +
-                    (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u,
-                {});
+  cpu_run_until(
+      &machine->cpu, bus, cache,
+      machine->cpu.cycles_total + (u64)BLOCK_JIT_HOT_THRESHOLD * 4u + 20u, {});
   check(block->jit_state == JitState::Compiled,
         "debugger write block compiled first");
   check(machine->cpu.gpr[8] == 3, "original words execute before the patch");
@@ -2278,11 +2273,9 @@ static void run_jit_entry_once(Machine* machine, void* entry, u32 pc,
   }
 }
 
-static void check_jit_matches_block_prefix(Machine* machine,
-                                           CachedBlock* block,
-                                           Cpu const* jit_cpu,
-                                           u32 jit_cycles, u32 pc,
-                                           char const* label) {
+static void check_jit_matches_block_prefix(Machine* machine, CachedBlock* block,
+                                           Cpu const* jit_cpu, u32 jit_cycles,
+                                           u32 pc, char const* label) {
   u32 partial_count = block->count;
   if (jit_cpu->current_pc >= block->pc &&
       jit_cpu->current_pc < block->pc + 4u * (u32)block->count) {
@@ -2344,9 +2337,9 @@ static void test_jit_fastmem_faults() {
   // A BIOS store faults on the read-only view, patches once, and the checked
   // path discards the write without changing the ROM image.
   u32 bios_pc = 0x00100E40;
-  bus_write32(bus, bios_pc + 0, 0x3C081FC0); // lui t0, 0x1FC0
-  bus_write32(bus, bios_pc + 4, 0x24091111); // addiu t1, zero, 0x1111
-  bus_write32(bus, bios_pc + 8, 0xAD090000); // sw t1, 0(t0)
+  bus_write32(bus, bios_pc + 0, 0x3C081FC0);  // lui t0, 0x1FC0
+  bus_write32(bus, bios_pc + 4, 0x24091111);  // addiu t1, zero, 0x1111
+  bus_write32(bus, bios_pc + 8, 0xAD090000);  // sw t1, 0(t0)
   bus_write32(bus, bios_pc + 12, 0x8D0A0000); // lw t2, 0(t0)
   block = code_cache_lookup(cache, bus, bios_pc, nullptr, 0);
   check(block != nullptr, "fastmem BIOS store block built");
@@ -2365,9 +2358,9 @@ static void test_jit_fastmem_faults() {
   // A misaligned access takes the checked path before any host access, so it
   // never patches the slot and raises AdEL with BADVADDR.
   u32 misaligned_pc = 0x00100E80;
-  bus_write32(bus, misaligned_pc + 0, 0x3C080010); // lui t0, 0x0010
-  bus_write32(bus, misaligned_pc + 4, 0x35080081); // ori t0, t0, 0x0081
-  bus_write32(bus, misaligned_pc + 8, 0x8D090000); // lw t1, 0(t0)
+  bus_write32(bus, misaligned_pc + 0, 0x3C080010);  // lui t0, 0x0010
+  bus_write32(bus, misaligned_pc + 4, 0x35080081);  // ori t0, t0, 0x0081
+  bus_write32(bus, misaligned_pc + 8, 0x8D090000);  // lw t1, 0(t0)
   bus_write32(bus, misaligned_pc + 12, 0x240A0001); // addiu t2, zero, 1
   block = code_cache_lookup(cache, bus, misaligned_pc, nullptr, 0);
   check(block != nullptr, "fastmem misaligned block built");
@@ -2404,8 +2397,8 @@ static void test_jit_fastmem_faults() {
         "first KSEG2 fault patches once");
   check((kseg2_cpu.cop0[COP0_CAUSE] & 0x7Cu) == (EXC_DBE << 2),
         "KSEG2 load raises DBE");
-  check_jit_matches_block_prefix(machine, block, &kseg2_cpu, jit_cycles, kseg2_pc,
-                                 "KSEG2 load matches interpreter");
+  check_jit_matches_block_prefix(machine, block, &kseg2_cpu, jit_cycles,
+                                 kseg2_pc, "KSEG2 load matches interpreter");
   check(jit_fault == bus->fault && bus->fault,
         "KSEG2 fault matches interpreter");
 
@@ -2431,12 +2424,12 @@ static void test_jit_fastmem_faults() {
   bool jit_immediate = bus->immediate;
   check(jit_patch_count(cache->jit) == patches + 1,
         "first device store fault patches once");
-  check(device.writes == 1 && device.value == 0x1234u &&
-            device.width == 4,
+  check(device.writes == 1 && device.value == 0x1234u && device.width == 4,
         "faulting store reaches the device once");
   check(store_cpu.gpr[10] == 0, "device store stops the block");
   check(jit_immediate, "device store sets immediate");
-  check_jit_matches_block_prefix(machine, block, &store_cpu, jit_cycles, store_pc,
+  check_jit_matches_block_prefix(machine, block, &store_cpu, jit_cycles,
+                                 store_pc,
                                  "patched device store matches interpreter");
   check(device.writes == 2, "interpreter device store reaches the device once");
 
@@ -2472,13 +2465,14 @@ static void test_jit_selective_invalidation() {
         "selective invalidation first block compiled");
 
   u32 const pc_b = 0x00102400;
-  bus_write32(bus, pc_b + 0, 0x3C081F80);  // lui t0, 0x1F80
-  bus_write32(bus, pc_b + 4, 0x35081070);  // ori t0, t0, 0x1070
-  bus_write32(bus, pc_b + 8, 0x8D090000);  // lw t1, 0(t0)
+  bus_write32(bus, pc_b + 0, 0x3C081F80); // lui t0, 0x1F80
+  bus_write32(bus, pc_b + 4, 0x35081070); // ori t0, t0, 0x1070
+  bus_write32(bus, pc_b + 8, 0x8D090000); // lw t1, 0(t0)
   write_jump(machine, pc_b + 12, pc_b);
   bus_write32(bus, pc_b + 16, 0);
   CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
-  check(block_b != nullptr && block_b != block_a, "selective invalidation second block built");
+  check(block_b != nullptr && block_b != block_a,
+        "selective invalidation second block built");
   check(code_cache_compile_jit(cache, bus, block_b),
         "selective invalidation second block compiled");
 
@@ -2507,8 +2501,7 @@ static void test_jit_selective_invalidation() {
         "unchanged block keeps its compiled entry");
   check(block_b->jit_chain_entry == b_chain_entry,
         "unchanged block keeps its chain entry");
-  check(block_b->jit_span_rx != nullptr,
-        "unchanged block keeps its span");
+  check(block_b->jit_span_rx != nullptr, "unchanged block keeps its span");
   check(block_b->jit_state == JitState::Compiled,
         "unchanged block stays compiled");
   check(jit_patch_count(cache->jit) == patches_after_first,
@@ -2617,8 +2610,7 @@ static void test_jit_chain_interrupt_boundary() {
   cpu_run_until(&machine->cpu, bus, cache, deadline, {});
   check(machine->cpu.cop0[COP0_EPC] == pc_b,
         "runner takes the interrupt at the chain boundary EPC");
-  check(machine->cpu.gpr[9] == 0,
-        "interrupted successor does not execute");
+  check(machine->cpu.gpr[9] == 0, "interrupted successor does not execute");
 
   arena_destroy(arena);
 }
@@ -2888,33 +2880,31 @@ static void test_jit_isolated_mode(bool fastmem) {
   u32 branch_pc = pc + 52;
   u32 branch_offset = ((loop_pc - (branch_pc + 4)) >> 2) & 0xFFFFu;
   u32 stop_pc = pc + 60;
-  bus_write32(bus, pc + 0, encode_i(0x0F, 0, 10, 0xAAAA)); // lui t2, 0xAAAA
+  bus_write32(bus, pc + 0, encode_i(0x0F, 0, 10, 0xAAAA));  // lui t2, 0xAAAA
   bus_write32(bus, pc + 4, encode_i(0x0D, 10, 10, 0x5555)); // ori t2
   bus_write32(bus, pc + 8, encode_i(0x09, 0, 13, 0));       // addiu t5, 0
   bus_write32(bus, pc + 12, encode_i(0x09, 13, 13, 1));     // addiu t5, 1
   bus_write32(bus, pc + 16, encode_i(0x0F, 0, 9, 0x0001));  // lui t1, IsC
   // mtc0 t1, SR
-  bus_write32(bus, pc + 20, (0x10u << 26) | (4u << 21) | (9u << 16) |
-                                (12u << 11));
+  bus_write32(bus, pc + 20,
+              (0x10u << 26) | (4u << 21) | (9u << 16) | (12u << 11));
   bus_write32(bus, pc + 24, encode_i(0x0F, 0, 8, 0x0010)); // lui t0, 0x0010
   bus_write32(bus, pc + 28, encode_i(0x0D, 8, 8, 0x0080)); // ori t0, 0x80
   bus_write32(bus, pc + 32, encode_i(0x2B, 8, 10, 0));     // sw t2, 0(t0)
   bus_write32(bus, pc + 36, encode_i(0x23, 8, 11, 0));     // lw t3, 0(t0)
   // mtc0 zero, SR
-  bus_write32(bus, pc + 40,
-              (0x10u << 26) | (4u << 21) | (12u << 11));
-  bus_write32(bus, pc + 44, encode_i(0x23, 8, 12, 0));     // lw t4, 0(t0)
-  bus_write32(bus, pc + 48, encode_i(0x0B, 13, 14, 80));   // sltiu t6, t5, 80
+  bus_write32(bus, pc + 40, (0x10u << 26) | (4u << 21) | (12u << 11));
+  bus_write32(bus, pc + 44, encode_i(0x23, 8, 12, 0));   // lw t4, 0(t0)
+  bus_write32(bus, pc + 48, encode_i(0x0B, 13, 14, 80)); // sltiu t6, t5, 80
   bus_write32(bus, pc + 52, encode_i(0x05, 14, 0, branch_offset)); // bne
-  bus_write32(bus, pc + 56, 0); // delay slot
+  bus_write32(bus, pc + 56, 0);                                    // delay slot
   bus_write32(bus, pc + 60, 0); // watch target
 
   reset_cpu_for_program(machine, pc);
   mem_zero(machine->cpu.icache_code, (iz)sizeof(machine->cpu.icache_code));
   mem_zero(machine->cpu.icache_tag, (iz)sizeof(machine->cpu.icache_tag));
   CpuWatch watch{&stop_pc, 1, nullptr};
-  CpuRunStop stop =
-      cpu_run_until(&machine->cpu, bus, cache, 1'000'000, watch);
+  CpuRunStop stop = cpu_run_until(&machine->cpu, bus, cache, 1'000'000, watch);
   check_mode(stop == CpuRunStop::WatchPc, fastmem,
              "isolated-mode run reaches the watch pc");
   check_mode(jit_compile_count(cache->jit) > 0, fastmem,
@@ -3456,10 +3446,8 @@ static void test_dma_write_invalidates_code_cache() {
   bus_write32(bus, pc + 0, 0x24080001); // addiu t0, zero, 1
   write_jump(machine, pc + 4, pc);
   bus_write32(bus, pc + 8, 0); // delay-slot nop
-  CachedBlock* block =
-      code_cache_lookup(&machine->cache, bus, pc, nullptr, 0);
-  check(block != nullptr && block->count == 3,
-        "dma invalidation block built");
+  CachedBlock* block = code_cache_lookup(&machine->cache, bus, pc, nullptr, 0);
+  check(block != nullptr && block->count == 3, "dma invalidation block built");
 
   // Prepare a four-byte CD-ROM DMA source containing addiu t0, zero, 2.
   u8 const replacement[4] = {0x02, 0x00, 0x08, 0x24};
@@ -3473,8 +3461,8 @@ static void test_dma_write_invalidates_code_cache() {
   bus_write8(bus, 0x1F801803, 0x80); // BFRD
   bus_write32(bus, 0x1F8010F0, DMA_DPCR_RESET | 0x00008000u);
   bus_write32(bus, 0x1F8010F4, 0x00880000u);
-  bus_write32(bus, 0x1F8010B0, pc);        // D3_MADR
-  bus_write32(bus, 0x1F8010B4, 1u);        // D3_BCR, one manual word
+  bus_write32(bus, 0x1F8010B0, pc);          // D3_MADR
+  bus_write32(bus, 0x1F8010B4, 1u);          // D3_BCR, one manual word
   bus_write32(bus, 0x1F8010B8, 0x11000000u); // start, device to RAM
   dma_run_pending(machine);
   check(bus_read32(bus, pc) == 0x24080002u,
@@ -3782,8 +3770,9 @@ static void test_disc_cue() {
           "2336 fixture write");
   }
   std::fclose(c2336);
-  Str c2336_cue = "FILE \"slopstation_cue_2336.bin\" BINARY\n  TRACK 01 MODE2/2336\n   "
-                  " INDEX 01 00:00:00\n";
+  Str c2336_cue =
+      "FILE \"slopstation_cue_2336.bin\" BINARY\n  TRACK 01 MODE2/2336\n   "
+      " INDEX 01 00:00:00\n";
   check(disc_parse_cue(&disc, c2336_cue, Str{}, DiscRegion::America, &error),
         "2336 cue parses");
   DiscSector c2336_read{};
@@ -3794,7 +3783,8 @@ static void test_disc_cue() {
   std::remove(c2336_path);
 
   // Unsupported track modes are rejected.
-  Str bad = "FILE \"slopstation_cue_one.bin\" BINARY\n  TRACK 01 MODE1/1024\n    INDEX "
+  Str bad = "FILE \"slopstation_cue_one.bin\" BINARY\n  TRACK 01 MODE1/1024\n  "
+            "  INDEX "
             "01 00:00:00\n";
   check(!disc_parse_cue(&disc, bad, Str{}, DiscRegion::America, &error),
         "bad mode rejected");
@@ -6332,7 +6322,8 @@ static void test_file_map() {
   file_unmap(&map);
   check(map.data == nullptr && map.size == 0, "file_unmap clears");
   check(std::remove(path) == 0, "file_map temp remove");
-  check(!file_map("slopstation_missing_file.tmp", &map), "file_map rejects missing");
+  check(!file_map("slopstation_missing_file.tmp", &map),
+        "file_map rejects missing");
 }
 
 static void test_sio0_registers() {
@@ -7701,8 +7692,9 @@ static void test_log() {
   check(slop::log::enabled(slop::log::Channel::Gpu, slop::log::Level::Info),
         "info passes at info");
   slop::log::set_level(slop::log::Channel::Gpu, slop::log::Level::Off);
-  check(!slop::log::enabled(slop::log::Channel::Gpu, slop::log::Level::Critical),
-        "off silences a channel");
+  check(
+      !slop::log::enabled(slop::log::Channel::Gpu, slop::log::Level::Critical),
+      "off silences a channel");
   slop::log::set_level(slop::log::Channel::Gpu, slop::log::Level::Info);
 
   check(slop::log::add_file_sink(str_from_cstr(TEST_LOG_PATH), 0),
@@ -7753,7 +7745,8 @@ static void test_log() {
 
   // An unusable path is reported, not fatal.
   slop::log::init(slop::log::Level::Info);
-  check(!slop::log::add_file_sink(str_from_cstr("slopstation_no_such_dir/none.log"), 0),
+  check(!slop::log::add_file_sink(
+            str_from_cstr("slopstation_no_such_dir/none.log"), 0),
         "bad file path reported");
   slop::log::shutdown();
 
@@ -7876,17 +7869,14 @@ static void test_gpu_deadlines() {
   Machine* machine = machine_create(arena, MachineConfig{});
   Gpu* gpu = &machine->gpu;
 
-  check(gpu_next_scanline_cycles(gpu) ==
-            (GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u,
+  check(gpu_next_scanline_cycles(gpu) == (GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u,
         "gpu next scanline from a clean line");
   machine->gpu.line_accumulator = GPU_NTSC_LINE_HALF_CYCLES - 1;
-  check(gpu_next_scanline_cycles(gpu) == 1,
-        "gpu next scanline at line end");
+  check(gpu_next_scanline_cycles(gpu) == 1, "gpu next scanline at line end");
 
   // Reset GPU: scanline 0, default Y1=0x10/Y2=0x100 in a 263-line field.
   gpu_reset(gpu);
-  u64 const vblank_cycles =
-      ((u64)0x100 * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u;
+  u64 const vblank_cycles = ((u64)0x100 * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u;
   u64 const field_cycles =
       ((u64)GPU_NTSC_FIELD_LINES * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u;
   check(gpu_next_deadline_cycles(gpu, true) ==
@@ -7986,8 +7976,7 @@ static void test_machine_scheduled_timer_materialize() {
 
 static void run_precise_until(Machine* machine, u64 target_cycles) {
   u32 guard = 0;
-  while (machine->cpu.cycles_total < target_cycles &&
-         guard++ < 100'000'000u) {
+  while (machine->cpu.cycles_total < target_cycles && guard++ < 100'000'000u) {
     machine_step(machine);
   }
   // Starting a scheduled session flushes the precise path's residual timer
@@ -8047,8 +8036,8 @@ static void test_machine_scheduled_timers_differential() {
   u16 system_modes[3] = {0, 0, 0};
   u16 compare_targets[3] = {1000, 0, 0};
   u16 compare_counters[3] = {0, 0, 0};
-  run_timer_differential(system_modes, compare_targets, compare_counters,
-                         2304, false, "free-running compare matches precise");
+  run_timer_differential(system_modes, compare_targets, compare_counters, 2304,
+                         false, "free-running compare matches precise");
 
   u16 overflow_targets[3] = {0, 0, 0};
   run_timer_differential(system_modes, overflow_targets, compare_counters,
@@ -8063,18 +8052,16 @@ static void test_machine_scheduled_timers_differential() {
                          19968, false, "dotclock matches precise");
 
   u16 hblank_source_modes[3] = {0, 1 << 8, 0};
-  run_timer_differential(hblank_source_modes, compare_targets,
-                         compare_counters, 9984, false,
-                         "Tim1 hblank source matches precise");
+  run_timer_differential(hblank_source_modes, compare_targets, compare_counters,
+                         9984, false, "Tim1 hblank source matches precise");
 
   u16 hblank_gate_modes[3] = {3, 0, 0};
-  run_timer_differential(hblank_gate_modes, compare_targets,
-                         compare_counters, 9984, false,
-                         "Timer0 hblank gating matches precise");
+  run_timer_differential(hblank_gate_modes, compare_targets, compare_counters,
+                         9984, false, "Timer0 hblank gating matches precise");
 
   u16 vblank_gate_modes[3] = {0, 7, 0}; // Timer1 GATF=1, GATM=3
-  run_timer_differential(vblank_gate_modes, compare_targets,
-                         compare_counters, 29952, true,
+  run_timer_differential(vblank_gate_modes, compare_targets, compare_counters,
+                         29952, true,
                          "Timer1 vblank gating start matches precise");
 }
 
@@ -8149,8 +8136,7 @@ static void test_machine_scheduled_sio0() {
   machine_run(machine, SIO0_TRANSFER_CYCLES, false);
   u32 const irq7 = 1u << INTERRUPTS_IRQ_CONTROLLER;
   check(machine->cpu.cycles_total >= SIO0_TRANSFER_CYCLES &&
-            machine->cpu.cycles_total <=
-                SIO0_TRANSFER_CYCLES + BLOCK_MAX_OPS,
+            machine->cpu.cycles_total <= SIO0_TRANSFER_CYCLES + BLOCK_MAX_OPS,
         "scheduled run stops at the sio0 window expiry");
   check((bus_read16(&machine->bus, 0x1F801070) & irq7) != 0,
         "sio0 request raised at window expiry");
@@ -8416,8 +8402,8 @@ static void test_machine_scheduled_integration() {
 
   // Timer0: repeating compare with target reset, toggle mode, and interrupt.
   for (Machine* m : {sched, precise}) {
-    timers_write(&m->timers, 4,
-                 (1u << 3) | (1u << 4) | (1u << 6) | (1u << 7), 2);
+    timers_write(&m->timers, 4, (1u << 3) | (1u << 4) | (1u << 6) | (1u << 7),
+                 2);
     timers_write(&m->timers, 8, 1000, 2);
     // SIO0 controller poll arms the transfer window.
     bus_write16(&m->bus, 0x1F80104A, 0x0001);
@@ -8469,8 +8455,7 @@ static void test_machine_scheduled_integration() {
   check(sched->cdrom.cause == precise->cdrom.cause &&
             sched->cdrom.busy == precise->cdrom.busy &&
             sched->cdrom.command_timer == precise->cdrom.command_timer &&
-            sched->cdrom.interrupt_spacing ==
-                precise->cdrom.interrupt_spacing,
+            sched->cdrom.interrupt_spacing == precise->cdrom.interrupt_spacing,
         "integration cdrom state matches precise");
   check(!sched->dma.delay_active && !precise->dma.delay_active,
         "integration dma delay completed in both paths");
@@ -8478,15 +8463,13 @@ static void test_machine_scheduled_integration() {
             sched->mdec.output_bytes == precise->mdec.output_bytes &&
             sched->mdec.output_read == precise->mdec.output_read,
         "integration mdec completion matches precise");
-  u32 const compare_bytes = (u32)(sched->mdec.output_bytes < 64
-                                      ? sched->mdec.output_bytes
-                                      : 64);
+  u32 const compare_bytes =
+      (u32)(sched->mdec.output_bytes < 64 ? sched->mdec.output_bytes : 64);
   check(memcmp(sched->mdec.output, precise->mdec.output, compare_bytes) == 0,
         "integration mdec output matches precise");
   spu_flush(&sched->spu);
   spu_flush(&precise->spu);
-  check(sched_frames.frames == precise_frames.frames &&
-            sched_frames.frames > 0,
+  check(sched_frames.frames == precise_frames.frames && sched_frames.frames > 0,
         "integration spu frames match precise");
   check(sched->spu.cycle_accum == precise->spu.cycle_accum,
         "integration spu sample remainder matches precise");

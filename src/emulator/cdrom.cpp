@@ -1488,8 +1488,7 @@ u32 cdrom_next_event_cycles(Cdrom const* cdrom) {
   // due now even when another timer is still running.
   if (cdrom->cause == CDROM_CAUSE_NONE && cdrom->promote_timer == 0 &&
       (cdrom->pending_count != 0 ||
-       (cdrom->drive_pending_count != 0 &&
-        cdrom->interrupt_spacing == 0))) {
+       (cdrom->drive_pending_count != 0 && cdrom->interrupt_spacing == 0))) {
     return 0;
   }
   if (cdrom->busy && cdrom->cause == CDROM_CAUSE_NONE &&
@@ -1510,12 +1509,10 @@ u32 cdrom_next_event_cycles(Cdrom const* cdrom) {
   if (cdrom->promote_timer != 0 && cdrom->promote_timer < next) {
     next = cdrom->promote_timer;
   }
-  if (cdrom->interrupt_spacing != 0 &&
-      cdrom->interrupt_spacing < next) {
+  if (cdrom->interrupt_spacing != 0 && cdrom->interrupt_spacing < next) {
     next = cdrom->interrupt_spacing;
   }
-  if (cdrom->seeking && cdrom->seek_timer != 0 &&
-      cdrom->seek_timer < next) {
+  if (cdrom->seeking && cdrom->seek_timer != 0 && cdrom->seek_timer < next) {
     next = cdrom->seek_timer;
   }
   if (cdrom->reading && cdrom->sector_timer != 0 &&

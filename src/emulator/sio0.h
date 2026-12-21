@@ -54,17 +54,17 @@ enum class PadMode : u8 {
 };
 
 struct Pad {
-  PadState state;     // latched at the address byte
-  PadOutput output;   // last published mode and motor state
+  PadState state;   // latched at the address byte
+  PadOutput output; // last published mode and motor state
   PadMode mode;
-  u8 config_lock;     // command 44h lock byte
-  u8 command;         // active read/configuration command
+  u8 config_lock; // command 44h lock byte
+  u8 command;     // active read/configuration command
   u8 phase;
   u8 tx;
   u8 actuator_map[6]; // command 4Dh alignment; FFh = unmapped
   u8 align_pending[6];
-  u8 motor_bytes[6];  // command bytes after TAP for rumble decoding
-  u8 reply_data[6];   // configuration replies after 5A
+  u8 motor_bytes[6]; // command bytes after TAP for rumble decoding
+  u8 reply_data[6];  // configuration replies after 5A
   u8 pending_mode;
   u8 pending_lock;
   bool pending_mode_valid;

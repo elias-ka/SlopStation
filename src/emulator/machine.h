@@ -58,8 +58,8 @@ struct MachineConfig {
   bool fastmem = true;
 };
 
-// Optional wall-time counters for `slopstation_bench --profile`. Null on every normal
-// run, so the hot path pays only a pointer test per category.
+// Optional wall-time counters for `slopstation_bench --profile`. Null on every
+// normal run, so the hot path pays only a pointer test per category.
 struct MachineProfile {
   u64 cpu_ns;
   u64 gpu_ns;

@@ -5,8 +5,8 @@
 #include "spu.h"
 
 // Host window and presenter. SDL is confined to frontend_sdl.cpp; this header
-// includes only core headers so no slopstation_base source can depend on the platform
-// layer.
+// includes only core headers so no slopstation_base source can depend on the
+// platform layer.
 struct Frontend;
 struct Gpu;
 
@@ -33,10 +33,10 @@ struct FrontendControllerConfig {
 // geometry and `scale_requested` is false it is reused (validated against the
 // connected displays); otherwise the window opens at `scale` whole multiples
 // of the base image (0 = the largest multiple that fits, reduced to fit).
-// `title` is the game title shown after the `SlopStation | ` prefix (or no suffix
-// when empty). When `sink` is supplied it is filled in with a 44.1 kHz stereo
-// audio destination once the window exists. Everything the frontend owns is
-// allocated from `arena`, which must outlive the frontend value.
+// `title` is the game title shown after the `SlopStation | ` prefix (or no
+// suffix when empty). When `sink` is supplied it is filled in with a 44.1 kHz
+// stereo audio destination once the window exists. Everything the frontend owns
+// is allocated from `arena`, which must outlive the frontend value.
 Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
                           FrontendWindowPlacement const* saved, Str title,
                           SpuAudioSink* sink,

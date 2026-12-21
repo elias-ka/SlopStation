@@ -449,9 +449,10 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
     bios_ram = push_array(persistent, u8, BUS_BIOS_SIZE);
   }
 
-  u16* vram = push_array(persistent, u16, GPU_VRAM_PIXELS);
+  // VRAM and SPU RAM are zeroed by gpu_init/spu_init's reset below.
+  u16* vram = push_array_no_zero(persistent, u16, GPU_VRAM_PIXELS);
   u8* card_data = push_array(persistent, u8, MEMORY_CARD_SIZE * 2);
-  u8* spu_ram = push_array(persistent, u8, SPU_RAM_SIZE);
+  u8* spu_ram = push_array_no_zero(persistent, u8, SPU_RAM_SIZE);
   u32* mdec_input = push_array(persistent, u32, MDEC_INPUT_WORDS);
   u8* mdec_output = push_array(persistent, u8, MDEC_OUTPUT_BYTES);
 
@@ -528,8 +529,10 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
     slop::log::set_level(slop::log::Channel::Cdrom, slop::log::Level::Debug);
   }
   spu_init(&machine->spu, spu_ram, config.audio_sink);
-  machine->spu.cd_source.frame = machine_cd_audio;
-  machine->spu.cd_source.ctx = &machine->cdrom;
+  if (config.disc && config.disc->present) {
+    machine->spu.cd_source.frame = machine_cd_audio;
+    machine->spu.cd_source.ctx = &machine->cdrom;
+  }
   machine->spu_clock = SpuClock::Cycle;
   mdec_init(&machine->mdec, mdec_input, mdec_output);
   machine_seed_io_regs(machine);

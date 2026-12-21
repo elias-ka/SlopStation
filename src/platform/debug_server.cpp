@@ -554,20 +554,7 @@ static bool write_guest(DebugServer* server, u32 address, u32 len,
     if (!region->is_buffer) {
       return false;
     }
-    u8* target = nullptr;
-    if (region->base == 0xF0000000u) {
-      target = (u8*)server->machine->gpu.vram;
-    } else if (region->base == 0xF1000000u) {
-      target = server->machine->spu.ram;
-    } else if (region->base == 0xF2000000u) {
-      target = server->machine->sio0.port[0].card.data;
-    } else if (region->base == 0xF2020000u) {
-      target = server->machine->sio0.port[1].card.data;
-    } else if (region->base == 0xF3000000u) {
-      target = (u8*)server->machine->mdec.input;
-    } else if (region->base == 0xF4000000u) {
-      target = server->machine->mdec.output;
-    }
+    u8* target = debug_state_region_buffer(server->state, *region);
     if (!target || region_offset + len > region->size) {
       return false;
     }

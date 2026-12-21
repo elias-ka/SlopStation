@@ -882,9 +882,23 @@ static void test_bus_cycles() {
   bus_write32(&machine->bus, 0x1F801020, 0x0000132C);
   check(bus_data_cycles(&machine->bus, 0xBFC00000) == 33,
         "bios slow access cost");
+  check(bus_data_cycles(&machine->bus, 0x00100000) == 7 &&
+            bus_data_cycles(&machine->bus, 0x1F801070) == 5,
+        "bios cycle change keeps RAM and I/O costs");
   bus_write32(&machine->bus, 0x1F801020, 0x00031125);
   check(bus_data_cycles(&machine->bus, 0xBFC00000) == 27,
         "bios fast access cost");
+
+  // A BIOS mirror spans many pages; a cycle change must update all of them.
+  bus_set_bios_mirror(&machine->bus, true);
+  bus_set_bios_cycles(&machine->bus, 33);
+  check(bus_data_cycles(&machine->bus, 0xBFC00000) == 33 &&
+            bus_data_cycles(&machine->bus, 0xBFF00000) == 33,
+        "bios mirror pages get the updated slow cost");
+  bus_set_bios_cycles(&machine->bus, 27);
+  check(bus_data_cycles(&machine->bus, 0xBFC00000) == 27 &&
+            bus_data_cycles(&machine->bus, 0xBFF00000) == 27,
+        "bios mirror pages get the updated fast cost");
 
   arena_destroy(arena);
 }
@@ -7889,6 +7903,37 @@ static void test_gpu_deadlines() {
   gpu->display_v_end = 0;
   check(gpu_next_deadline_cycles(gpu, false) == (u32)field_cycles,
         "GPU deadline falls back to the field boundary without VBlank");
+
+  // Wrapped display ranges place VBlank inside Y2..Y1; its rising edge is Y2.
+  gpu_reset(gpu);
+  gpu->display_v_start = 0x100;
+  gpu->display_v_end = 0x10;
+  u64 const wrapped_edge_cycles =
+      ((u64)0x10 * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u;
+  check(gpu_next_deadline_cycles(gpu, false) == (u32)wrapped_edge_cycles,
+        "wrapped display VBlank starts at Y2");
+
+  // A VBlank that starts on the field wrap (Y2=0) still lands on the wrap.
+  gpu_reset(gpu);
+  gpu->display_v_start = 0x100;
+  gpu->display_v_end = 0;
+  check(gpu_next_deadline_cycles(gpu, false) == (u32)field_cycles,
+        "wrapped Y2=0 VBlank edge waits for the field wrap");
+  gpu->display_v_start = (u32)GPU_NTSC_FIELD_LINES;
+  check(gpu_next_deadline_cycles(gpu, false) == (u32)field_cycles,
+        "always-VBlank display falls back to the field boundary");
+
+  // Mid-field scanlines distance to the next VBlank edge directly.
+  gpu_reset(gpu);
+  gpu->scanline = 64;
+  u64 const mid_field_cycles =
+      ((u64)(0x100 - 64) * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u;
+  check(gpu_next_deadline_cycles(gpu, false) == (u32)mid_field_cycles,
+        "mid-field GPU deadline measures scanlines to Y2");
+  gpu->scanline = GPU_NTSC_FIELD_LINES - 3u;
+  check(gpu_next_deadline_cycles(gpu, false) ==
+            (u32)(((u64)3u * GPU_NTSC_LINE_HALF_CYCLES + 1u) / 2u),
+        "late-field deadline stops at the field wrap when no edge remains");
 
   arena_destroy(arena);
 }

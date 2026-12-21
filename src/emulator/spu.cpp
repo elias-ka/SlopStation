@@ -659,15 +659,18 @@ static void spu_sample_tick(Spu* spu) {
 
   // ps1_docs/spu/…, SPU Noise Generator. The LFSR is clocked at the average
   // rate for the current shift and step, which is what the control register
-  // selects.
-  spu->noise_counter++;
-  if (spu->noise_counter >= spu->noise_divisor) {
-    spu->noise_counter = 0;
-    u32 bit = ((spu->noise_lfsr >> 15) ^ (spu->noise_lfsr >> 12) ^
-               (spu->noise_lfsr >> 11) ^ (spu->noise_lfsr >> 10) ^ 1u) &
-              1u;
-    spu->noise_lfsr = ((spu->noise_lfsr << 1) | (u64)bit) & 0xFFFFu;
-    spu->noise_sample = (s16)spu->noise_lfsr;
+  // selects. Voices can only consume it while the noise mask is non-empty, so
+  // an all-digital session does not clock the generator at all.
+  if (spu->noise_mask != 0) {
+    spu->noise_counter++;
+    if (spu->noise_counter >= spu->noise_divisor) {
+      spu->noise_counter = 0;
+      u32 bit = ((spu->noise_lfsr >> 15) ^ (spu->noise_lfsr >> 12) ^
+                 (spu->noise_lfsr >> 11) ^ (spu->noise_lfsr >> 10) ^ 1u) &
+                1u;
+      spu->noise_lfsr = ((spu->noise_lfsr << 1) | (u64)bit) & 0xFFFFu;
+      spu->noise_sample = (s16)spu->noise_lfsr;
+    }
   }
 
   u32 pending = spu->pending_mask;

@@ -16,18 +16,13 @@
 #include "timers.h"
 #include "trace_dev.h"
 
-// Devices advance on a batch boundary instead of on every instruction. Two
-// hundred fifty-six CPU cycles is ~7.6 us: far below a scanline (2152.5 cycles)
-// or an SPU sample (768), and small enough that timer interrupt latency stays
-// under one scanline. The trade-off is deliberate: device time is exact in
-// total, only coarser in granularity. `openspec/changes/fast-core/design.md`
-// records the original 32-cycle reasoning; `maximize-frame-throughput` widens
-// the batch to cut the scheduler stop count.
-//
-// Two exceptions stay on instruction time: the GPU, so `frame_ready` and
-// hblank edges remain exact (its step is a multiply-add in the common case),
-// and DMA starts, because software measures a transfer from the instruction
-// that requests it and the idle case is a single masked branch.
+// Batching is a deliberate trade-off: the scheduled path keeps device time
+// exact in total but only at event granularity, except for the GPU and DMA,
+// which stay on instruction time. The original 32-cycle reasoning lives in
+// `openspec/changes/archive/2026-11-19-fast-core/design.md`; the deadline
+// scheduler now wakes on exact per-device events, so this constant bounds the
+// precise path's timer batch and the trace sampling interval. 768 cycles is
+// one SPU sample (~22.7 us), still well under a scanline (2152.5 cycles).
 inline constexpr u32 MACHINE_DEVICE_BATCH_CYCLES = 768;
 
 // Addresses the scheduled run must stop before executing so the caller can

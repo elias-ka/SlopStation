@@ -60,24 +60,33 @@ static void map_costs(Bus* bus, u32 vbase, u32 size, u8 cost) {
   }
 }
 
+// Updates only the BIOS ROM cost entries in the virtual-address cost table.
+// BIOS mirrors never overlap RAM or I/O cost pages, so a BIOS cycle change
+// does not need to clear and rebuild the whole table.
+static void bus_map_bios_costs(Bus* bus) {
+  u32 const bios_span = bus->bios_mirror_enabled
+                            ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
+                            : BUS_BIOS_SIZE;
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    map_costs(bus, SEGMENT_BASES[i] + BUS_BIOS_BASE, bios_span,
+              bus->bios_cycles);
+  }
+}
+
 // The cost table is indexed by virtual address; the scratchpad and the I/O
 // block share the 1F80h page, so the 1 KiB scratchpad is special-cased in
 // bus_data_cycles.
 static void bus_rebuild_costs(Bus* bus) {
   mem_zero(bus->page_cycles, (iz)sizeof(u8) * BUS_PAGE_COUNT);
 
-  u32 const bios_span = bus->bios_mirror_enabled
-                            ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
-                            : BUS_BIOS_SIZE;
-
   for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
     u32 base = SEGMENT_BASES[i];
     map_costs(bus, base + BUS_RAM_BASE, bus->ram_mirror_size, 7);
-    map_costs(bus, base + BUS_BIOS_BASE, bios_span, bus->bios_cycles);
     // The on-die I/O and DEV8 regions share the 1F80h page; the I/O cost
     // governs the page and the scratchpad is special-cased by address.
     map_costs(bus, base + 0x1F801000u, 0x1000u, 5);
   }
+  bus_map_bios_costs(bus);
 
   // Cache-control registers at FFFE0000h.
   map_costs(bus, 0xFFFE0000u, 0x1000u, 5);
@@ -178,9 +187,9 @@ void bus_init(Bus* bus, Arena* arena, u8* ram, u8* bios, u8* scratch,
   bus->scratch = scratch;
   bus->window = window;
   bus->fastmem_base = window ? window->base : nullptr;
-  bus->read_page = push_array(arena, u8*, BUS_PAGE_COUNT);
-  bus->write_page = push_array(arena, u8*, BUS_PAGE_COUNT);
-  bus->page_cycles = push_array(arena, u8, BUS_PAGE_COUNT);
+  bus->read_page = push_array_no_zero(arena, u8*, BUS_PAGE_COUNT);
+  bus->write_page = push_array_no_zero(arena, u8*, BUS_PAGE_COUNT);
+  bus->page_cycles = push_array_no_zero(arena, u8, BUS_PAGE_COUNT);
   bus->discard_page = push_array(arena, u8, BUS_PAGE_SIZE);
   bus->bios_cycles = 27;
   bus_reset(bus);
@@ -274,7 +283,7 @@ void bus_set_bios_cycles(Bus* bus, u8 cycles) {
   // code-generation word revalidation restamps fetch costs; the mapping
   // itself does not change, so compiled code and patches survive.
   bus->code_generation++;
-  bus_rebuild_costs(bus);
+  bus_map_bios_costs(bus);
 }
 
 template <u32 Width>

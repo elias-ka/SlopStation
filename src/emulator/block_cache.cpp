@@ -793,16 +793,17 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
 void code_cache_init(CodeCache* cache, Arena* arena) {
   CHECK(cache);
   CHECK(arena);
-  cache->blocks = push_array(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
+  cache->blocks = push_array_no_zero(arena, CachedBlock, BLOCK_CACHE_BLOCKS);
   cache->block_count = BLOCK_CACHE_BLOCKS;
-  cache->block_pages = push_array(arena, u16*, BLOCK_PAGE_LUT_SIZE);
+  cache->block_pages = push_array_no_zero(arena, u16*, BLOCK_PAGE_LUT_SIZE);
   mem_zero(cache->block_pages,
            (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
-  cache->ram_code_bits = push_array(arena, u8, BUS_RAM_SIZE / 32);
+  cache->ram_code_bits = push_array_no_zero(arena, u8, BUS_RAM_SIZE / 32);
   mem_zero(cache->ram_code_bits, (iz)(BUS_RAM_SIZE / 32));
   cache->arena = arena;
   for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
     cache->blocks[i].flags = 0;
+    cache->blocks[i].jit_span_rx = nullptr;
     cache->blocks[i].page_next =
         i + 1 < BLOCK_CACHE_BLOCKS ? (u16)(i + 1) : (u16)BLOCK_NO_INDEX;
   }

@@ -67,13 +67,17 @@ static constexpr DebugRegionInfo DEBUG_REGIONS[] = {
     {"gte", 0xE00C0000u, sizeof(Gte), DebugSubsystem::Gte, false},
     {"cache", 0xE00D0000u, sizeof(CodeCache), DebugSubsystem::Cache, false},
     {"vram", 0xF0000000u, GPU_VRAM_WIDTH * GPU_VRAM_HEIGHT * 2u,
-     DebugSubsystem::Count, true},
-    {"spu_ram", 0xF1000000u, SPU_RAM_SIZE, DebugSubsystem::Count, true},
-    {"card0", 0xF2000000u, MEMORY_CARD_SIZE, DebugSubsystem::Count, true},
-    {"card1", 0xF2020000u, MEMORY_CARD_SIZE, DebugSubsystem::Count, true},
+     DebugSubsystem::Count, true, DebugBuffer::Vram},
+    {"spu_ram", 0xF1000000u, SPU_RAM_SIZE, DebugSubsystem::Count, true,
+     DebugBuffer::SpuRam},
+    {"card0", 0xF2000000u, MEMORY_CARD_SIZE, DebugSubsystem::Count, true,
+     DebugBuffer::Card0},
+    {"card1", 0xF2020000u, MEMORY_CARD_SIZE, DebugSubsystem::Count, true,
+     DebugBuffer::Card1},
     {"mdec_in", 0xF3000000u, MDEC_INPUT_WORDS * 4u, DebugSubsystem::Count,
-     true},
-    {"mdec_out", 0xF4000000u, MDEC_OUTPUT_BYTES, DebugSubsystem::Count, true},
+     true, DebugBuffer::MdecIn},
+    {"mdec_out", 0xF4000000u, MDEC_OUTPUT_BYTES, DebugSubsystem::Count, true,
+     DebugBuffer::MdecOut},
 };
 
 static u8 const* live_base(Machine* machine, DebugSubsystem subsystem) {
@@ -168,28 +172,38 @@ static DebugRegionInfo const* region_for_subsystem(DebugSubsystem subsystem) {
   return nullptr;
 }
 
+u8* debug_state_region_buffer(DebugState* state,
+                              DebugRegionInfo const& region) {
+  CHECK(state);
+  Machine* machine = state->machine;
+  switch (region.buffer) {
+  case DebugBuffer::Vram:
+    return (u8*)machine->gpu.vram;
+  case DebugBuffer::SpuRam:
+    return machine->spu.ram;
+  case DebugBuffer::Card0:
+    return machine->sio0.port[0].card.data;
+  case DebugBuffer::Card1:
+    return machine->sio0.port[1].card.data;
+  case DebugBuffer::MdecIn:
+    return (u8*)machine->mdec.input;
+  case DebugBuffer::MdecOut:
+    return machine->mdec.output;
+  case DebugBuffer::None:
+  default:
+    return nullptr;
+  }
+}
+
 static u8 const* buffer_pointer(DebugState* state,
                                 DebugRegionInfo const& region) {
-  Machine* machine = state->machine;
-  if (region.base == 0xF0000000u) {
-    return (u8 const*)machine->gpu.vram;
+  u8* data = debug_state_region_buffer(state, region);
+  if (data != nullptr) {
+    return data;
   }
-  if (region.base == 0xF1000000u) {
-    return machine->spu.ram;
-  }
-  if (region.base == 0xF2000000u) {
-    return machine->sio0.port[0].card.data ? machine->sio0.port[0].card.data
-                                           : state->card_fallback;
-  }
-  if (region.base == 0xF2020000u) {
-    return machine->sio0.port[1].card.data ? machine->sio0.port[1].card.data
-                                           : state->card_fallback;
-  }
-  if (region.base == 0xF3000000u) {
-    return (u8 const*)machine->mdec.input;
-  }
-  if (region.base == 0xF4000000u) {
-    return machine->mdec.output;
+  if (region.buffer == DebugBuffer::Card0 ||
+      region.buffer == DebugBuffer::Card1) {
+    return state->card_fallback;
   }
   return nullptr;
 }

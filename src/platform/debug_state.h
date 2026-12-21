@@ -134,12 +134,23 @@ struct DebugFieldView {
 
 using DebugFieldVisitor = void (*)(void* ctx, DebugFieldView const& view);
 
+enum class DebugBuffer : u8 {
+  None,
+  Vram,
+  SpuRam,
+  Card0,
+  Card1,
+  MdecIn,
+  MdecOut,
+};
+
 struct DebugRegionInfo {
   char const* name;
   u32 base;
   u32 size;
   DebugSubsystem subsystem; // Count for buffer regions
   bool is_buffer;
+  DebugBuffer buffer = DebugBuffer::None;
 };
 
 struct DebugState;
@@ -155,6 +166,10 @@ u32 debug_state_region_count();
 DebugRegionInfo const& debug_state_region(u32 index);
 bool debug_state_region_lookup(u32 address, DebugRegionInfo const** region,
                                u32* offset);
+// Live backing storage for a buffer region, or null when the region is not a
+// buffer or its backing is absent (an ejected memory card).
+u8* debug_state_region_buffer(DebugState* state,
+                              DebugRegionInfo const& region);
 
 bool debug_state_read(DebugState* state, DebugSubsystem subsystem, u32 offset,
                       u32 len, void* dst);

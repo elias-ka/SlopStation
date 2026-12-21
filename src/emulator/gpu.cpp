@@ -1584,14 +1584,36 @@ static u32 gpu_next_vblank_cycles(Gpu const* gpu) {
     scanline %= gpu->field_lines;
   }
   u32 const crossings_to_wrap = gpu->field_lines - scanline;
-  for (u32 n = 1; n <= crossings_to_wrap; n++) {
-    u32 const previous = (scanline + n - 1u) % gpu->field_lines;
-    u32 const next = (scanline + n) % gpu->field_lines;
-    if (!gpu_in_vblank_at(gpu, previous) && gpu_in_vblank_at(gpu, next)) {
-      return gpu_cycles_to_scanlines(gpu, n);
+
+  // VBlank is outside the active display range, so a false->true VBlank edge
+  // only occurs on entering its later edge (Y2 after clamping to the field).
+  // Compute the distance directly instead of scanning scanlines.
+  // ps1_docs/gpu/display-control-commands-gp1.md
+  u32 y1 = gpu->display_v_start;
+  u32 y2 = gpu->display_v_end;
+  if (y2 >= gpu->field_lines) {
+    y2 = gpu->field_lines - 1;
+  }
+  bool has_vblank_edge = false;
+  if (y1 < y2) {
+    // Display [Y1, Y2): VBlank starts at Y2.
+    has_vblank_edge = true;
+  } else if (y1 > y2 && (y2 != 0 || y1 < gpu->field_lines)) {
+    // Wrapped display [Y2, Y1): VBlank is [Y2, Y1). When Y2 is 0 the edge is
+    // the field wrap itself, unless Y1 covers the whole field.
+    has_vblank_edge = true;
+  }
+
+  u32 distance = crossings_to_wrap;
+  if (has_vblank_edge) {
+    u32 const to_edge =
+        y2 >= scanline ? y2 - scanline : y2 + gpu->field_lines - scanline;
+    distance = to_edge != 0 ? to_edge : gpu->field_lines;
+    if (distance > crossings_to_wrap) {
+      distance = crossings_to_wrap;
     }
   }
-  return gpu_cycles_to_scanlines(gpu, crossings_to_wrap);
+  return gpu_cycles_to_scanlines(gpu, distance);
 }
 
 u32 gpu_next_deadline_cycles(Gpu const* gpu, bool need_hblank) {

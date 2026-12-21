@@ -438,3 +438,6 @@ compile_commands.json
 !/roms/tests/*.log
 /roms/*.BIN
 /roms/*.bin
+
+# Project skills live under .agents/skills; keep the release skill tracked despite the Release/ rule.
+!.agents/skills/release/

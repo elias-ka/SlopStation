@@ -545,6 +545,8 @@ static bool op_is_control(BlockOp id) {
 }
 
 void emit_helper_call(JitEncoder& a, u32 index, JitRegCache* cache);
+static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
+                                 u32 index, JitEmitState* emit);
 
 // A memory access that cannot take the direct path is executed by the shared
 // cached-op helper and ends the block. The JIT already charged the fetch cost
@@ -574,6 +576,11 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
                   id == BlockOp::Sw || id == BlockOp::Swc2;
   u32 width = 4;
   bool sign = false;
+  if (id == BlockOp::Lwc2 || id == BlockOp::Swc2) {
+    // COP2 transfers require SR.CU2; disabled accesses must raise the
+    // coprocessor-unusable exception instead of touching memory or GTE.
+    emit_cop2_cold_check(a, op, pc, index, emit);
+  }
   switch (id) {
   case BlockOp::Lb:
     width = 1;

@@ -340,6 +340,10 @@ if(BUILD_TESTING)
         add_test(NAME slopstation_jaczekanski_cpu COMMAND slopstation_test_cpu
             --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
             --manifest "${CMAKE_SOURCE_DIR}/roms/tests/cpu_tests.txt")
+        add_test(NAME slopstation_jaczekanski_cpu_jit COMMAND slopstation_test_cpu
+            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/cpu_tests.txt"
+            --jit on)
     endif()
     if(EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/peterlemon_cpu_tests.txt")
         add_test(NAME slopstation_peterlemon_cpu COMMAND slopstation_test_peterlemon

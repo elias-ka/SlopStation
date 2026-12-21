@@ -26,8 +26,10 @@ Run from the repository root.
    new one.
 
 The release version comes from the pushed tag (`vX.Y.Z`); the workflow strips
-the `v` and passes the rest as `SLOPSTATION_VERSION`. Do not edit the CMake
-`project(... VERSION ...)` for a release.
+the `v` and passes the rest as `SLOPSTATION_VERSION` to release builds. Keep
+the fallback `project(slopstation VERSION X.Y.Z ...)` in the top-level
+`CMakeLists.txt` in sync with the release version in the release commit so
+source builds without git metadata do not report a stale version.
 
 If the tree is dirty, `main` cannot fast-forward, or `gh` is not authenticated,
 stop and report the blocker instead of forcing anything.
@@ -107,12 +109,18 @@ Rules for entries:
   bullet.
 - Keep the existing changelog history intact; only add the new section (or
   update an `Unreleased` section if one exists).
-- Commit the changelog before tagging so the tag contains it:
-  `git add CHANGELOG.md && git commit -m "Release v$NEXT_VERSION"`.
+- Update the fallback version in the top-level `CMakeLists.txt`:
+  `project(slopstation VERSION X.Y.Z LANGUAGES C CXX)`.
+  Change only the version token; git-based development builds still derive
+  their version from `git describe`, while builds without git use this value
+  with `-dev`.
+- Commit the changelog and CMake version together before tagging so the tag
+  contains both:
+  `git add CHANGELOG.md CMakeLists.txt && git commit -m "Release v$NEXT_VERSION"`.
   Normal git configuration signs commits; do not bypass signing.
 
-Review `git show --stat HEAD` and `git diff HEAD~1 -- CHANGELOG.md` before
-continuing.
+Review `git show --stat HEAD` and
+`git diff HEAD~1 -- CHANGELOG.md CMakeLists.txt` before continuing.
 
 ## 4. Tag and run the GitHub Actions release workflow
 

@@ -954,150 +954,192 @@ static void gte_sqr(Gte* gte) {
 
 void gte_reset(Gte* gte) { mem_zero(gte, (iz)sizeof(*gte)); }
 
-u32 gte_read_data(Gte* gte, u32 reg) {
-  switch (reg) {
-  case 0:
-    return (u32)(u16)gte->v[0].x | ((u32)(u16)gte->v[0].y << 16);
-  case 1:
-    return (u32)(s32)gte->v[0].z;
-  case 2:
-    return (u32)(u16)gte->v[1].x | ((u32)(u16)gte->v[1].y << 16);
-  case 3:
-    return (u32)(s32)gte->v[1].z;
-  case 4:
-    return (u32)(u16)gte->v[2].x | ((u32)(u16)gte->v[2].y << 16);
-  case 5:
-    return (u32)(s32)gte->v[2].z;
-  case 6:
-    return gte_color_word(gte->rgbc);
-  case 7:
-    return gte->otz;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    return (u32)(s32)gte->ir[reg - 8];
-  case 12:
-  case 13:
-  case 14:
-    return sxy_read(gte, reg - 12);
-  case 15:
-    // SXYP is a mirror of SXY2; writes to it move the FIFO instead.
-    return sxy_read(gte, 2);
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    return gte->sz[reg - 16];
-  case 20:
-  case 21:
-  case 22:
-    return gte_color_word(gte->rgb[reg - 20]);
-  case 23:
-    return gte->res1;
-  case 24:
-  case 25:
-  case 26:
-  case 27:
-    return (u32)gte->mac[reg - 24];
-  case 28:
-  case 29:
-    return irgb_value(gte);
-  case 30:
-    return (u32)gte->lzcs;
-  case 31:
-    return (u32)gte->lzcr;
-  default:
-    return 0;
+constexpr GteRegAccess gte_stored_access(u16 offset, u8 size, bool sign) {
+  return {
+      .offset = offset,
+      .size = size,
+      .sign = sign,
+      .read = GteRegRead::Stored,
+      .write = GteRegWrite::Stored,
+  };
+}
+
+constexpr GteRegAccess gte_read_irgb_access(u16 offset, GteRegWrite write) {
+  return {
+      .offset = offset,
+      .size = 2,
+      .sign = false,
+      .read = GteRegRead::Irgb,
+      .write = write,
+  };
+}
+
+constexpr GteRegAccess gte_write_only_access(u16 offset, u8 size,
+                                             GteRegWrite write) {
+  return {
+      .offset = offset,
+      .size = size,
+      .sign = false,
+      .read = GteRegRead::Stored,
+      .write = write,
+  };
+}
+
+static constexpr GteRegAccess GTE_DATA_REGS[32] = {
+    gte_stored_access((u16)offsetof(Gte, v) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, v) + 4, 2, true),
+    gte_stored_access((u16)offsetof(Gte, v) + 6, 4, false),
+    gte_stored_access((u16)offsetof(Gte, v) + 10, 2, true),
+    gte_stored_access((u16)offsetof(Gte, v) + 12, 4, false),
+    gte_stored_access((u16)offsetof(Gte, v) + 16, 2, true),
+    gte_stored_access((u16)offsetof(Gte, rgbc), 4, false),
+    gte_stored_access((u16)offsetof(Gte, otz), 2, false),
+    gte_stored_access((u16)offsetof(Gte, ir) + 0, 2, true),
+    gte_stored_access((u16)offsetof(Gte, ir) + 2, 2, true),
+    gte_stored_access((u16)offsetof(Gte, ir) + 4, 2, true),
+    gte_stored_access((u16)offsetof(Gte, ir) + 6, 2, true),
+    gte_stored_access((u16)offsetof(Gte, sxy) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, sxy) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, sxy) + 8, 4, false),
+    gte_write_only_access((u16)offsetof(Gte, sxy) + 8, 4,
+                          GteRegWrite::SxyFifo),
+    gte_stored_access((u16)offsetof(Gte, sz) + 0, 2, false),
+    gte_stored_access((u16)offsetof(Gte, sz) + 2, 2, false),
+    gte_stored_access((u16)offsetof(Gte, sz) + 4, 2, false),
+    gte_stored_access((u16)offsetof(Gte, sz) + 6, 2, false),
+    gte_stored_access((u16)offsetof(Gte, rgb) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rgb) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rgb) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, res1), 4, false),
+    gte_stored_access((u16)offsetof(Gte, mac) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, mac) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, mac) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, mac) + 12, 4, false),
+    gte_read_irgb_access((u16)offsetof(Gte, irgb), GteRegWrite::Irgb),
+    gte_read_irgb_access((u16)offsetof(Gte, irgb), GteRegWrite::None),
+    gte_write_only_access((u16)offsetof(Gte, lzcs), 4, GteRegWrite::Lzcs),
+    gte_write_only_access((u16)offsetof(Gte, lzcr), 4, GteRegWrite::None),
+};
+
+static constexpr GteRegAccess GTE_CONTROL_REGS[32] = {
+    gte_stored_access((u16)offsetof(Gte, rt) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rt) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rt) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rt) + 12, 4, false),
+    gte_stored_access((u16)offsetof(Gte, rt) + 16, 2, true),
+    gte_stored_access((u16)offsetof(Gte, tr) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, tr) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, tr) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, l) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, l) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, l) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, l) + 12, 4, false),
+    gte_stored_access((u16)offsetof(Gte, l) + 16, 2, true),
+    gte_stored_access((u16)offsetof(Gte, bk) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, bk) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, bk) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, lr) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, lr) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, lr) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, lr) + 12, 4, false),
+    gte_stored_access((u16)offsetof(Gte, lr) + 16, 2, true),
+    gte_stored_access((u16)offsetof(Gte, fc) + 0, 4, false),
+    gte_stored_access((u16)offsetof(Gte, fc) + 4, 4, false),
+    gte_stored_access((u16)offsetof(Gte, fc) + 8, 4, false),
+    gte_stored_access((u16)offsetof(Gte, ofx), 4, false),
+    gte_stored_access((u16)offsetof(Gte, ofy), 4, false),
+    gte_stored_access((u16)offsetof(Gte, h), 2, true),
+    gte_stored_access((u16)offsetof(Gte, dqa), 2, true),
+    gte_stored_access((u16)offsetof(Gte, dqb), 4, false),
+    gte_stored_access((u16)offsetof(Gte, zsf3), 2, true),
+    gte_stored_access((u16)offsetof(Gte, zsf4), 2, true),
+    {
+        .offset = (u16)offsetof(Gte, flag),
+        .size = 4,
+        .sign = false,
+        .read = GteRegRead::Flag,
+        .write = GteRegWrite::Flag,
+    },
+};
+
+GteRegAccess const* gte_data_access(u32 reg) {
+  return reg < 32u ? &GTE_DATA_REGS[reg] : nullptr;
+}
+
+GteRegAccess const* gte_control_access(u32 reg) {
+  return reg >= 32u && reg < 64u ? &GTE_CONTROL_REGS[reg - 32u] : nullptr;
+}
+
+static u32 gte_read_stored(Gte const* gte, GteRegAccess const* access) {
+  u8 const* p = (u8 const*)gte + access->offset;
+  if (access->size == 4) {
+    u32 value;
+    mem_copy(&value, p, (iz)sizeof(value));
+    return value;
+  }
+  u16 half;
+  mem_copy(&half, p, (iz)sizeof(half));
+  return access->sign ? (u32)(s32)(s16)half : (u32)half;
+}
+
+static void gte_write_stored(Gte* gte, GteRegAccess const* access,
+                             u32 value) {
+  u8* p = (u8*)gte + access->offset;
+  if (access->size == 4) {
+    mem_copy(p, &value, (iz)sizeof(value));
+  } else {
+    u16 half = (u16)value;
+    mem_copy(p, &half, (iz)sizeof(half));
   }
 }
 
+u32 gte_read_data(Gte* gte, u32 reg) {
+  GteRegAccess const* access = gte_data_access(reg);
+  if (access == nullptr) {
+    return 0;
+  }
+  if (access->read == GteRegRead::Irgb) {
+    return irgb_value(gte);
+  }
+  return gte_read_stored(gte, access);
+}
+
 void gte_write_data(Gte* gte, u32 reg, u32 value) {
-  switch (reg) {
-  case 0:
-    gte->v[0].x = (s16)(value & 0xFFFFu);
-    gte->v[0].y = (s16)(value >> 16);
+  GteRegAccess const* access = gte_data_access(reg);
+  if (access == nullptr) {
+    return;
+  }
+  switch (access->write) {
+  case GteRegWrite::None:
     break;
-  case 1:
-    gte->v[0].z = (s16)value;
-    break;
-  case 2:
-    gte->v[1].x = (s16)(value & 0xFFFFu);
-    gte->v[1].y = (s16)(value >> 16);
-    break;
-  case 3:
-    gte->v[1].z = (s16)value;
-    break;
-  case 4:
-    gte->v[2].x = (s16)(value & 0xFFFFu);
-    gte->v[2].y = (s16)(value >> 16);
-    break;
-  case 5:
-    gte->v[2].z = (s16)value;
-    break;
-  case 6:
-    gte_color_set_word(&gte->rgbc, value);
-    break;
-  case 7:
-    gte->otz = (u16)value;
-    break;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    gte->ir[reg - 8] = (s16)value;
-    break;
-  case 12:
-  case 13:
-  case 14:
-    sxy_write(gte, reg - 12, value);
-    break;
-  case 15:
-    sxy_write(gte, 3, value);
-    gte->sxy[0][0] = gte->sxy[1][0];
-    gte->sxy[0][1] = gte->sxy[1][1];
-    gte->sxy[1][0] = gte->sxy[2][0];
-    gte->sxy[1][1] = gte->sxy[2][1];
-    gte->sxy[2][0] = gte->sxy[3][0];
-    gte->sxy[2][1] = gte->sxy[3][1];
-    break;
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    gte->sz[reg - 16] = (u16)value;
-    break;
-  case 20:
-  case 21:
-  case 22:
-    gte_color_set_word(&gte->rgb[reg - 20], value);
-    break;
-  case 23:
-    gte->res1 = value;
-    break;
-  case 24:
-  case 25:
-  case 26:
-  case 27:
-    // MTC2 lands in the 32-bit register; keep the wider intermediate used
-    // by the next command in step with what software wrote.
-    gte->mac[reg - 24] = (s32)value;
+  case GteRegWrite::Stored:
+    gte_write_stored(gte, access, value);
+    // Keep the wider intermediates used by the next command in step with
+    // what software wrote to MAC0/MAC3.
     if (reg == 24) {
       gte->s_mac0 = gte->mac[0];
     } else if (reg == 27) {
       gte->s_mac3 = gte->mac[3];
     }
     break;
-  case 28:
+  case GteRegWrite::SxyFifo: {
+    sxy_write(gte, 3, value);
+    s16* sxy = &gte->sxy[0][0];
+    sxy[0] = sxy[2];
+    sxy[1] = sxy[3];
+    sxy[2] = sxy[4];
+    sxy[3] = sxy[5];
+    sxy[4] = sxy[6];
+    sxy[5] = sxy[7];
+    break;
+  }
+  case GteRegWrite::Irgb:
     gte->irgb = (u16)(value & 0x7FFFu);
     gte->ir[1] = (s16)((gte->irgb & 0x1Fu) * 0x80u);
     gte->ir[2] = (s16)(((gte->irgb >> 5) & 0x1Fu) * 0x80u);
     gte->ir[3] = (s16)(((gte->irgb >> 10) & 0x1Fu) * 0x80u);
     break;
-  case 29:
-    // ORGB is read-only.
-    break;
-  case 30:
+  case GteRegWrite::Lzcs:
     gte->lzcs = (s32)value;
     if (value == 0 || value == 0xFFFFFFFFu) {
       gte->lzcr = 32;
@@ -1107,153 +1149,36 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
       gte->lzcr = (s32)count_leading_zeroes_32(value);
     }
     break;
-  case 31:
-    // LZCR is read-only.
-    break;
-  default:
+  case GteRegWrite::Flag:
     break;
   }
 }
 
 u32 gte_read_control(Gte* gte, u32 reg) {
-  switch (reg) {
-  case 32:
-  case 33:
-  case 34:
-  case 35:
-    return (u32)(u16)gte->rt[reg - 32][0] |
-           ((u32)(u16)gte->rt[reg - 32][1] << 16);
-  case 36:
-    return (u32)(s32)gte->rt[4][0];
-  case 37:
-  case 38:
-  case 39:
-    return (u32)gte->tr[reg - 37];
-  case 40:
-  case 41:
-  case 42:
-  case 43:
-    return (u32)(u16)gte->l[reg - 40][0] |
-           ((u32)(u16)gte->l[reg - 40][1] << 16);
-  case 44:
-    return (u32)(s32)gte->l[4][0];
-  case 45:
-  case 46:
-  case 47:
-    return (u32)gte->bk[reg - 45];
-  case 48:
-  case 49:
-  case 50:
-  case 51:
-    return (u32)(u16)gte->lr[reg - 48][0] |
-           ((u32)(u16)gte->lr[reg - 48][1] << 16);
-  case 52:
-    return (u32)(s32)gte->lr[4][0];
-  case 53:
-  case 54:
-  case 55:
-    return (u32)gte->fc[reg - 53];
-  case 56:
-    return gte->ofx;
-  case 57:
-    return gte->ofy;
-  case 58:
-    // The hardware sign-extends the unsigned 16-bit H value on read.
-    return (u32)(s32)(s16)gte->h;
-  case 59:
-    return (u32)(s32)gte->dqa;
-  case 60:
-    return (u32)gte->dqb;
-  case 61:
-    return (u32)(s32)gte->zsf3;
-  case 62:
-    return (u32)(s32)gte->zsf4;
-  case 63: {
+  GteRegAccess const* access = gte_control_access(reg);
+  if (access == nullptr) {
+    return 0;
+  }
+  if (access->read == GteRegRead::Flag) {
     u32 flag = gte->flag & 0x7FFFF000u;
     if ((gte->flag & 0x7F87E000u) != 0) {
       flag |= 0x80000000u;
     }
     return flag;
   }
-  default:
-    return 0;
-  }
+  return gte_read_stored(gte, access);
 }
 
 void gte_write_control(Gte* gte, u32 reg, u32 value) {
-  switch (reg) {
-  case 32:
-  case 33:
-  case 34:
-  case 35:
-    gte->rt[reg - 32][0] = (s16)(value & 0xFFFFu);
-    gte->rt[reg - 32][1] = (s16)(value >> 16);
-    break;
-  case 36:
-    gte->rt[4][0] = (s16)value;
-    break;
-  case 37:
-  case 38:
-  case 39:
-    gte->tr[reg - 37] = (s32)value;
-    break;
-  case 40:
-  case 41:
-  case 42:
-  case 43:
-    gte->l[reg - 40][0] = (s16)(value & 0xFFFFu);
-    gte->l[reg - 40][1] = (s16)(value >> 16);
-    break;
-  case 44:
-    gte->l[4][0] = (s16)value;
-    break;
-  case 45:
-  case 46:
-  case 47:
-    gte->bk[reg - 45] = (s32)value;
-    break;
-  case 48:
-  case 49:
-  case 50:
-  case 51:
-    gte->lr[reg - 48][0] = (s16)(value & 0xFFFFu);
-    gte->lr[reg - 48][1] = (s16)(value >> 16);
-    break;
-  case 52:
-    gte->lr[4][0] = (s16)value;
-    break;
-  case 53:
-  case 54:
-  case 55:
-    gte->fc[reg - 53] = (s32)value;
-    break;
-  case 56:
-    gte->ofx = value;
-    break;
-  case 57:
-    gte->ofy = value;
-    break;
-  case 58:
-    gte->h = (u16)value;
-    break;
-  case 59:
-    gte->dqa = (s16)value;
-    break;
-  case 60:
-    gte->dqb = (s32)value;
-    break;
-  case 61:
-    gte->zsf3 = (s16)value;
-    break;
-  case 62:
-    gte->zsf4 = (s16)value;
-    break;
-  case 63:
-    gte->flag = value & 0x7FFFF000u;
-    break;
-  default:
-    break;
+  GteRegAccess const* access = gte_control_access(reg);
+  if (access == nullptr) {
+    return;
   }
+  if (access->write == GteRegWrite::Flag) {
+    gte->flag = value & 0x7FFFF000u;
+    return;
+  }
+  gte_write_stored(gte, access, value);
 }
 
 // COP2 command-word fields. ps1_docs/cpu/gte/geometrytransformationenginegte.md

@@ -59,11 +59,14 @@ inline constexpr u32 JIT_CACHE_STACK_OFFSET = 8;
 inline x86::Gp const JIT_CYCLES_REG = x86::r15;
 #endif
 
-// Per-machine executable spans. `cpu_run_until` retires the whole list when
-// the bus code generation changes; other machines' code is untouched.
+// Growth limits keep the packed JitSpan indices (13-bit site count, 18-bit
+// site start) and fault-handler slow-PC cap representable.
 inline constexpr u32 JIT_MAX_SPANS = 32768;
 inline constexpr u32 JIT_MAX_SITES = 131072;
 inline constexpr u32 JIT_MAX_SLOW_PCS = 4096;
+inline constexpr u32 JIT_INITIAL_SPANS = 256;
+inline constexpr u32 JIT_INITIAL_SITES = 1024;
+inline constexpr u32 JIT_INITIAL_SLOW_PCS = 64;
 inline constexpr u32 JIT_PATCH_SLOT_SIZE = 5;
 
 // One dynamic memory access. The fault handler matches the host PC against
@@ -101,17 +104,85 @@ struct JitSpan {
 static_assert(sizeof(JitSpan) == 24, "JitSpan packing changed size");
 
 struct JitContext {
-  JitSpan spans[JIT_MAX_SPANS];
+  Arena* arena;
+  JitSpan* spans;
+  u32 span_capacity;
   u32 span_count;
   u64 compile_count;
   u64 patch_count;
-  JitCallsite sites[JIT_MAX_SITES];
+  JitCallsite* sites;
+  u32 site_capacity;
   u32 site_count;
-  u32 slow_pcs[JIT_MAX_SLOW_PCS];
+  u32* slow_pcs;
+  u32 slow_capacity;
   u32 slow_pc_count;
   u32 retired_count;
   bool fault_handler;
 };
+
+// The registries grow geometrically from small initial capacities so a JIT
+// session only commits memory for the spans and callsites it actually
+// compiles. The arena keeps old arrays until machine teardown; geometric
+// growth bounds that slack below the final size.
+static void jit_grow_spans(JitContext* jit, u32 needed) {
+  if (needed <= jit->span_capacity) {
+    return;
+  }
+  u32 cap = jit->span_capacity ? jit->span_capacity * 2 : JIT_INITIAL_SPANS;
+  if (cap < needed) {
+    cap = needed;
+  }
+  if (cap > JIT_MAX_SPANS) {
+    cap = JIT_MAX_SPANS;
+  }
+  JitSpan* spans = push_array_no_zero(jit->arena, JitSpan, cap);
+  if (jit->span_count > 0) {
+    mem_copy(spans, jit->spans, (iz)sizeof(JitSpan) * (iz)jit->span_count);
+  }
+  jit->spans = spans;
+  jit->span_capacity = cap;
+}
+
+static void jit_grow_sites(JitContext* jit, u32 needed) {
+  if (needed <= jit->site_capacity) {
+    return;
+  }
+  u32 cap = jit->site_capacity ? jit->site_capacity * 2 : JIT_INITIAL_SITES;
+  if (cap < needed) {
+    cap = needed;
+  }
+  if (cap > JIT_MAX_SITES) {
+    cap = JIT_MAX_SITES;
+  }
+  JitCallsite* sites = push_array_no_zero(jit->arena, JitCallsite, cap);
+  if (jit->site_count > 0) {
+    mem_copy(sites, jit->sites,
+             (iz)sizeof(JitCallsite) * (iz)jit->site_count);
+  }
+  jit->sites = sites;
+  jit->site_capacity = cap;
+}
+
+static void jit_grow_slow_pcs(JitContext* jit, u32 needed) {
+  if (needed <= jit->slow_capacity) {
+    return;
+  }
+  u32 cap =
+      jit->slow_capacity ? jit->slow_capacity * 2 : JIT_INITIAL_SLOW_PCS;
+  if (cap < needed) {
+    cap = needed;
+  }
+  if (cap > JIT_MAX_SLOW_PCS) {
+    cap = JIT_MAX_SLOW_PCS;
+  }
+  u32* slow_pcs = push_array_no_zero(jit->arena, u32, cap);
+  if (jit->slow_pc_count > 0) {
+    mem_copy(slow_pcs, jit->slow_pcs,
+             (iz)sizeof(u32) * (iz)jit->slow_pc_count);
+  }
+  jit->slow_pcs = slow_pcs;
+  jit->slow_capacity = cap;
+}
 
 // The emulation thread currently running compiled code. The process-wide
 // handler uses it to reject faults from other threads or from an inactive
@@ -141,6 +212,7 @@ void slow_pc_mark(JitContext* jit, u32 pc) {
   if (jit->slow_pc_count >= JIT_MAX_SLOW_PCS || slow_pc_contains(jit, pc)) {
     return;
   }
+  jit_grow_slow_pcs(jit, jit->slow_pc_count + 1);
   jit->slow_pcs[jit->slow_pc_count++] = pc;
 }
 
@@ -978,67 +1050,25 @@ static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
 
 static void emit_gte_write_data(JitEncoder& a, u32 reg) {
   constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  GteRegAccess const* access = gte_data_access(reg);
+  if (access == nullptr) {
+    return;
+  }
   auto dword = [](u32 offset) {
     return x86::dword_ptr(x86::rbx, (int32_t)offset);
   };
   auto word = [](u32 offset) {
     return x86::word_ptr(x86::rbx, (int32_t)offset);
   };
-  switch (reg) {
-  case 0:
-  case 2:
-  case 4:
-    a.mov(dword(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6), x86::eax);
+  switch (access->write) {
+  case GteRegWrite::None:
     break;
-  case 1:
-  case 3:
-  case 5:
-    a.mov(word(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6 + 4), x86::ax);
-    break;
-  case 6:
-    a.mov(dword(GTE + (u32)offsetof(Gte, rgbc)), x86::eax);
-    break;
-  case 7:
-    a.mov(word(GTE + (u32)offsetof(Gte, otz)), x86::ax);
-    break;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    a.mov(word(GTE + (u32)offsetof(Gte, ir) + (reg - 8) * 2), x86::ax);
-    break;
-  case 12:
-  case 13:
-  case 14:
-    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + (reg - 12) * 4), x86::eax);
-    break;
-  case 15:
-    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 12), x86::eax);
-    a.mov(x86::ecx, dword(GTE + (u32)offsetof(Gte, sxy) + 4));
-    a.mov(x86::edx, dword(GTE + (u32)offsetof(Gte, sxy) + 8));
-    a.mov(dword(GTE + (u32)offsetof(Gte, sxy)), x86::ecx);
-    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 4), x86::edx);
-    a.mov(dword(GTE + (u32)offsetof(Gte, sxy) + 8), x86::eax);
-    break;
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    a.mov(word(GTE + (u32)offsetof(Gte, sz) + (reg - 16) * 2), x86::ax);
-    break;
-  case 20:
-  case 21:
-  case 22:
-    a.mov(dword(GTE + (u32)offsetof(Gte, rgb) + (reg - 20) * 4), x86::eax);
-    break;
-  case 23:
-    a.mov(dword(GTE + (u32)offsetof(Gte, res1)), x86::eax);
-    break;
-  case 24:
-  case 25:
-  case 26:
-  case 27:
-    a.mov(dword(GTE + (u32)offsetof(Gte, mac) + (reg - 24) * 4), x86::eax);
+  case GteRegWrite::Stored:
+    if (access->size == 4) {
+      a.mov(dword(GTE + access->offset), x86::eax);
+    } else {
+      a.mov(word(GTE + access->offset), x86::ax);
+    }
     if (reg == 24) {
       a.movsxd(x86::rcx, x86::eax);
       a.mov(x86::qword_ptr(x86::rbx,
@@ -1051,7 +1081,17 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
             x86::rcx);
     }
     break;
-  case 28: {
+  case GteRegWrite::SxyFifo: {
+    constexpr u32 SXY = GTE + (u32)offsetof(Gte, sxy);
+    a.mov(dword(SXY + 12), x86::eax);
+    a.mov(x86::ecx, dword(SXY + 4));
+    a.mov(x86::edx, dword(SXY + 8));
+    a.mov(dword(SXY + 0), x86::ecx);
+    a.mov(dword(SXY + 4), x86::edx);
+    a.mov(dword(SXY + 8), x86::eax);
+    break;
+  }
+  case GteRegWrite::Irgb: {
     a.mov(x86::ecx, x86::eax);
     a.and_(x86::ecx, asmjit::imm(0x7FFFu));
     a.mov(word(GTE + (u32)offsetof(Gte, irgb)), x86::cx);
@@ -1071,8 +1111,10 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
     a.mov(word(GTE + (u32)offsetof(Gte, ir) + 6), x86::dx);
     break;
   }
-  case 30: {
-    a.mov(dword(GTE + (u32)offsetof(Gte, lzcs)), x86::eax);
+  case GteRegWrite::Lzcs: {
+    constexpr u32 LZCS = GTE + (u32)offsetof(Gte, lzcs);
+    constexpr u32 LZCR = GTE + (u32)offsetof(Gte, lzcr);
+    a.mov(dword(LZCS), x86::eax);
     a.mov(x86::ecx, x86::eax);
     a.sar(x86::ecx, asmjit::imm(31));
     a.xor_(x86::ecx, x86::eax);
@@ -1085,157 +1127,52 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
     a.sub(x86::ecx, x86::edx);
     a.mov(x86::edx, x86::ecx);
     a.bind(done);
-    a.mov(dword(GTE + (u32)offsetof(Gte, lzcr)), x86::edx);
+    a.mov(dword(LZCR), x86::edx);
     break;
   }
-  default:
+  case GteRegWrite::Flag:
     break;
   }
 }
 
 static void emit_gte_write_control(JitEncoder& a, u32 reg) {
   constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  GteRegAccess const* access = gte_control_access(32u + reg);
+  if (access == nullptr) {
+    return;
+  }
   auto dword = [](u32 offset) {
     return x86::dword_ptr(x86::rbx, (int32_t)offset);
   };
   auto word = [](u32 offset) {
     return x86::word_ptr(x86::rbx, (int32_t)offset);
   };
-  switch (reg) {
-  case 0:
-  case 1:
-  case 2:
-  case 3:
-    a.mov(dword(GTE + (u32)offsetof(Gte, rt) + reg * 4), x86::eax);
-    break;
-  case 4:
-    a.mov(word(GTE + (u32)offsetof(Gte, rt) + 16), x86::ax);
-    break;
-  case 5:
-  case 6:
-  case 7:
-    a.mov(dword(GTE + (u32)offsetof(Gte, tr) + (reg - 5) * 4), x86::eax);
-    break;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    a.mov(dword(GTE + (u32)offsetof(Gte, l) + (reg - 8) * 4), x86::eax);
-    break;
-  case 12:
-    a.mov(word(GTE + (u32)offsetof(Gte, l) + 16), x86::ax);
-    break;
-  case 13:
-  case 14:
-  case 15:
-    a.mov(dword(GTE + (u32)offsetof(Gte, bk) + (reg - 13) * 4), x86::eax);
-    break;
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    a.mov(dword(GTE + (u32)offsetof(Gte, lr) + (reg - 16) * 4), x86::eax);
-    break;
-  case 20:
-    a.mov(word(GTE + (u32)offsetof(Gte, lr) + 16), x86::ax);
-    break;
-  case 21:
-  case 22:
-  case 23:
-    a.mov(dword(GTE + (u32)offsetof(Gte, fc) + (reg - 21) * 4), x86::eax);
-    break;
-  case 24:
-    a.mov(dword(GTE + (u32)offsetof(Gte, ofx)), x86::eax);
-    break;
-  case 25:
-    a.mov(dword(GTE + (u32)offsetof(Gte, ofy)), x86::eax);
-    break;
-  case 26:
-    a.mov(word(GTE + (u32)offsetof(Gte, h)), x86::ax);
-    break;
-  case 27:
-    a.mov(word(GTE + (u32)offsetof(Gte, dqa)), x86::ax);
-    break;
-  case 28:
-    a.mov(dword(GTE + (u32)offsetof(Gte, dqb)), x86::eax);
-    break;
-  case 29:
-    a.mov(word(GTE + (u32)offsetof(Gte, zsf3)), x86::ax);
-    break;
-  case 30:
-    a.mov(word(GTE + (u32)offsetof(Gte, zsf4)), x86::ax);
-    break;
-  case 31:
+  if (access->write == GteRegWrite::Flag) {
     a.and_(x86::eax, asmjit::imm(0x7FFFF000u));
-    a.mov(dword(GTE + (u32)offsetof(Gte, flag)), x86::eax);
-    break;
-  default:
-    break;
+    a.mov(dword(GTE + access->offset), x86::eax);
+    return;
+  }
+  if (access->size == 4) {
+    a.mov(dword(GTE + access->offset), x86::eax);
+  } else {
+    a.mov(word(GTE + access->offset), x86::ax);
   }
 }
 
 static void emit_gte_read_data(JitEncoder& a, u32 reg) {
   constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  GteRegAccess const* access = gte_data_access(reg);
+  if (access == nullptr || access->read == GteRegRead::None) {
+    a.xor_(x86::eax, x86::eax);
+    return;
+  }
   auto dword = [](u32 offset) {
     return x86::dword_ptr(x86::rbx, (int32_t)offset);
   };
   auto word = [](u32 offset) {
     return x86::word_ptr(x86::rbx, (int32_t)offset);
   };
-  switch (reg) {
-  case 0:
-  case 2:
-  case 4:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6));
-    break;
-  case 1:
-  case 3:
-  case 5:
-    a.movsx(x86::eax,
-            word(GTE + (u32)offsetof(Gte, v) + (reg / 2) * 6 + 4));
-    break;
-  case 6:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rgbc)));
-    break;
-  case 7:
-    a.movzx(x86::eax, word(GTE + (u32)offsetof(Gte, otz)));
-    break;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, ir) + (reg - 8) * 2));
-    break;
-  case 12:
-  case 13:
-  case 14:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, sxy) + (reg - 12) * 4));
-    break;
-  case 15:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, sxy) + 8));
-    break;
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    a.movzx(x86::eax, word(GTE + (u32)offsetof(Gte, sz) + (reg - 16) * 2));
-    break;
-  case 20:
-  case 21:
-  case 22:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rgb) + (reg - 20) * 4));
-    break;
-  case 23:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, res1)));
-    break;
-  case 24:
-  case 25:
-  case 26:
-  case 27:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, mac) + (reg - 24) * 4));
-    break;
-  case 28:
-  case 29: {
+  if (access->read == GteRegRead::Irgb) {
     auto component = [&](u32 offset) {
       a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, ir) + offset));
       a.sar(x86::eax, asmjit::imm(7));
@@ -1261,94 +1198,32 @@ static void emit_gte_read_data(JitEncoder& a, u32 reg) {
     a.or_(x86::ecx, x86::eax);
     a.mov(word(GTE + (u32)offsetof(Gte, irgb)), x86::cx);
     a.movzx(x86::eax, x86::cx);
-    break;
+    return;
   }
-  case 30:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lzcs)));
-    break;
-  case 31:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lzcr)));
-    break;
-  default:
-    a.xor_(x86::eax, x86::eax);
-    break;
+  if (access->size == 4) {
+    a.mov(x86::eax, dword(GTE + access->offset));
+  } else if (access->sign) {
+    a.movsx(x86::eax, word(GTE + access->offset));
+  } else {
+    a.movzx(x86::eax, word(GTE + access->offset));
   }
 }
 
 static void emit_gte_read_control(JitEncoder& a, u32 reg) {
   constexpr u32 GTE = (u32)offsetof(Cpu, gte);
+  GteRegAccess const* access = gte_control_access(32u + reg);
+  if (access == nullptr || access->read == GteRegRead::None) {
+    a.xor_(x86::eax, x86::eax);
+    return;
+  }
   auto dword = [](u32 offset) {
     return x86::dword_ptr(x86::rbx, (int32_t)offset);
   };
   auto word = [](u32 offset) {
     return x86::word_ptr(x86::rbx, (int32_t)offset);
   };
-  switch (reg) {
-  case 0:
-  case 1:
-  case 2:
-  case 3:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, rt) + reg * 4));
-    break;
-  case 4:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, rt) + 16));
-    break;
-  case 5:
-  case 6:
-  case 7:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, tr) + (reg - 5) * 4));
-    break;
-  case 8:
-  case 9:
-  case 10:
-  case 11:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, l) + (reg - 8) * 4));
-    break;
-  case 12:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, l) + 16));
-    break;
-  case 13:
-  case 14:
-  case 15:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, bk) + (reg - 13) * 4));
-    break;
-  case 16:
-  case 17:
-  case 18:
-  case 19:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, lr) + (reg - 16) * 4));
-    break;
-  case 20:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, lr) + 16));
-    break;
-  case 21:
-  case 22:
-  case 23:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, fc) + (reg - 21) * 4));
-    break;
-  case 24:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, ofx)));
-    break;
-  case 25:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, ofy)));
-    break;
-  case 26:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, h)));
-    break;
-  case 27:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, dqa)));
-    break;
-  case 28:
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, dqb)));
-    break;
-  case 29:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, zsf3)));
-    break;
-  case 30:
-    a.movsx(x86::eax, word(GTE + (u32)offsetof(Gte, zsf4)));
-    break;
-  case 31: {
-    a.mov(x86::eax, dword(GTE + (u32)offsetof(Gte, flag)));
+  if (access->read == GteRegRead::Flag) {
+    a.mov(x86::eax, dword(GTE + access->offset));
     a.mov(x86::ecx, x86::eax);
     a.and_(x86::eax, asmjit::imm(0x7FFFF000u));
     a.and_(x86::ecx, asmjit::imm(0x7F87E000u));
@@ -1357,11 +1232,14 @@ static void emit_gte_read_control(JitEncoder& a, u32 reg) {
     a.jz(done);
     a.or_(x86::eax, asmjit::imm(0x80000000u));
     a.bind(done);
-    break;
+    return;
   }
-  default:
-    a.xor_(x86::eax, x86::eax);
-    break;
+  if (access->size == 4) {
+    a.mov(x86::eax, dword(GTE + access->offset));
+  } else if (access->sign) {
+    a.movsx(x86::eax, word(GTE + access->offset));
+  } else {
+    a.movzx(x86::eax, word(GTE + access->offset));
   }
 }
 
@@ -2328,6 +2206,8 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
       jit->site_count + emit.count > JIT_MAX_SITES || emit.count > 0x1FFFu) {
     return nullptr;
   }
+  jit_grow_spans(jit, jit->span_count + 1);
+  jit_grow_sites(jit, jit->site_count + emit.count);
 
   asmjit::JitAllocator::Span span;
   asmjit::Error err = runtime.allocator().alloc(
@@ -2465,10 +2345,17 @@ u64 jit_patch_count(JitBackend* jit) {
 JitBackend* jit_create(Arena* arena) {
   CHECK(arena);
   JitContext* ctx = push_struct(arena, JitContext);
+  ctx->arena = arena;
+  ctx->spans = nullptr;
+  ctx->span_capacity = 0;
   ctx->span_count = 0;
   ctx->compile_count = 0;
   ctx->patch_count = 0;
+  ctx->sites = nullptr;
+  ctx->site_capacity = 0;
   ctx->site_count = 0;
+  ctx->slow_pcs = nullptr;
+  ctx->slow_capacity = 0;
   ctx->slow_pc_count = 0;
   ctx->retired_count = 0;
   ctx->fault_handler = install_fault_handler();

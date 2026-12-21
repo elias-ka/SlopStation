@@ -166,7 +166,6 @@ u32 cpu_run_block(Cpu* cpu, Bus* bus, CachedBlock const* block);
 // and cycle semantics in one place; generated code calls them only for
 // ineligible or faulting accesses.
 bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
-void cpu_jit_execute_cached(Cpu* cpu, Bus* bus, CachedOp const* op);
 // `size_sign` packs the access width in the low three bits and the sign
 // extension flag in bit 3. This keeps the generated-code call within four
 // register arguments on x64.

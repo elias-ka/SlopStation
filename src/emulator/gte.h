@@ -92,5 +92,38 @@ u32 gte_read_data(Gte* gte, u32 reg);
 void gte_write_data(Gte* gte, u32 reg, u32 value);
 u32 gte_read_control(Gte* gte, u32 reg);
 void gte_write_control(Gte* gte, u32 reg, u32 value);
+
+// Shared GTE register layout descriptions. Both the interpreter accessors and
+// the JIT emitter consume these so register offsets, widths, sign extension,
+// and special register behavior live in one table.
+// ps1_docs/cpu/gte/geometrytransformationenginegte.md
+enum class GteRegRead : u8 {
+  None,
+  Stored,
+  Irgb,
+  Flag,
+};
+
+enum class GteRegWrite : u8 {
+  None,
+  Stored,
+  SxyFifo,
+  Irgb,
+  Lzcs,
+  Flag,
+};
+
+struct GteRegAccess {
+  u16 offset; // byte offset into Gte for Stored and special base fields
+  u8 size;    // 2 or 4 bytes for Stored
+  bool sign;  // sign-extend a 16-bit Stored read
+  GteRegRead read;
+  GteRegWrite write;
+};
+
+// `reg` is 0..31 for data registers and 32..63 for control registers.
+GteRegAccess const* gte_data_access(u32 reg);
+GteRegAccess const* gte_control_access(u32 reg);
+
 void gte_execute(Gte* gte, u32 command);
 u32 gte_command_cycles(u32 command);

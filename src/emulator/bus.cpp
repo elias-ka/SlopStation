@@ -18,17 +18,6 @@ static Region* find_region(Bus* bus, u32 paddr) {
   return nullptr;
 }
 
-// Map `size` bytes of host memory starting at virtual address `vbase` into a
-// page table. `host_mask` wraps the host buffer for mirrored ranges.
-static void map_pages(u8** table, u32 vbase, u32 size, u8* host,
-                      u32 host_mask) {
-  u32 first = vbase >> BUS_PAGE_SHIFT;
-  u32 count = size >> BUS_PAGE_SHIFT;
-  for (u32 i = 0; i < count; i++) {
-    table[first + i] = host + ((i << BUS_PAGE_SHIFT) & host_mask);
-  }
-}
-
 // A region that shares a page with a mapped RAM or BIOS page would be served by
 // the fast path instead of its handler. Reject that at registration time.
 static bool overlaps_fast_page(Bus* bus, u32 paddr, u32 size) {
@@ -131,9 +120,60 @@ static void bus_sync_window(Bus* bus) {
   bus->window_bios_span = bios_span;
 }
 
+// Updates the RAM mirror pages and their cost entries in place. Only pages up
+// to the maximum mirror span need clearing or remapping; I/O costs and the
+// rest of the virtual-address table stay untouched.
+static void update_ram_mirror_pages(Bus* bus) {
+  u32 const mapped_pages = bus->ram_mirror_size >> BUS_PAGE_SHIFT;
+  u32 const max_pages = BUS_RAM_MIRROR_MAX >> BUS_PAGE_SHIFT;
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    u32 const first = (SEGMENT_BASES[i] + BUS_RAM_BASE) >> BUS_PAGE_SHIFT;
+    for (u32 page = 0; page < max_pages; page++) {
+      u32 const index = first + page;
+      if (page < mapped_pages) {
+        u8* host = bus->ram + ((page << BUS_PAGE_SHIFT) & (BUS_RAM_SIZE - 1u));
+        bus->read_page[index] = host;
+        bus->write_page[index] = host;
+        bus->page_cycles[index] = 7;
+      } else {
+        bus->read_page[index] = nullptr;
+        bus->write_page[index] = nullptr;
+        bus->page_cycles[index] = 0;
+      }
+    }
+  }
+}
+
+// Updates the BIOS ROM and discard-write mappings and their cost entries in
+// place for both the 512 KiB window and the 4 MiB mirror span.
+static void update_bios_mirror_pages(Bus* bus) {
+  u32 const max_pages =
+      (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE) >> BUS_PAGE_SHIFT;
+  u32 const mapped_pages =
+      (bus->bios_mirror_enabled ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
+                                : BUS_BIOS_SIZE) >>
+      BUS_PAGE_SHIFT;
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    u32 const first = (SEGMENT_BASES[i] + BUS_BIOS_BASE) >> BUS_PAGE_SHIFT;
+    for (u32 page = 0; page < max_pages; page++) {
+      u32 const index = first + page;
+      if (page < mapped_pages) {
+        bus->read_page[index] =
+            bus->bios + ((page << BUS_PAGE_SHIFT) & (BUS_BIOS_SIZE - 1u));
+        bus->write_page[index] = bus->discard_page;
+        bus->page_cycles[index] = bus->bios_cycles;
+      } else {
+        bus->read_page[index] = nullptr;
+        bus->write_page[index] = nullptr;
+        bus->page_cycles[index] = 0;
+      }
+    }
+  }
+}
+
 // Invariant: mapping changes reach here only between guest execution
-// (init/reset/registration) or from a device store, which ends the current
-// block via bus->immediate before any successor block can be entered.
+// (init/reset) or from a device store, which ends the current block via
+// bus->immediate before any successor block can be entered.
 // Generated chain code revalidates map_generation at block boundaries as a
 // backstop, so compiled code built under an older mapping is never entered.
 static void bus_rebuild_pages(Bus* bus) {
@@ -144,25 +184,8 @@ static void bus_rebuild_pages(Bus* bus) {
 
   // The BIOS mirror covers the last 4 MiB of the 512 MiB region
   // (ps1_docs/system/memorymap.md).
-  u32 const bios_span = bus->bios_mirror_enabled
-                            ? (BUS_BIOS_MIRROR_END - BUS_BIOS_BASE)
-                            : BUS_BIOS_SIZE;
-
-  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
-    u32 base = SEGMENT_BASES[i];
-
-    // Main RAM, tiled through the configured mirror window.
-    map_pages(bus->read_page, base + BUS_RAM_BASE, bus->ram_mirror_size,
-              bus->ram, BUS_RAM_SIZE - 1);
-    map_pages(bus->write_page, base + BUS_RAM_BASE, bus->ram_mirror_size,
-              bus->ram, BUS_RAM_SIZE - 1);
-
-    // BIOS ROM is read-only; stores land in the discard page.
-    map_pages(bus->read_page, base + BUS_BIOS_BASE, bios_span, bus->bios,
-              BUS_BIOS_SIZE - 1);
-    map_pages(bus->write_page, base + BUS_BIOS_BASE, bios_span,
-              bus->discard_page, 0);
-  }
+  update_ram_mirror_pages(bus);
+  update_bios_mirror_pages(bus);
 
   DCHECK(bus->read_page[0] == bus->ram);
   DCHECK(bus->read_page[0xA0000000u >> BUS_PAGE_SHIFT] == bus->ram);
@@ -221,7 +244,6 @@ bool bus_register(Bus* bus, u32 base, u32 size, BusReadFn read,
   region->write = write;
   region->ctx = ctx;
   region->kind = kind;
-  bus_rebuild_pages(bus);
   return true;
 }
 
@@ -245,7 +267,10 @@ void bus_set_ram_mirror_size(Bus* bus, u32 size) {
     return;
   }
   bus->ram_mirror_size = size;
-  bus_rebuild_pages(bus);
+  bus->map_generation++;
+  bus->code_generation++;
+  update_ram_mirror_pages(bus);
+  bus_sync_window(bus);
 }
 
 void bus_set_bios_mirror(Bus* bus, bool enabled) {
@@ -253,7 +278,10 @@ void bus_set_bios_mirror(Bus* bus, bool enabled) {
     return;
   }
   bus->bios_mirror_enabled = enabled;
-  bus_rebuild_pages(bus);
+  bus->map_generation++;
+  bus->code_generation++;
+  update_bios_mirror_pages(bus);
+  bus_sync_window(bus);
 }
 
 bool bus_is_cached(u32 addr) { return addr < 0xA0000000u; }

@@ -120,13 +120,16 @@ static bool is_gte_command(u32 inst) {
 }
 
 static void check_interrupt(Cpu* cpu, Bus* bus) {
-  u32 sr = cpu->cop0[COP0_SR];
-  u32 cause = cpu->cop0[COP0_CAUSE];
   // The software interrupt lines (IP0/IP1) are driven by CAUSE bits 8-9 and
   // masked by SR bits 8-9; the interrupt controller drives IP2 through SR bit
   // 10. ps1_docs/cpu/cpuspecifications.md, cop0r13 and SR bit table.
-  u32 const mask = sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2);
-  if ((sr & SR_IEC) && (cause & mask)) {
+  u32 const sr = cpu->cop0[COP0_SR];
+  if ((sr & SR_IEC) == 0 ||
+      (cpu->cop0[COP0_CAUSE] & sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2)) ==
+          0) {
+    return;
+  }
+  {
     // A command in a branch delay slot is excluded: the documented BIOS
     // workaround does not cover that case.
     if (!cpu->in_delay_slot && (sr & SR_CU2) != 0) {
@@ -1150,7 +1153,21 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   cpu->in_delay_slot = cpu->delay_next;
   cpu->delay_next = false;
 
-  cpu->cycles = bus_fetch_cycles(bus, fetch_pc);
+  // Resolve the fetch page once for both the cycle cost and the word load.
+  // Fast RAM/BIOS pages are recorded in page_cycles, so the cost lookup needs
+  // no extra address classification; slow pages fall back to the bus helper.
+  u8* fetch_page = bus->read_page[fetch_pc >> BUS_PAGE_SHIFT];
+  if (fetch_page != nullptr) [[likely]] {
+    if (bus_is_cached(fetch_pc)) {
+      cpu->cycles = 1;
+    } else {
+      u32 const page_index = fetch_pc >> BUS_PAGE_SHIFT;
+      u8 cost = bus->page_cycles[page_index];
+      cpu->cycles = cost ? cost : 7;
+    }
+  } else {
+    cpu->cycles = bus_fetch_cycles(bus, fetch_pc);
+  }
   check_interrupt(cpu, bus);
   if (cpu->exception_taken) {
     return cpu_finish_step(cpu);
@@ -1161,7 +1178,14 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
     return cpu_finish_step(cpu);
   }
 
-  u32 inst = bus_fetch32(bus, fetch_pc);
+  u32 inst = 0;
+  if (fetch_page != nullptr) [[likely]] {
+    bus->fault = false;
+    mem_copy(&inst, fetch_page + (fetch_pc & BUS_PAGE_MASK),
+             (iz)sizeof(inst));
+  } else {
+    inst = bus_fetch32(bus, fetch_pc);
+  }
   if (bus->fault) {
     take_exception(cpu, EXC_IBE, fetch_pc);
     return cpu_finish_step(cpu);
@@ -1191,244 +1215,6 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   // and block paths in the same state.
   cpu->in_delay_slot = false;
   return cpu_finish_step(cpu);
-}
-
-static void branch_precomputed(Cpu* cpu, u32 target, bool take) {
-  cpu->delay_next = true;
-  cpu->branch_taken = take;
-  if (take) {
-    cpu->next_pc = target;
-  }
-}
-
-// Executes one pre-decoded op with the same handler bodies as the single-step
-// path. Branch targets and jump links come from the block's precomputed fields.
-void cpu_jit_execute_cached(Cpu* cpu, Bus* bus, CachedOp const* op) {
-  InstFields f = {op->rs, op->rt,   op->rd, op->sa, (u32)(op->aux & 0xFFFFu),
-                  0,      op->funct};
-
-  switch ((BlockOp)op->id) {
-  case BlockOp::Illegal:
-    op_illegal(cpu, bus, f);
-    break;
-  case BlockOp::Nop:
-    break;
-  case BlockOp::Sll:
-    sp_sll(cpu, bus, f);
-    break;
-  case BlockOp::Srl:
-    sp_srl(cpu, bus, f);
-    break;
-  case BlockOp::Sra:
-    sp_sra(cpu, bus, f);
-    break;
-  case BlockOp::Sllv:
-    sp_sllv(cpu, bus, f);
-    break;
-  case BlockOp::Srlv:
-    sp_srlv(cpu, bus, f);
-    break;
-  case BlockOp::Srav:
-    sp_srav(cpu, bus, f);
-    break;
-  case BlockOp::Jr:
-    branch_precomputed(cpu, get_gpr(cpu, f.rs), true);
-    break;
-  case BlockOp::Jalr: {
-    u32 target = get_gpr(cpu, f.rs);
-    set_gpr(cpu, f.rd, cpu->current_pc + 8);
-    branch_precomputed(cpu, target, true);
-    break;
-  }
-  case BlockOp::Syscall:
-    sp_syscall(cpu, bus, f);
-    break;
-  case BlockOp::Break:
-    sp_break(cpu, bus, f);
-    break;
-  case BlockOp::Mfhi:
-    sp_mfhi(cpu, bus, f);
-    break;
-  case BlockOp::Mthi:
-    sp_mthi(cpu, bus, f);
-    break;
-  case BlockOp::Mflo:
-    sp_mflo(cpu, bus, f);
-    break;
-  case BlockOp::Mtlo:
-    sp_mtlo(cpu, bus, f);
-    break;
-  case BlockOp::Mult:
-    sp_mult(cpu, bus, f);
-    break;
-  case BlockOp::Multu:
-    sp_multu(cpu, bus, f);
-    break;
-  case BlockOp::Div:
-    sp_div(cpu, bus, f);
-    break;
-  case BlockOp::Divu:
-    sp_divu(cpu, bus, f);
-    break;
-  case BlockOp::Add:
-    sp_add(cpu, bus, f);
-    break;
-  case BlockOp::Addu:
-    sp_addu(cpu, bus, f);
-    break;
-  case BlockOp::Sub:
-    sp_sub(cpu, bus, f);
-    break;
-  case BlockOp::Subu:
-    sp_subu(cpu, bus, f);
-    break;
-  case BlockOp::And:
-    sp_and(cpu, bus, f);
-    break;
-  case BlockOp::Or:
-    sp_or(cpu, bus, f);
-    break;
-  case BlockOp::Xor:
-    sp_xor(cpu, bus, f);
-    break;
-  case BlockOp::Nor:
-    sp_nor(cpu, bus, f);
-    break;
-  case BlockOp::Slt:
-    sp_slt(cpu, bus, f);
-    break;
-  case BlockOp::Sltu:
-    sp_sltu(cpu, bus, f);
-    break;
-  case BlockOp::Regimm: {
-    u32 rs_value = get_gpr(cpu, f.rs);
-    bool bgez = (f.rt & 1u) != 0;
-    bool take = ((s32)rs_value < 0) ^ bgez;
-    if ((f.rt & 0x1Eu) == 0x10u) {
-      set_gpr(cpu, 31, cpu->current_pc + 8);
-    }
-    branch_precomputed(cpu, op->aux, take);
-    break;
-  }
-  case BlockOp::J:
-    branch_precomputed(cpu, op->aux, true);
-    break;
-  case BlockOp::Jal:
-    set_gpr(cpu, 31, cpu->current_pc + 8);
-    branch_precomputed(cpu, op->aux, true);
-    break;
-  case BlockOp::Beq:
-    branch_precomputed(cpu, op->aux, get_gpr(cpu, f.rs) == get_gpr(cpu, f.rt));
-    break;
-  case BlockOp::Bne:
-    branch_precomputed(cpu, op->aux, get_gpr(cpu, f.rs) != get_gpr(cpu, f.rt));
-    break;
-  case BlockOp::Blez:
-    branch_precomputed(cpu, op->aux, (s32)get_gpr(cpu, f.rs) <= 0);
-    break;
-  case BlockOp::Bgtz:
-    branch_precomputed(cpu, op->aux, (s32)get_gpr(cpu, f.rs) > 0);
-    break;
-  case BlockOp::Addi:
-    op_addi(cpu, bus, f);
-    break;
-  case BlockOp::Addiu:
-    op_addiu(cpu, bus, f);
-    break;
-  case BlockOp::Slti:
-    op_slti(cpu, bus, f);
-    break;
-  case BlockOp::Sltiu:
-    op_sltiu(cpu, bus, f);
-    break;
-  case BlockOp::Andi:
-    op_andi(cpu, bus, f);
-    break;
-  case BlockOp::Ori:
-    op_ori(cpu, bus, f);
-    break;
-  case BlockOp::Xori:
-    op_xori(cpu, bus, f);
-    break;
-  case BlockOp::Lui:
-    op_lui(cpu, bus, f);
-    break;
-  case BlockOp::Cop0:
-    op_cop0(cpu, bus, f);
-    break;
-  case BlockOp::Cop1:
-    op_cop1(cpu, bus, f);
-    break;
-  case BlockOp::Cop2:
-    op_cop2(cpu, bus, f);
-    break;
-  case BlockOp::Cop3:
-    op_cop3(cpu, bus, f);
-    break;
-  case BlockOp::Bc2:
-    branch_precomputed(cpu, op->aux, (f.rt & 1u) == 0);
-    break;
-  case BlockOp::Lb:
-    op_lb(cpu, bus, f);
-    break;
-  case BlockOp::Lh:
-    op_lh(cpu, bus, f);
-    break;
-  case BlockOp::Lwl:
-    op_lwl(cpu, bus, f);
-    break;
-  case BlockOp::Lw:
-    op_lw(cpu, bus, f);
-    break;
-  case BlockOp::Lbu:
-    op_lbu(cpu, bus, f);
-    break;
-  case BlockOp::Lhu:
-    op_lhu(cpu, bus, f);
-    break;
-  case BlockOp::Lwr:
-    op_lwr(cpu, bus, f);
-    break;
-  case BlockOp::Sb:
-    op_sb(cpu, bus, f);
-    break;
-  case BlockOp::Sh:
-    op_sh(cpu, bus, f);
-    break;
-  case BlockOp::Swl:
-    op_swl(cpu, bus, f);
-    break;
-  case BlockOp::Sw:
-    op_sw(cpu, bus, f);
-    break;
-  case BlockOp::Swr:
-    op_swr(cpu, bus, f);
-    break;
-  case BlockOp::Lwc0:
-    op_lwc0(cpu, bus, f);
-    break;
-  case BlockOp::Lwc1:
-    op_lwc1(cpu, bus, f);
-    break;
-  case BlockOp::Lwc2:
-    op_lwc2(cpu, bus, f);
-    break;
-  case BlockOp::Lwc3:
-    op_lwc3(cpu, bus, f);
-    break;
-  case BlockOp::Swc0:
-    op_swc0(cpu, bus, f);
-    break;
-  case BlockOp::Swc1:
-    op_swc1(cpu, bus, f);
-    break;
-  case BlockOp::Swc2:
-    op_swc2(cpu, bus, f);
-    break;
-  case BlockOp::Swc3:
-    op_swc3(cpu, bus, f);
-    break;
-  }
 }
 
 // Cold-path entry points used by the JIT. The hot paths inline the same
@@ -1739,7 +1525,7 @@ static bool step_cached_op(Cpu* cpu, Bus* bus, CachedBlock const* block,
   cpu->next_pc = cpu->pc + 4;
   cpu->written_mask = 0;
 
-  cpu_jit_execute_cached(cpu, bus, op);
+  execute(cpu, bus, block->words[index]);
 
   if (!cpu->exception_taken && previous.valid &&
       (cpu->written_mask & (1u << previous.reg)) == 0) {
@@ -1779,6 +1565,135 @@ static SLOP_FORCEINLINE void block_finish_local(Cpu* cpu, BlockState* state,
   state->previous_load.valid = false;
 }
 
+// Handles the common aligned load/store ops directly in the block-state path
+// when the access lands in a fast RAM/BIOS page and isolated mode is off. Any
+// misalignment, slow/device page, or isolated-cache access returns false so
+// the caller takes the existing full `step_cached_op` path unchanged.
+static SLOP_FORCEINLINE bool block_run_fast_mem(Cpu* cpu, Bus* bus,
+                                                CachedOp const* op,
+                                                BlockState* state) {
+  if ((op->flags & (BLOCK_OP_LOADS | BLOCK_OP_STORE)) == 0) {
+    return false;
+  }
+  if ((cpu->cop0[COP0_SR] & SR_ISC) != 0) {
+    return false;
+  }
+
+  u32 width = 4;
+  bool sign = false;
+  bool store = false;
+  switch ((BlockOp)op->id) {
+  case BlockOp::Lb:
+    width = 1;
+    sign = true;
+    break;
+  case BlockOp::Lbu:
+    width = 1;
+    break;
+  case BlockOp::Lh:
+    width = 2;
+    sign = true;
+    break;
+  case BlockOp::Lhu:
+    width = 2;
+    break;
+  case BlockOp::Lw:
+    break;
+  case BlockOp::Sb:
+    width = 1;
+    store = true;
+    break;
+  case BlockOp::Sh:
+    width = 2;
+    store = true;
+    break;
+  case BlockOp::Sw:
+    store = true;
+    break;
+  default:
+    return false;
+  }
+
+  u32 const addr = get_gpr(cpu, op->rs) + op->aux;
+  if (width > 1 && (addr & (width - 1u)) != 0) {
+    return false;
+  }
+  u32 const page_index = addr >> BUS_PAGE_SHIFT;
+  u8* page = store ? bus->write_page[page_index] : bus->read_page[page_index];
+  if (page == nullptr) {
+    return false;
+  }
+
+  u32 load_data_cycles = 0;
+  if (!store) {
+    u8 cost = bus->page_cycles[page_index];
+    load_data_cycles = (cost ? cost : 7) - 1u;
+  }
+
+  state->delay_next = false;
+  PendingLoad previous = state->pending_load;
+  state->pending_load.valid = false;
+  state->previous_load = previous;
+  state->pc = state->next_pc;
+  state->next_pc = state->pc + 4;
+  state->written_mask = 0;
+
+  bus->fault = false;
+  u8* ptr = page + (addr & BUS_PAGE_MASK);
+  if (store) {
+    u32 value = get_gpr(cpu, op->rt);
+    if (width == 1) {
+      ptr[0] = (u8)value;
+    } else if (width == 2) {
+      u16 half = (u16)value;
+      mem_copy(ptr, &half, (iz)sizeof(half));
+    } else {
+      mem_copy(ptr, &value, (iz)sizeof(value));
+    }
+  } else {
+    u32 value;
+    if (width == 1) {
+      value = ptr[0];
+    } else if (width == 2) {
+      u16 half;
+      mem_copy(&half, ptr, (iz)sizeof(half));
+      value = half;
+    } else {
+      mem_copy(&value, ptr, (iz)sizeof(value));
+    }
+    if (sign) {
+      if (width == 1) {
+        value = (u32)(s32)(s8)value;
+      } else {
+        value = (u32)(s32)(s16)value;
+      }
+    }
+    u32 const reg = op->rt;
+    state->pending_load.reg = reg;
+    state->pending_load.value = value;
+    state->pending_load.valid = true;
+    state->written_mask |= 1u << reg;
+  }
+
+  block_finish_local(cpu, state, previous);
+
+  if (!store && state->pending_load.valid) {
+    if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
+      state_set_gpr(cpu, state, state->pending_load.reg,
+                    state->pending_load.value);
+      state->pending_load.valid = false;
+    } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
+      state->pending_load.valid = false;
+    }
+  }
+
+  u32 const fetch_cycles = (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1u;
+  u32 const cycles = fetch_cycles + load_data_cycles;
+  state->cycles = cycles;
+  state->cycles_total += cycles;
+  return true;
+}
+
 // Runs one block's ops against `state`, whose pc/next_pc/current_pc describe
 // the block entry (architectural pc = block->pc, next_pc = block->pc + 4).
 // Returns true when the block stopped on an exception or an immediate device
@@ -1794,7 +1709,8 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
   for (u8 i = 0; i < block->count; i++) {
     CachedOp const* op = &block->ops[i];
 
-    if ((op->flags & BLOCK_OP_LOCAL) != 0) [[likely]] {
+    bool handled = false;
+    if ((op->flags & BLOCK_OP_LOCAL) != 0) {
       state->delay_next = false;
       PendingLoad previous = state->pending_load;
       state->pending_load.valid = false;
@@ -1806,7 +1722,11 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
       block_execute_local(cpu, op, state, block->pc + 4u * i);
       block_finish_local(cpu, state, previous);
       state->cycles_total += (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1;
-    } else {
+      handled = true;
+    } else if (block_run_fast_mem(cpu, bus, op, state)) {
+      handled = true;
+    }
+    if (!handled) {
       // The existing handler switch performs its own per-op bookkeeping
       // and must see the state left by the previous local op.
       block_state_store(cpu, state);

@@ -58,8 +58,10 @@ void interrupts_update_cpu(Interrupts* interrupts, Cpu* cpu) {
   // (I_STAT & I_MASK) and must not disturb the software interrupt bits 8-9.
   // ps1_docs/system/interrupts.md
   //
-  // This runs on every instruction, so an unchanged line is the common case
-  // and returns without touching CAUSE.
+  // The per-instruction reference path calls this every step, where an
+  // unchanged line is the common case; the scheduled path calls it at
+  // device-service boundaries. Both return without touching CAUSE when the
+  // live line is unchanged.
   u32 line = (interrupts->status & interrupts->mask) != 0 ? CAUSE_IP2 : 0u;
   if (interrupts->cpu_line == line) {
     return;

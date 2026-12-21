@@ -14,11 +14,18 @@ enum : u32 {
   BLOCK_MAX_OPS = 24,
   BLOCK_NO_SLOT = 0xFF,
   BLOCK_NO_INDEX = 0xFFFF,
-  // Three KUSEG/KSEG0/KSEG1 aliases over the 512 MiB physical address space at
-  // 64 KiB page granularity. Each used page lazily gets a direct per-word
-  // block-slot LUT.
-  BLOCK_PAGE_LUT_SIZE = 3u * (0x20000000u >> 16),
-  BLOCK_PAGE_SLOT_COUNT = 0x10000u >> 2,
+  // Three KUSEG/KSEG0/KSEG1 aliases over the cacheable physical spans: RAM
+  // mirrors up to 16 MiB and the 4 MiB BIOS mirror. Each used 4 KiB chunk
+  // lazily gets a direct per-word slot LUT, so pages with no blocks cost only
+  // one pointer and sparse code pages allocate 2 KiB per touched chunk instead
+  // of 32 KiB for the whole 64 KiB page.
+  BLOCK_CHUNK_SHIFT = 12,
+  BLOCK_CHUNK_SIZE = 1u << BLOCK_CHUNK_SHIFT,
+  BLOCK_CHUNK_SLOT_COUNT = BLOCK_CHUNK_SIZE >> 2,
+  BLOCK_CHUNK_RAM_PAGES = 0x1000000u >> BLOCK_CHUNK_SHIFT,
+  BLOCK_CHUNK_BIOS_PAGES = 0x400000u >> BLOCK_CHUNK_SHIFT,
+  BLOCK_CHUNK_PAGES_PER_SEGMENT = BLOCK_CHUNK_RAM_PAGES + BLOCK_CHUNK_BIOS_PAGES,
+  BLOCK_PAGE_LUT_SIZE = 3u * BLOCK_CHUNK_PAGES_PER_SEGMENT,
   // Compile a block on first entry. The block interpreter remains the fallback
   // if compilation is unavailable or fails.
   BLOCK_JIT_HOT_THRESHOLD = 1,
@@ -246,9 +253,11 @@ struct CodeCache {
   // Optional execution-tier attribution. Null on normal runs.
   ExecutionStats* stats;
 
-  // Per-page block-slot LUTs indexed by segment alias and physical 64 KiB page.
-  // A page's direct slot array is allocated lazily on first insert.
+  // Per-chunk block-slot LUTs indexed by segment alias and physical chunk.
+  // A chunk's direct slot array is allocated lazily on first insert and
+  // recycled through `free_chunk` when its last resident block is evicted.
   u16** block_pages;
+  u16* free_chunk;
   Arena* arena;
   u16 free_block;
   u16 evict_cursor;

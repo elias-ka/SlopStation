@@ -26,20 +26,33 @@ static u16 block_index(CodeCache const* cache, CachedBlock const* block) {
   return (u16)(block - cache->blocks);
 }
 
-static u32 block_page_index(u32 pc) {
-  u32 segment = pc >> 29;
-  u32 segment_index = segment == 4u ? 1u : (segment == 5u ? 2u : 0u);
-  return segment_index * (0x20000000u >> 16) +
-         ((pc & 0x1FFFFFFFu) >> 16);
+static bool block_chunk_index(u32 pc, u32* out) {
+  u32 const segment = pc >> 29;
+  u32 const segment_index = segment == 4u ? 1u : (segment == 5u ? 2u : 0u);
+  u32 const paddr = pc & 0x1FFFFFFFu;
+  u32 page;
+  if (paddr < BUS_RAM_MIRROR_MAX) {
+    page = paddr >> BLOCK_CHUNK_SHIFT;
+  } else if (paddr >= BUS_BIOS_BASE && paddr < BUS_BIOS_MIRROR_END) {
+    page = BLOCK_CHUNK_RAM_PAGES +
+           ((paddr - BUS_BIOS_BASE) >> BLOCK_CHUNK_SHIFT);
+  } else {
+    return false;
+  }
+  *out = segment_index * BLOCK_CHUNK_PAGES_PER_SEGMENT + page;
+  return true;
 }
 
 static CachedBlock* block_find(CodeCache* cache, u32 pc) {
-  u32 const page = block_page_index(pc);
-  u16* slots = cache->block_pages[page];
+  u32 chunk = 0;
+  if (!block_chunk_index(pc, &chunk)) {
+    return nullptr;
+  }
+  u16* slots = cache->block_pages[chunk];
   if (slots == nullptr) {
     return nullptr;
   }
-  u16 const index = slots[(pc & 0xFFFFu) >> 2];
+  u16 const index = slots[(pc & (BLOCK_CHUNK_SIZE - 1u)) >> 2];
   if (index == BLOCK_NO_INDEX) {
     return nullptr;
   }
@@ -48,17 +61,49 @@ static CachedBlock* block_find(CodeCache* cache, u32 pc) {
   return block;
 }
 
+static u16* block_chunk_alloc(CodeCache* cache) {
+  u16* slots = cache->free_chunk;
+  if (slots != nullptr) {
+    mem_copy(&cache->free_chunk, slots, (iz)sizeof(cache->free_chunk));
+  } else {
+    slots = (u16*)arena_push(cache->arena,
+                             (iz)sizeof(u16) * BLOCK_CHUNK_SLOT_COUNT,
+                             (iz)alignof(u16*));
+  }
+  for (u32 i = 0; i < BLOCK_CHUNK_SLOT_COUNT; i++) {
+    slots[i] = BLOCK_NO_INDEX;
+  }
+  return slots;
+}
+
+static void block_chunk_release(CodeCache* cache, u32 chunk, u16* slots) {
+  cache->block_pages[chunk] = nullptr;
+  mem_copy(slots, &cache->free_chunk, (iz)sizeof(cache->free_chunk));
+  cache->free_chunk = slots;
+}
+
 static void block_unlink(CodeCache* cache, CachedBlock* block) {
   if ((block->flags & BLOCK_FLAG_RESIDENT) == 0) {
     return;
   }
-  u32 const page = block_page_index(block->pc);
-  u16* slots = cache->block_pages[page];
+  u32 chunk = 0;
+  CHECK(block_chunk_index(block->pc, &chunk));
+  u16* slots = cache->block_pages[chunk];
   if (slots != nullptr) {
     u16 const index = block_index(cache, block);
-    u16* slot = &slots[(block->pc & 0xFFFFu) >> 2];
+    u16* slot = &slots[(block->pc & (BLOCK_CHUNK_SIZE - 1u)) >> 2];
     if (*slot == index) {
       *slot = BLOCK_NO_INDEX;
+    }
+    bool any_resident = false;
+    for (u32 i = 0; i < BLOCK_CHUNK_SLOT_COUNT; i++) {
+      if (slots[i] != BLOCK_NO_INDEX) {
+        any_resident = true;
+        break;
+      }
+    }
+    if (!any_resident) {
+      block_chunk_release(cache, chunk, slots);
     }
   }
   block->page_next = BLOCK_NO_INDEX;
@@ -66,17 +111,15 @@ static void block_unlink(CodeCache* cache, CachedBlock* block) {
 }
 
 static void block_insert(CodeCache* cache, CachedBlock* block, u32 pc) {
-  u32 const page = block_page_index(pc);
-  u16* slots = cache->block_pages[page];
+  u32 chunk = 0;
+  CHECK(block_chunk_index(pc, &chunk));
+  u16* slots = cache->block_pages[chunk];
   if (slots == nullptr) {
-    slots = push_array(cache->arena, u16, BLOCK_PAGE_SLOT_COUNT);
-    for (u32 i = 0; i < BLOCK_PAGE_SLOT_COUNT; i++) {
-      slots[i] = BLOCK_NO_INDEX;
-    }
-    cache->block_pages[page] = slots;
+    slots = block_chunk_alloc(cache);
+    cache->block_pages[chunk] = slots;
   }
   u16 const index = block_index(cache, block);
-  slots[(pc & 0xFFFFu) >> 2] = index;
+  slots[(pc & (BLOCK_CHUNK_SIZE - 1u)) >> 2] = index;
   block->page_next = BLOCK_NO_INDEX;
   block->flags |= BLOCK_FLAG_RESIDENT;
 }
@@ -801,6 +844,7 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   cache->ram_code_bits = push_array_no_zero(arena, u8, BUS_RAM_SIZE / 32);
   mem_zero(cache->ram_code_bits, (iz)(BUS_RAM_SIZE / 32));
   cache->arena = arena;
+  cache->free_chunk = nullptr;
   for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
     cache->blocks[i].flags = 0;
     cache->blocks[i].jit_span_rx = nullptr;

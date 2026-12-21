@@ -127,6 +127,7 @@ static void machine_sync_dma(Machine* machine);
 static void machine_sync_mdec(Machine* machine);
 static void machine_sync_spu(Machine* machine);
 static void sync_sio_irqs(Machine* machine);
+static bool machine_watch_append(Machine* machine, u32 pc);
 
 static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
@@ -537,19 +538,21 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   mdec_init(&machine->mdec, mdec_input, mdec_output);
   machine_seed_io_regs(machine);
   cpu_reset(&machine->cpu);
-  machine_add_watch_pc(machine, MACHINE_SIDELOAD_HOOK);
+  CHECK(machine_watch_append(machine, MACHINE_SIDELOAD_HOOK));
   // The TTY poller matches physical offsets A0h/B0h, so every fetch alias of
   // those offsets is observed, not just the KSEG1 BIOS address.
-  machine_add_watch_pc(machine, 0x000000A0u);
-  machine_add_watch_pc(machine, 0x800000A0u);
-  machine_add_watch_pc(machine, 0xA00000A0u);
-  machine_add_watch_pc(machine, 0xBFC000A0u);
-  machine_add_watch_pc(machine, 0x9FC000A0u);
-  machine_add_watch_pc(machine, 0x000000B0u);
-  machine_add_watch_pc(machine, 0x800000B0u);
-  machine_add_watch_pc(machine, 0xA00000B0u);
-  machine_add_watch_pc(machine, 0xBFC000B0u);
-  machine_add_watch_pc(machine, 0x9FC000B0u);
+  CHECK(machine_watch_append(machine, 0x000000A0u));
+  CHECK(machine_watch_append(machine, 0x800000A0u));
+  CHECK(machine_watch_append(machine, 0xA00000A0u));
+  CHECK(machine_watch_append(machine, 0xBFC000A0u));
+  CHECK(machine_watch_append(machine, 0x9FC000A0u));
+  CHECK(machine_watch_append(machine, 0x000000B0u));
+  CHECK(machine_watch_append(machine, 0x800000B0u));
+  CHECK(machine_watch_append(machine, 0xA00000B0u));
+  CHECK(machine_watch_append(machine, 0xBFC000B0u));
+  CHECK(machine_watch_append(machine, 0x9FC000B0u));
+  CHECK(cpu_watch_hash_build(machine->watch_pc, machine->watch_count,
+                             machine->watch_hash));
   interrupts_update_cpu(&machine->interrupts, &machine->cpu);
   arena_on_destroy(persistent, machine_destroy_cb, machine);
   return machine;
@@ -569,7 +572,7 @@ void machine_save_cards(Machine* machine) {
   }
 }
 
-bool machine_add_watch_pc(Machine* machine, u32 pc) {
+static bool machine_watch_append(Machine* machine, u32 pc) {
   CHECK(machine);
   for (iz i = 0; i < machine->watch_count; i++) {
     if (machine->watch_pc[i] == pc) {
@@ -580,6 +583,18 @@ bool machine_add_watch_pc(Machine* machine, u32 pc) {
     return false;
   }
   machine->watch_pc[machine->watch_count++] = pc;
+  return true;
+}
+
+bool machine_add_watch_pc(Machine* machine, u32 pc) {
+  CHECK(machine);
+  iz const before = machine->watch_count;
+  if (!machine_watch_append(machine, pc)) {
+    return false;
+  }
+  if (machine->watch_count == before) {
+    return true;
+  }
   CHECK(cpu_watch_hash_build(machine->watch_pc, machine->watch_count,
                              machine->watch_hash));
   return true;

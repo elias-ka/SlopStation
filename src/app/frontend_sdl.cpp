@@ -49,9 +49,8 @@ struct Frontend {
   SDL_Texture* texture;
   SDL_AudioStream* audio;
   SpuAudioSink* sink;
-  u32* rgba; // worker-private conversion buffer
   Gpu const* gpu;
-  Arena* arena; // owns the title and the conversion buffers
+  Arena* arena; // owns the title and the frame buffer
   bool has_content;
   // Main thread only: a drained event or explicit invalidation means the
   // next present has something new to draw even without a published frame.
@@ -62,7 +61,9 @@ struct Frontend {
   FrontendWindowPlacement window_placement;
 
   // Published frame. `frame` and its dimensions are guarded by `frame_mutex`;
-  // `has_frame` says whether the newest publication is still unpresented.
+  // `has_frame` says whether the newest publication is still unpresented. The
+  // worker converts directly into `frame` under the mutex, so no second
+  // conversion buffer is needed and the copy is just the texture upload.
   SDL_Mutex* frame_mutex;
   u32* frame;
   u32 frame_width;
@@ -151,31 +152,36 @@ static u32 frontend_audio_queued_query(void* ctx) {
 // Discards the oldest queued audio instead of resetting the stream. A whole
 // stream reset produces a discontinuity in every queued sample at once; a
 // single short gap at the queue head is far less audible.
-static void frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
+static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
   if (queued_frames <= FRONTEND_AUDIO_TARGET_FRAMES) {
-    return;
+    return 0;
   }
   u32 discard = queued_frames - FRONTEND_AUDIO_TARGET_FRAMES;
+  u32 discarded = 0;
   s16 scratch[256 * FRONTEND_AUDIO_CHANNELS];
-  while (discard > 0) {
-    u32 chunk_frames = discard < 256 ? discard : 256;
+  while (discarded < discard) {
+    u32 chunk_frames = discard - discarded;
+    if (chunk_frames > 256) {
+      chunk_frames = 256;
+    }
     int got = SDL_GetAudioStreamData(
         frontend->audio, scratch,
         (int)(chunk_frames * FRONTEND_AUDIO_FRAME_BYTES));
     if (got <= 0) {
-      return;
+      return discarded;
     }
     u32 got_frames = (u32)got / FRONTEND_AUDIO_FRAME_BYTES;
     if (got_frames == 0) {
-      return;
+      return discarded;
     }
-    if (got_frames > discard) {
-      got_frames = discard;
+    if (got_frames > discard - discarded) {
+      got_frames = discard - discarded;
     }
-    discard -= got_frames;
+    discarded += got_frames;
     frontend->audio_trimmed_frames += got_frames;
     frontend->audio_trims++;
   }
+  return discarded;
 }
 
 static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
@@ -197,14 +203,16 @@ static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
     }
   }
   if (queued > FRONTEND_AUDIO_MAX_FRAMES) {
-    frontend_audio_trim(frontend, queued);
+    queued -= frontend_audio_trim(frontend, queued);
   }
 
   SDL_PutAudioStreamData(frontend->audio, frames,
                          (int)(frame_count * FRONTEND_AUDIO_FRAME_BYTES));
   frontend->audio_frames += frame_count;
 
-  queued = frontend_audio_queued(frontend);
+  // The stream only changed by the frames just pushed (and any trimmed above),
+  // so the new depth is known without a second SDL queue query.
+  queued += frame_count;
   if (queued > frontend->audio_max_queued) {
     frontend->audio_max_queued = queued;
   }
@@ -218,8 +226,7 @@ u32 frontend_audio_wanted(Frontend* frontend) {
   }
   u32 queued = frontend_audio_queued(frontend);
   if (queued > FRONTEND_AUDIO_MAX_FRAMES) {
-    frontend_audio_trim(frontend, queued);
-    queued = frontend_audio_queued(frontend);
+    queued -= frontend_audio_trim(frontend, queued);
   }
   frontend->audio_requests++;
   if (queued >= FRONTEND_AUDIO_TARGET_FRAMES) {
@@ -823,7 +830,6 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   frontend->arena = arena;
   frontend->base_title = window_title;
   SDL_SetAtomicInt(&frontend->stats_frames, 0);
-  frontend->rgba = push_array(arena, u32, GPU_VRAM_PIXELS);
   frontend->frame = push_array(arena, u32, GPU_VRAM_PIXELS);
   for (u32 port = 0; port < 2; port++) {
     SDL_SetAtomicInt(&frontend->snapshots[port].seq, 0);
@@ -1137,14 +1143,11 @@ void frontend_capture(Frontend* frontend) {
   // a contiguous image. PS1 display pixels are either RGB555 or three-byte
   // 24bpp, selected by GP1(08). ps1_docs/gpu/video-memory-vram.md
   GpuDisplayArea area = gpu_display_area(frontend->gpu);
+  SDL_LockMutex(frontend->frame_mutex);
   for (u32 y = 0; y < area.height; y++) {
     gpu_display_row(frontend->gpu, area, y,
-                    frontend->rgba + (iz)y * area.width);
+                    frontend->frame + (iz)y * area.width);
   }
-
-  SDL_LockMutex(frontend->frame_mutex);
-  mem_copy(frontend->frame, frontend->rgba,
-           (iz)area.width * (iz)area.height * (iz)sizeof(u32));
   frontend->frame_width = area.width;
   frontend->frame_height = area.height;
   SDL_SetAtomicInt(&frontend->has_frame, 1);
@@ -1239,10 +1242,16 @@ bool frontend_present(Frontend* frontend) {
       LOG_ERROR(Shell, "SDL_LockTexture failed: {}", SDL_GetError());
       return false;
     }
-    for (u32 y = 0; y < frame_height; y++) {
-      u8* dst = (u8*)pixels + (iz)y * (iz)pitch;
-      u32 const* src = frontend->frame + (iz)y * frame_width;
-      mem_copy(dst, src, (iz)frame_width * (iz)sizeof(u32));
+    u32 const row_bytes = frame_width * (u32)sizeof(u32);
+    if ((u32)pitch == row_bytes) {
+      mem_copy(pixels, frontend->frame,
+               (iz)frame_height * (iz)row_bytes);
+    } else {
+      for (u32 y = 0; y < frame_height; y++) {
+        u8* dst = (u8*)pixels + (iz)y * (iz)pitch;
+        u32 const* src = frontend->frame + (iz)y * frame_width;
+        mem_copy(dst, src, (iz)row_bytes);
+      }
     }
     SDL_UnlockTexture(frontend->texture);
     frontend->has_content = true;

@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xB23C8CF4;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x6004C2BF;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -95,6 +95,7 @@ static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"jit_watch_count", DebugValueType::I64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_watch_count), sizeof(((CodeCache *)0)->jit_watch_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"stats", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, stats), sizeof(((CodeCache *)0)->stats), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"block_pages", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, block_pages), sizeof(((CodeCache *)0)->block_pages), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"free_chunk", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, free_chunk), sizeof(((CodeCache *)0)->free_chunk), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"arena", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, arena), sizeof(((CodeCache *)0)->arena), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"free_block", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, free_block), sizeof(((CodeCache *)0)->free_block), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"evict_cursor", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, evict_cursor), sizeof(((CodeCache *)0)->evict_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},

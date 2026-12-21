@@ -75,10 +75,14 @@ gh release view "v$NEXT_VERSION"
 All three must fail to find an existing tag/release. Never reuse, force-push,
 or delete a published tag/release.
 
-## 3. Write the changelog
+## 3. Prepare the release changelog and bump the CMake version
 
-Update `CHANGELOG.md` at the repository root (create it with a `# Changelog`
-heading if it does not exist). Put the new version at the top using ISO date:
+Do not add a `CHANGELOG.md` file to the repository. Draft the release notes
+entry in a temporary file outside the repository (for example
+`$TMPDIR/slopstation-v$NEXT_VERSION-notes.md`); it will be published in the
+GitHub Release notes in step 5.
+
+Use this structure, with the new version at the top using an ISO date:
 
 ```markdown
 ## [X.Y.Z] - YYYY-MM-DD
@@ -107,20 +111,17 @@ Rules for entries:
   commits, generated schema updates, and test-only refactors that do not affect
   behavior. Fold feature work spread across multiple commits into one clear
   bullet.
-- Keep the existing changelog history intact; only add the new section (or
-  update an `Unreleased` section if one exists).
 - Update the fallback version in the top-level `CMakeLists.txt`:
   `project(slopstation VERSION X.Y.Z LANGUAGES C CXX)`.
   Change only the version token; git-based development builds still derive
   their version from `git describe`, while builds without git use this value
   with `-dev`.
-- Commit the changelog and CMake version together before tagging so the tag
-  contains both:
-  `git add CHANGELOG.md CMakeLists.txt && git commit -m "Release v$NEXT_VERSION"`.
+- Commit the CMake version change before tagging so the tag contains it:
+  `git add CMakeLists.txt && git commit -m "Release v$NEXT_VERSION"`.
   Normal git configuration signs commits; do not bypass signing.
 
-Review `git show --stat HEAD` and
-`git diff HEAD~1 -- CHANGELOG.md CMakeLists.txt` before continuing.
+Review `git show --stat HEAD` and `git diff HEAD~1 -- CMakeLists.txt` before
+continuing. Keep the changelog draft outside the repository until step 5.
 
 ## 4. Tag and run the GitHub Actions release workflow
 
@@ -172,16 +173,17 @@ Expected assets:
 - `slopstation-<X.Y.Z>-linux-x64.tar.gz`
 - `SHA256SUMS.txt`
 
-Check that the body still contains the Windows/Linux platform notes
+Check that the body contains the workflow-generated platform notes
 (Linux requires Ubuntu 26.04 or a newer glibc; BIOS image is not included).
 
-If the user wants the GitHub Release notes to be the changelog, replace the
-auto-generated top section with the new `CHANGELOG.md` entry while preserving
-the workflow-generated `### Platform notes` section (append/prepend via a
-temporary file outside the repository, then
-`gh release edit "v$NEXT_VERSION" --notes-file "$TMP_FILE"`). Re-read
-`gh release view "v$NEXT_VERSION" --json body -q .body` to confirm the platform
-notes were not lost.
+Publish the changelog entry from step 3 in the GitHub Release notes. Fetch the
+published body, keep its workflow-generated `### Platform notes` section
+(everything from the `---` separator through the end), and replace the
+auto-generated notes before that separator with the changelog entry. Write the
+combined body to a temporary file outside the repository and run
+`gh release edit "v$NEXT_VERSION" --notes-file "$TMP_FILE"`. Re-read
+`gh release view "v$NEXT_VERSION" --json body -q .body` to confirm both the
+changelog and platform notes are present, then remove the temporary files.
 
 Finally report the version, tag, release URL, workflow run URL, changelog
-path, and published asset names.
+summary, and published asset names.

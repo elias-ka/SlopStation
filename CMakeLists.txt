@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(slopstation VERSION 0.1.3 LANGUAGES C CXX)
+project(slopstation VERSION 0.1.4 LANGUAGES C CXX)
 
 # The version a binary reports. A release build passes the tag in as
 # SLOPSTATION_VERSION ("v0.1.0" or "0.1.0"); a plain tree derives its

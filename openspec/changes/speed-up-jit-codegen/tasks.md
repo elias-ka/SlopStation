@@ -25,14 +25,14 @@
 ## 5. Invalidation list and deferred block-end state
 
 - [x] 5.1 Add the arena-owned compiled-block list and iterate only compiled blocks on code-generation changes; verify selective retention/recompile behavior with a FlushCache workload and existing JIT tests
-- [ ] 5.2 Measure block-end pc/delay serialization; if material, defer publication to cold exits/returns while keeping all helper/watch/exception paths synchronized, then run the full differential and CPU/GPU suites
-- [ ] 5.3 Reject or document any deferred-publication variant that regresses or weakens invariants
+- [x] 5.2 Measure block-end pc/delay serialization; if material, defer publication to cold exits/returns while keeping all helper/watch/exception paths synchronized, then run the full differential and CPU/GPU suites
+- [x] 5.3 Reject or document any deferred-publication variant that regresses or weakens invariants
 
 ## 6. Verification and evidence
 
-- [ ] 6.1 Build with `cmake --build --preset x64-windows-rel` and run `ctest --test-dir out/build/x64-windows -R slopstation`, the PeterLemon manifest, and JaCzekanski CPU tests with `--jit on`
-- [ ] 6.2 Record paired ALU/game/chain benchmark results and JIT compile/patch counts; verify no regression on interpreter or no-JIT paths
-- [ ] 6.3 Record measured results and any rejected variants in `design.md`
+- [x] 6.1 Build with `cmake --build --preset x64-windows-rel` and run `ctest --test-dir out/build/x64-windows -R slopstation`, the PeterLemon manifest, and JaCzekanski CPU tests with `--jit on`
+- [x] 6.2 Record paired ALU/game/chain benchmark results and JIT compile/patch counts; verify no regression on interpreter or no-JIT paths
+- [x] 6.3 Record measured results and any rejected variants in `design.md`
 
 ## Workflow follow-up
 

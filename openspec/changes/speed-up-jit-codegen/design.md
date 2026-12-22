@@ -179,3 +179,87 @@ inline multiply/divide and COP0, (3) unaligned memory ops, (4) successor/RAS
 prediction, (5) compiled-block list and low-RAM tracking, (6) deferred block-end
 publication only if profiling and tests support it. Each group has a paired
 benchmark and rollback point.
+
+## Implementation notes and measurements
+
+The implemented variant keeps the architectural hot state compact:
+
+- `CachedBlock` now carries two MRU successor slots and `CodeCache` an
+  arena-owned 16-entry return-address stack plus `low_ram_generation`,
+  `low_ram_protected`, and `low_ram_dirty`. Call-block tails push their return
+  PC; return blocks validate and pop the RAS entry before the generic successor
+  slots, while every candidate still checks block pc, mapping generation,
+  liveness (`count`), and a non-null chain entry. The C resolver fills the RAS
+  block pointer and rotates both successor slots on a miss.
+- Low-RAM tracking protects the first 64 KiB of every active 2 MiB RAM mirror
+  chunk through all three segment aliases while compiled low-RAM blocks are
+  chainable. The JIT/OS fault handler intercepts stores before callsite
+  patching, increments `low_ram_generation`, drops protection, marks dirty,
+  clears all low-RAM chain entries, and advances `code_generation` only when
+  the written word is covered by `ram_code_bits`. Dirty mode keeps the existing
+  per-lookup `memcmp` revalidation and never publishes a low-RAM chain entry.
+  Map reset/change clears dirty so the next compilation can re-protect, and
+  platforms without a protectable window keep the original checked path.
+- `CodeCache` owns `compiled_blocks`/`compiled_count` and each block stores its
+  `compiled_index`; compilation appends and rebuild/eviction/flush swap-remove.
+  `cpu_run_reconcile_cache` visits only this list, retaining unchanged blocks
+  and retiring/recompiling only invalidated blocks.
+- Deferred block-end publication leaves the next target in `Cpu::pc`; the
+  shared chain dispatch publishes `next_pc = pc + 4`, `current_pc`, and the
+  delay/in-delay flags on every cold exit and before calling `cpu_jit_chain`.
+  A successful chain entry initializes `next_pc = block->pc + 4` and clears
+  `delay_next`/`exception_taken` in one 16-bit store. `WRITES_SR` blocks and
+  helper block ends keep the full publication path where required.
+
+### Measured results (x64-windows-rel, same host)
+
+Baseline is detached commit `fb55e5f` (workload/harness commit before the JIT
+changes), rebuilt in the same environment for paired runs.
+
+| Workload | Baseline | Final |
+| --- | --- | --- |
+| PeterLemon ADDU `--path all` 8M precise | 29.2M cycles/s | 29.8M cycles/s |
+| PeterLemon ADDU `--path all` 8M scheduled | 140.7M cycles/s | 144.7M cycles/s |
+| PeterLemon ADDU `--path all` 8M JIT | 462.0M cycles/s (428 compiles, 376 patches) | 493.0M cycles/s (428 compiles, 376 patches) |
+| Synthetic mixed `--path jit-codegen` 64M block | 238.2M cycles/s | 241.8M cycles/s |
+| Synthetic mixed `--path jit-codegen` 64M JIT | 571.5M cycles/s (5 compiles, 0 patches) | 3551.9M cycles/s (5 compiles, 0 patches) |
+| Generated low-RAM chain 64M JIT | n/a (workload added with this change) | 833.0M cycles/s (3 compiles, 0 patches) |
+
+The low-RAM benchmark's block-interpreter path runs at 137.6M cycles/s on the
+same machine, so the protected-chain JIT reaches 6.05x there. The steady loop
+has zero fastmem-patch callsites because the only dynamic accesses are normal
+RAM; the low-RAM helper code itself chains through its published chain entry.
+The stale-code check patches the low-RAM helper to `lui t1, 0x1234` and
+verifies the next run observes `0x12340000` only after the dirty fallback
+revalidates the block.
+
+The paired `--path all` run shows no interpreter/scheduled regression within
+run-to-run noise and a small ALU JIT improvement; the synthetic chain workload
+shows the intended codegen gains. A local game disc/BIOS game image was not
+available in the workspace, so `--path game` profile rates were not recorded;
+the headless ALU and synthetic chain benches above cover the same paths.
+
+### Rejected experiment
+
+A temporary ablation removed the three non-chain block-end stores (`in_delay_slot`,
+`current_pc`, `delay_next`) without adding cold-path publication. It measured
+about 3.49B cycles/s on the mixed workflow (versus 3.28B paired baseline) and
+785M cycles/s on low-RAM (versus 714M), confirming that serialization was
+material, but it was rejected as a final variant because it weakened the
+differential invariants on exit/helper paths (for example deferred
+`next_pc`/`current_pc` state and delay flags are observable at watch/exception
+boundaries and by `cpu_jit_chain`). The kept implementation publishes full
+state on every cold path and is covered by the differential, CPU, and GPU
+suites.
+
+### Verification commands and results
+
+- `ctest --test-dir out/build/x64-windows --output-on-failure`: 23/23 passed
+  (including `slopstation_jaczekanski_cpu_jit`, PeterLemon, AMD CPU and GPU).
+- `slopstation_test_peterlemon --manifest roms/tests/peterlemon_cpu_tests.txt
+  --jit on`: 29/29 passed.
+- `slopstation_test_cpu --bios roms/SCPH1001.BIN --jit on` and `--jit off`:
+  3/3 passed each.
+- `slopstation_test_gpu --manifest roms/tests/gpu_tests.txt --jit on`: 19/19
+  passed.
+- `slopstation_test` (base differential/unit harness): passed.

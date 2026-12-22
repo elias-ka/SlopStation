@@ -6970,6 +6970,175 @@ static void test_cdrom_play_report() {
   arena_destroy(arena);
 }
 
+struct SpuDiffCapture {
+  s16 samples[2048 * 2];
+  u32 frames;
+};
+
+static void spu_diff_push(void* ctx, s16 const* frames, u32 frame_count) {
+  SpuDiffCapture* cap = (SpuDiffCapture*)ctx;
+  CHECK(cap->frames + frame_count <= 2048);
+  mem_copy(cap->samples + (iz)cap->frames * 2, frames,
+           (iz)frame_count * 2 * (iz)sizeof(s16));
+  cap->frames += frame_count;
+}
+
+struct SpuDiffCd {
+  u32 index;
+};
+
+static void spu_diff_cd_frame(void* ctx, s16* left, s16* right) {
+  SpuDiffCd* cd = (SpuDiffCd*)ctx;
+  u32 n = cd->index++;
+  *left = (s16)(n * 40503u);
+  *right = (s16)(n * 25173u);
+}
+
+static bool spu_diff_state_equal(Spu const* a, Spu const* b) {
+  return memcmp(a->regs, b->regs, sizeof(a->regs)) == 0 &&
+         memcmp(a->voice, b->voice, sizeof(a->voice)) == 0 &&
+         memcmp(a->voice_hot, b->voice_hot, sizeof(a->voice_hot)) == 0 &&
+         a->cycle_accum == b->cycle_accum && a->control == b->control &&
+         a->status == b->status && a->transfer_busy == b->transfer_busy &&
+         a->irq == b->irq && a->irq_line == b->irq_line &&
+         a->transfer_address == b->transfer_address &&
+         a->transfer_current == b->transfer_current &&
+         a->fifo_count == b->fifo_count &&
+         memcmp(a->fifo, b->fifo, sizeof(a->fifo)) == 0 &&
+         a->noise_lfsr == b->noise_lfsr &&
+         a->noise_sample == b->noise_sample &&
+         a->noise_counter == b->noise_counter &&
+         a->noise_divisor == b->noise_divisor &&
+         a->pmon_mask == b->pmon_mask && a->noise_mask == b->noise_mask &&
+         a->stage_frames == b->stage_frames &&
+         memcmp(a->stage, b->stage,
+                (iz)a->stage_frames * 2 * (iz)sizeof(s16)) == 0 &&
+         a->active_mask == b->active_mask &&
+         a->pending_mask == b->pending_mask &&
+         a->sweep_mask == b->sweep_mask;
+}
+
+static void test_spu_block_differential() {
+  Arena* arena = arena_create(8 << 20);
+  SpuDiffCapture cap_fast{};
+  SpuDiffCapture cap_ref{};
+  SpuAudioSink sink_fast{
+      .push = spu_diff_push,
+      .ctx = &cap_fast,
+  };
+  SpuAudioSink sink_ref{
+      .push = spu_diff_push,
+      .ctx = &cap_ref,
+  };
+  Spu fast{};
+  Spu ref{};
+  spu_init(&fast, push_array(arena, u8, SPU_RAM_SIZE), &sink_fast);
+  spu_init(&ref, fast.ram, &sink_ref);
+
+  for (u32 trial = 0; trial < 12; trial++) {
+    cap_fast = {};
+    cap_ref = {};
+    spu_reset(&fast);
+    spu_reset(&ref);
+    fast.sink = &sink_fast;
+    ref.sink = &sink_ref;
+    fast.ram = ref.ram;
+    fast.cd_source = {};
+    ref.cd_source = {};
+
+    u32 rng = 0x1234567u + trial * 0x9E3779B9u;
+    for (u32 i = 0; i < SPU_RAM_SIZE; i++) {
+      rng = rng * 1664525u + 1013904223u;
+      fast.ram[i] = (u8)(rng >> 24);
+    }
+    for (u32 v = 0; v < 4; v++) {
+      u8* base = fast.ram + (iz)v * 1024;
+      for (u32 block = 0; block < 16; block++) {
+        u8* b = base + block * 16;
+        u32 shift = (block + v + trial) % 16u;
+        u32 filter = (block + v * 2u + trial) % 5u;
+        b[0] = (u8)(shift | (filter << 4));
+        b[1] = block == 0
+                   ? (u8)SPU_ADPCM_LOOP_START
+                   : (block == 15
+                          ? (u8)(SPU_ADPCM_LOOP_END | SPU_ADPCM_LOOP_REPEAT)
+                          : 0u);
+      }
+    }
+
+    for (u32 v = 0; v < 4; v++) {
+      u32 const base = v * SPU_VOICE_REG_SIZE;
+      spu_write(&fast, base + SPU_VOICE_VOLL * 2u,
+                (u16)(0x1800u + (v & 3u) * 0x200u), 2);
+      spu_write(&fast, base + SPU_VOICE_VOLR * 2u,
+                (u16)(0x1000u + ((trial + v) & 3u) * 0x300u), 2);
+      spu_write(&fast, base + SPU_VOICE_PITCH * 2u,
+                (u16)(0x0C00u + ((trial + v) & 7u) * 0x100u), 2);
+      spu_write(&fast, base + SPU_VOICE_SSA * 2u, (u16)(v * 128u), 2);
+      spu_write(&fast, base + SPU_VOICE_ADSR1 * 2u,
+                (u16)((trial + v) & 0x0Fu | ((v + 1u) << 4) |
+                      ((v & 3u) << 8) | (9u << 10) |
+                      (((trial >> v) & 1u) << 15)),
+                2);
+      spu_write(&fast, base + SPU_VOICE_ADSR2 * 2u,
+                (u16)(0x10u | ((trial & 3u) << 6) | (0x10u << 8)),
+                2);
+    }
+    if (trial & 1) {
+      spu_write(&fast, SPU_OFFSET_PMON0, 0x0002u, 2);
+      spu_write(&fast, SPU_OFFSET_PMON1, 0u, 2);
+    }
+    if (trial & 2) {
+      spu_write(&fast, SPU_OFFSET_NON0, 0x0004u, 2);
+      spu_write(&fast, SPU_OFFSET_NON1, 0u, 2);
+    }
+    if (trial & 4) {
+      spu_write(&fast, 1 * SPU_VOICE_REG_SIZE + SPU_VOICE_VOLL * 2u,
+                (u16)(0x8000u | (12u << 2)), 2);
+    }
+    spu_write(&fast, SPU_OFFSET_MVOLL, 0x3FFFu, 2);
+    spu_write(&fast, SPU_OFFSET_MVOLR, 0x3FFFu, 2);
+    if (trial & 8) {
+      spu_write(&fast, SPU_OFFSET_AVOLL, 0x7FFFu, 2);
+      spu_write(&fast, SPU_OFFSET_AVOLR, 0x7FFFu, 2);
+    }
+    spu_write(&fast, SPU_OFFSET_SPUCNT, (trial & 8) ? 0xC001u : 0xC000u,
+              2);
+    spu_write(&fast, SPU_OFFSET_KON0, 0x000Fu, 2);
+    if (trial % 3 == 0) {
+      // Same-sample KON/KOF cancellation must match scalar pending order.
+      spu_write(&fast, SPU_OFFSET_KOF0, 0x0008u, 2);
+    }
+
+    SpuDiffCd cd_fast{};
+    SpuDiffCd cd_ref{};
+    if (trial & 8) {
+      fast.cd_source.frame = spu_diff_cd_frame;
+      fast.cd_source.ctx = &cd_fast;
+    }
+    mem_copy(&ref, &fast, (iz)sizeof(Spu));
+    ref.sink = &sink_ref;
+    if (trial & 8) {
+      ref.cd_source.ctx = &cd_ref;
+    } else {
+      fast.cd_source.frame = nullptr;
+      fast.cd_source.ctx = nullptr;
+    }
+
+    u32 frames = 61u + trial * 37u;
+    spu_advance_frames(&fast, frames);
+    spu_test_advance_frames_reference(&ref, frames);
+    check(cap_fast.frames == cap_ref.frames,
+          "spu block frame count matches scalar");
+    check(memcmp(cap_fast.samples, cap_ref.samples,
+                 (iz)cap_fast.frames * 2 * (iz)sizeof(s16)) == 0,
+          "spu block samples match scalar");
+    check(spu_diff_state_equal(&fast, &ref),
+          "spu block state matches scalar");
+  }
+  arena_destroy(arena);
+}
+
 static void test_spu_cd_audio() {
   Arena* arena = arena_create(64 << 20);
   CdSink capture{};
@@ -9617,6 +9786,7 @@ int main() {
   test_cdda_playback();
   test_cdrom_play_report();
   test_spu_cd_audio();
+  test_spu_block_differential();
   test_raster_arithmetic();
   test_raster_differential();
   test_file_map();

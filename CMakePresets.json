@@ -1,8 +1,14 @@
 {
+  "$schema": "https://raw.githubusercontent.com/Kitware/CMake/v3.30.0/Help/manual/presets/schema.json",
   "version": 9,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 30,
+    "patch": 0
+  },
   "configurePresets": [
     {
-      "name": "defaults",
+      "name": "_root-config",
       "hidden": true,
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "installDir": "${sourceDir}/out/install/${presetName}",
@@ -10,13 +16,13 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_C_COMPILER": "clang",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
         "CPM_SOURCE_CACHE": "${sourceDir}/.cache/cpm"
       }
     },
     {
       "name": "x64-windows",
-      "inherits": "defaults",
+      "inherits": "_root-config",
       "displayName": "Windows x64 Release",
       "description": "Release optimization flags live on the targets in src/CMakeLists.txt (slopstation_set_compile_options), not here or in the cache. A build tree whose cached compiler or linker paths point at a removed toolset must have CMakeCache.txt deleted instead.",
       "architecture": {
@@ -37,7 +43,7 @@
     },
     {
       "name": "x64-linux",
-      "inherits": "defaults",
+      "inherits": "_root-config",
       "displayName": "Linux x64 Release",
       "description": "Release optimization flags live on the targets in src/CMakeLists.txt; see the x64-windows preset.",
       "cacheVariables": {
@@ -52,8 +58,9 @@
   ],
   "buildPresets": [
     {
-      "name": "targets",
+      "name": "_root-build",
       "hidden": true,
+      "jobs": 0,
       "targets": [
         "slopstation_cli",
         "slopstation",
@@ -69,21 +76,21 @@
     {
       "name": "x64-windows-rel",
       "displayName": "Release",
-      "inherits": "targets",
+      "inherits": "_root-build",
       "configurePreset": "x64-windows",
       "configuration": "Release"
     },
     {
       "name": "x64-linux-rel",
       "displayName": "Release",
-      "inherits": "targets",
+      "inherits": "_root-build",
       "configurePreset": "x64-linux",
       "configuration": "Release"
     }
   ],
   "testPresets": [
     {
-      "name": "tests",
+      "name": "_test-base",
       "hidden": true,
       "output": {
         "outputOnFailure": true
@@ -96,14 +103,14 @@
     {
       "name": "x64-windows-rel",
       "displayName": "Release",
-      "inherits": "tests",
+      "inherits": "_test-base",
       "configurePreset": "x64-windows",
       "configuration": "Release"
     },
     {
       "name": "x64-linux-rel",
       "displayName": "Release",
-      "inherits": "tests",
+      "inherits": "_test-base",
       "configurePreset": "x64-linux",
       "configuration": "Release"
     }

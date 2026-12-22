@@ -1,33 +1,33 @@
 # Tasks
 
-## 1. Scratchpad fastmem mapping
+## 1. Scratchpad fast path
 
-- [ ] 1.1 Extend `GuestWindow` mapping support to map the 1 KiB scratchpad at `0x1F800000` and `0x9F800000` with a shared backing page and 4 KiB guard protection for the rest of the 64 KiB page, verifying the checked path remains the fallback when mapping fails
-- [ ] 1.2 Point `Bus::scratch`/`Machine` scratch storage at the mapped view when available, preserve the KSEG1 `0xBF800000` data rejection, and verify instruction fetch from scratchpad still faults with `slopstation_test_cpu` / `slopstation_test_peterlemon`
-- [ ] 1.3 Add bus/JIT tests that read and write scratchpad through KUSEG and KSEG0 aliases, check that the first 4 KiB is isolated from the I/O page at `0x1F801000`, and verify the checked fallback when fastmem is disabled
+- [x] 1.1 Add a fault-driven scratchpad direct stub for the valid 1 KiB KUSEG/KSEG0 ranges using `Bus::scratch`, with KSEG1/tail/I/O still routed to the checked path and checked fallback when fastmem is off
+- [x] 1.2 Keep `Bus::scratch` arena-backed, preserve instruction-fetch rejection, and verify `slopstation_test_cpu` / `slopstation_test_peterlemon` remain green
+- [x] 1.3 Add bus/JIT tests reading and writing both scratchpad aliases across widths, checking tail/KSEG1/I/O isolation, and verifying the fastmem-disabled checked fallback
 
 ## 2. Slow-PC set
 
-- [ ] 2.1 Replace `JitContext::slow_pcs` linear scans with an arena-owned open-addressed set and verify the existing map-change clear and capacity bounds
-- [ ] 2.2 Add a test or benchmark case that compiles a block with many distinct slow PCs and confirm compile time no longer grows quadratically (paired `slopstation_bench --path all` run)
+- [x] 2.1 Replace `JitContext::slow_pcs` linear scans with an arena-owned open-addressed set and verify map-change clear and capacity bounds
+- [x] 2.2 Add a test compiling 70 distinct slow I/O PCs to force table growth, verify slow-PC suppression after rebuild, and run paired `slopstation_bench --path all` for no regression
 
 ## 3. Slow-access continuation stubs
 
-- [ ] 3.1 Extend slow-access helper status to distinguish exception, immediate scheduler boundary, and completed access with load commit; verify the existing block-interpreter helper semantics remain unchanged via `slopstation_test_cpu --jit on`
-- [ ] 3.2 Emit continuation labels and slow stubs that resume the current block after ordinary slow loads/stores, preserving caches, `PendingLoad` modes, `pc`/`next_pc`, delay-slot flags, and cycle totals
-- [ ] 3.3 Add differential JIT-vs-interpreter tests covering scratchpad loads/stores, MMIO reads, unaligned accesses, load delays followed by slow accesses, and faulting addresses; verify identical state and cycles with `--jit on` and `--jit off`
+- [x] 3.1 Extend slow-access helper status (`JitStepResult`) to distinguish continue, immediate scheduler boundary, and exception; verify `slopstation_test_cpu --jit on`
+- [x] 3.2 Emit continuation resume/block-tail paths so completed slow loads/stores preserve caches, `PendingLoad` modes, `pc`/`next_pc`, delay-slot flags, and cycle totals
+- [x] 3.3 Add differential JIT-vs-interpreter tests for scratchpad, MMIO reads/stores, load delays, branch delay-slot slow loads, GPU stores, BIOS stores, and faulting addresses
 
 ## 4. Device-store immediacy classification
 
-- [ ] 4.1 Add a bus/device write classification for immediate scheduler boundaries, keeping true for DMA starts, CD command/queue transitions, timer-affecting writes, and trace/debug-hook runs
-- [ ] 4.2 Handle GPU GP0/GP1 writes without forcing a block exit by performing their GPU/timer sync and interrupt-line update in the handler; verify GPU interrupt/status tests and golden GPU suite `slopstation_test_gpu --manifest roms/tests/gpu_tests.txt`
-- [ ] 4.3 Add a direct-GP0 workload to `slopstation_bench` (or an existing bench path) and verify JIT direct-write command sequences produce identical VRAM and no scheduler round trip per word
+- [x] 4.1 Add per-region immediate-write policy (default true) and gate GPU writes through it while preserving true boundaries for other devices and trace/debug hooks
+- [x] 4.2 Update GPU writes to sync latched IRQ state/CPU line and refresh `irq_pending`, setting immediate on IRQ status change; verify GPU interrupt tests and golden GPU suite `slopstation_test_gpu --manifest roms/tests/gpu_tests.txt`
+- [x] 4.3 Add `slopstation_bench --path jit-gpu` direct-GP0 fill workload verifying VRAM output and that patched JIT direct writes continue without per-word scheduler boundaries
 
 ## 5. Verification and evidence
 
-- [ ] 5.1 Build and run `cmake --build --preset x64-windows-rel`, `ctest --test-dir out/build/x64-windows -R slopstation`, and the PeterLemon CPU manifest with JIT on/off
-- [ ] 5.2 Record paired benchmark results for scratchpad/MMIO-heavy workloads and verify no regression on the existing ALU and GPU transfer benchmarks
-- [ ] 5.3 Update code comments/spec references that describe scratchpad as unmapped and record measured results in `design.md` after implementation
+- [x] 5.1 Build and run `cmake --build --preset x64-windows-rel`, `ctest --test-dir out/build/x64-windows -R slopstation`, and the PeterLemon CPU manifest with JIT on/off
+- [x] 5.2 Record paired benchmark results for scratchpad/MMIO/direct-GP0 workloads and verify no regression on the existing ALU and GPU transfer benchmarks
+- [x] 5.3 Update scratchpad comments/references and record measured results in `design.md`
 
 ## Workflow follow-up
 

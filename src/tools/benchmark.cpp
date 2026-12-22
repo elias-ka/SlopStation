@@ -37,6 +37,7 @@ enum class BenchPath {
   Raster,
   Transfers,
   Gte,
+  Spu,
 };
 
 struct Options {
@@ -79,7 +80,7 @@ static void usage(char const* program) {
   std::println("  --cycles N   emulated-cycle budget (default {})", 8'000'000);
   std::println("  --frames N   field budget for the game path");
   std::println("  --path MODE  precise, scheduled, both, nocache, jit, all, "
-               "game, raster, transfers, gte, or jit-gpu (default precise)");
+               "game, raster, transfers, gte, spu, or jit-gpu (default precise)");
   std::println(
       "  --jit MODE   host code generation for the jit path: off, on, or auto");
   std::println("  --fastmem MODE  guest memory window: off, on, or auto");
@@ -180,11 +181,13 @@ static bool parse_options(int argc, char** argv, Options* options) {
         options->path = BenchPath::Transfers;
       } else if (mode == "gte") {
         options->path = BenchPath::Gte;
+      } else if (mode == "spu") {
+        options->path = BenchPath::Spu;
       } else {
         std::println(
             stderr,
             "invalid --path mode, expected precise, scheduled, both, nocache, "
-            "jit, jit-gpu, all, game, raster, transfers, or gte");
+            "jit, jit-gpu, all, game, raster, transfers, gte, or spu");
         return false;
       }
     } else if (arg == "--profile") {
@@ -1400,6 +1403,142 @@ static bool run_jit_gpu(u64 budget) {
 #endif
 }
 
+struct SpuBenchSink {
+  u64 hash = 1469598103934665603ull;
+  u32 frames = 0;
+};
+
+static void spu_bench_push(void* ctx, s16 const* frames, u32 frame_count) {
+  SpuBenchSink* sink = (SpuBenchSink*)ctx;
+  for (u32 i = 0; i < frame_count * 2u; i++) {
+    sink->hash = (sink->hash ^ (u16)frames[i]) * 1099511628211ull;
+  }
+  sink->frames += frame_count;
+}
+
+struct SpuBenchCd {
+  u32 index;
+};
+
+static void spu_bench_cd_frame(void* ctx, s16* left, s16* right) {
+  SpuBenchCd* cd = (SpuBenchCd*)ctx;
+  u32 n = cd->index++;
+  *left = (s16)((n * 1103515245u + 12345u) >> 16);
+  *right = (s16)((n * 1664525u + 1013904223u) >> 16);
+}
+
+static bool run_spu() {
+  Arena* arena = arena_create(8 << 20);
+  DCHECK(arena);
+  DEFER({ arena_destroy(arena); });
+
+  u32 const CHUNK_FRAMES = 735;
+  u32 const CHUNKS = 2000; // ~33 s of 44.1 kHz audio
+  u32 const VOICES = 16;
+  struct Case {
+    char const* name;
+    bool mixed;
+    bool cd;
+  };
+  Case const cases[] = {
+      {"plain", false, false},
+      {"mixed", true, false},
+      {"cd", false, true},
+  };
+
+  for (Case const& item : cases) {
+    Spu* spu = push_struct(arena, Spu);
+    u8* ram = push_array(arena, u8, SPU_RAM_SIZE);
+    SpuBenchSink bench_sink{};
+    SpuAudioSink sink{
+        .push = spu_bench_push,
+        .ctx = &bench_sink,
+    };
+    spu_init(spu, ram, &sink);
+
+    // 16 blocks per voice, looping at block 15. Block headers cover every
+    // ADPCM filter and the shift range; payloads are deterministic noise.
+    u32 rng = 0x12345678u;
+    for (u32 v = 0; v < VOICES; v++) {
+      u8* base = ram + (iz)v * 1024;
+      for (u32 block = 0; block < 16; block++) {
+        u8* b = base + block * 16;
+        u32 shift = (block + v) % 13u;
+        u32 filter = (block * 3u + v) % 5u;
+        b[0] = (u8)(shift | (filter << 4));
+        b[1] = block == 0
+                   ? (u8)SPU_ADPCM_LOOP_START
+                   : (block == 15
+                          ? (u8)(SPU_ADPCM_LOOP_END | SPU_ADPCM_LOOP_REPEAT)
+                          : 0u);
+        for (u32 i = 2; i < 16; i++) {
+          rng = rng * 1664525u + 1013904223u;
+          b[i] = (u8)(rng >> 24);
+        }
+      }
+    }
+
+    for (u32 v = 0; v < VOICES; v++) {
+      u32 const base = v * SPU_VOICE_REG_SIZE;
+      u16 left = (u16)(0x1800u + (v & 3u) * 0x200u);
+      u16 right = (u16)(left - ((v & 1u) != 0 ? 0x400u : 0u));
+      spu_write(spu, base + SPU_VOICE_VOLL * 2u, left, 2);
+      spu_write(spu, base + SPU_VOICE_VOLR * 2u, right, 2);
+      spu_write(spu, base + SPU_VOICE_PITCH * 2u,
+                (u16)(0x0E00u + (v & 3u) * 0x100u), 2);
+      spu_write(spu, base + SPU_VOICE_SSA * 2u, (u16)(v * 128u), 2);
+      u16 adsr1 = (u16)(0x0Au | (3u << 4) | ((v & 3u) << 8) | (10u << 10));
+      u16 adsr2 = (u16)(0x10u | (0u << 6) | (0x10u << 8));
+      spu_write(spu, base + SPU_VOICE_ADSR1 * 2u, adsr1, 2);
+      spu_write(spu, base + SPU_VOICE_ADSR2 * 2u, adsr2, 2);
+    }
+
+    if (item.mixed) {
+      spu_write(spu, SPU_OFFSET_PMON0, 0x2222u, 2);
+      spu_write(spu, SPU_OFFSET_PMON1, 0u, 2);
+      spu_write(spu, SPU_OFFSET_NON0, 0x0080u, 2);
+      spu_write(spu, SPU_OFFSET_NON1, 0u, 2);
+      for (u32 v = 0; v < VOICES; v += 3) {
+        u32 const base = v * SPU_VOICE_REG_SIZE;
+        spu_write(spu, base + SPU_VOICE_VOLL * 2u,
+                  (u16)(0x8000u | (12u << 2)), 2);
+        spu_write(spu, base + SPU_VOICE_VOLR * 2u,
+                  (u16)(0x8000u | (13u << 2)), 2);
+      }
+    }
+
+    if (item.cd) {
+      static SpuBenchCd cd{};
+      cd.index = 0;
+      spu->cd_source.frame = spu_bench_cd_frame;
+      spu->cd_source.ctx = &cd;
+    }
+
+    spu_write(spu, SPU_OFFSET_MVOLL, 0x3FFFu, 2);
+    spu_write(spu, SPU_OFFSET_MVOLR, 0x3FFFu, 2);
+    if (item.cd) {
+      spu_write(spu, SPU_OFFSET_AVOLL, 0x7FFFu, 2);
+      spu_write(spu, SPU_OFFSET_AVOLR, 0x7FFFu, 2);
+    }
+    spu_write(spu, SPU_OFFSET_SPUCNT, item.cd ? 0xC001u : 0xC000u, 2);
+    spu_write(spu, SPU_OFFSET_KON0, 0xFFFFu, 2);
+
+    u64 const start = machine_profile_now_ns();
+    for (u32 chunk = 0; chunk < CHUNKS; chunk++) {
+      spu_advance_frames(spu, CHUNK_FRAMES);
+    }
+    f64 const seconds = (f64)(machine_profile_now_ns() - start) / 1e9;
+    f64 const frames = (f64)CHUNKS * (f64)CHUNK_FRAMES;
+    std::println("spu {:>10}: {:.3f} s  {:.1f} Mframes/s  {:.1f} Mcycles/s  "
+                 "hash {:016x}",
+                 item.name, seconds, frames / seconds / 1e6,
+                 frames * (f64)SPU_SAMPLE_CYCLES / seconds / 1e6,
+                 bench_sink.hash);
+    CHECK(bench_sink.frames == (u32)frames);
+  }
+  return true;
+}
+
 static f64 rate(RunResult const& result) {
   return result.seconds > 0.0 ? (f64)result.cycles / result.seconds : 0.0;
 }
@@ -1425,6 +1564,10 @@ int main(int argc, char** argv) {
 
   if (options.path == BenchPath::Gte) {
     return run_gte() ? 0 : 1;
+  }
+
+  if (options.path == BenchPath::Spu) {
+    return run_spu() ? 0 : 1;
   }
 
   if (options.path == BenchPath::JitGpu) {

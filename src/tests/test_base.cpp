@@ -7,6 +7,7 @@
 #include "guest_window.h"
 #include "machine.h"
 #include "mips_disasm.h"
+#include "options.h"
 #include "settings.h"
 #include "sideload.h"
 
@@ -456,6 +457,86 @@ static void test_settings_vsync() {
 
   std::remove(str_to_cstr(arena, path));
   arena_destroy(arena);
+}
+
+static void test_settings_fast_boot() {
+  Arena* arena = arena_create(64 << 20);
+  Str path = "slopstation_test_fast_boot.ini";
+  RecentMedia recent{};
+  Str error;
+
+  Options saved{};
+  check(!saved.fast_boot, "fast boot defaults off");
+  saved.fast_boot = true;
+  check(settings_save(arena, path, saved, recent, &error),
+        "fast boot settings save succeeds");
+
+  Options loaded{};
+  Str warnings;
+  settings_load(arena, path, &loaded, &recent, &warnings);
+  check(loaded.fast_boot, "stored fast boot on survives a restart");
+
+  saved.fast_boot = false;
+  check(settings_save(arena, path, saved, recent, &error),
+        "fast boot off settings save succeeds");
+  Options loaded_off{};
+  loaded_off.fast_boot = true;
+  settings_load(arena, path, &loaded_off, &recent, &warnings);
+  check(!loaded_off.fast_boot, "stored fast boot off survives a restart");
+
+  Str damaged_text = "[emulation]\nfast_boot = banana\n";
+  check(file_write(path, (u8 const*)damaged_text.data, damaged_text.len),
+        "damaged fast boot settings written");
+  Options damaged{};
+  settings_load(arena, path, &damaged, &recent, &warnings);
+  check(!damaged.fast_boot, "damaged fast boot value keeps the default");
+  check(warnings.len > 0, "damaged fast boot value warns");
+
+  std::remove(str_to_cstr(arena, path));
+  arena_destroy(arena);
+}
+
+static void test_fast_boot_options() {
+  static char prog[] = "slopstation";
+  static char fast[] = "--fast-boot";
+  static char no_fast[] = "--no-fast-boot";
+  for (FrontendKind frontend : {FrontendKind::Cli, FrontendKind::App}) {
+    {
+      char* argv[] = {prog};
+      Options options{};
+      check(options_parse(1, argv, frontend, &options) == 0,
+            "bare options parse");
+      check(!options.fast_boot, "fast boot defaults off");
+    }
+    {
+      char* argv[] = {prog, fast};
+      Options options{};
+      check(options_parse(2, argv, frontend, &options) == 0,
+            "--fast-boot parses");
+      check(options.fast_boot, "--fast-boot enables fast boot");
+    }
+    {
+      char* argv[] = {prog, no_fast};
+      Options options{};
+      check(options_parse(2, argv, frontend, &options) == 0,
+            "--no-fast-boot parses");
+      check(!options.fast_boot, "--no-fast-boot disables fast boot");
+    }
+    {
+      char* argv[] = {prog, fast, no_fast};
+      Options options{};
+      check(options_parse(3, argv, frontend, &options) == 0,
+            "fast boot flags parse");
+      check(!options.fast_boot, "last fast boot flag wins");
+    }
+    {
+      char* argv[] = {prog, no_fast, fast};
+      Options options{};
+      check(options_parse(3, argv, frontend, &options) == 0,
+            "fast boot flags parse reversed");
+      check(options.fast_boot, "last fast boot flag wins reversed");
+    }
+  }
 }
 
 static void test_guest_window_layout() {
@@ -9295,6 +9376,8 @@ int main() {
 #endif
   test_sideload_mirror_window();
   test_settings_vsync();
+  test_settings_fast_boot();
+  test_fast_boot_options();
   test_machine_lifetime();
   test_bus_cycles();
   test_bus_dram_ctrl();

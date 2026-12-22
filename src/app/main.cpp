@@ -477,6 +477,7 @@ static void app_sync_saved_options(App* app) {
   to.region_set = from.region_set;
   to.jit = from.jit;
   to.fastmem = from.fastmem;
+  to.fast_boot = from.fast_boot;
   to.no_cache = from.no_cache;
   to.card0 = from.card0;
   to.card1 = from.card1;

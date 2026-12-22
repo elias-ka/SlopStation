@@ -249,6 +249,9 @@ static bool apply_value(Arena* arena, Options* options, RecentMedia* recent,
     if (key_is(key, "fastmem")) {
       return parse_fastmem(value, &options->fastmem);
     }
+    if (key_is(key, "fast_boot")) {
+      return parse_bool(value, &options->fast_boot);
+    }
     if (key_is(key, "cache")) {
       bool enabled = true;
       if (!parse_bool(value, &enabled)) {
@@ -421,6 +424,7 @@ bool settings_save(Arena* arena, Str path, Options const& options,
   text += std::format("region = {}\n", region_text(options));
   text += std::format("jit = {}\n", jit_text(options.jit));
   text += std::format("fastmem = {}\n", fastmem_text(options.fastmem));
+  text += std::format("fast_boot = {}\n", options.fast_boot ? 1 : 0);
   text += std::format("cache = {}\n", options.no_cache ? 0 : 1);
 
   text += "\n[cards]\n";

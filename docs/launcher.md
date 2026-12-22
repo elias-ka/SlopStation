@@ -54,10 +54,11 @@ enabled = 1
 volume  = 100
 
 [emulation]
-region  = auto
-jit     = auto
-fastmem = auto
-cache   = 1
+region    = auto
+jit       = auto
+fastmem   = auto
+fast_boot = 0
+cache     = 1
 
 [cards]
 card0 =
@@ -82,12 +83,17 @@ rumble = 1
 | `[emulation]` | `region` | `auto`, `america`, `europe`, `japan` |
 | | `jit` | `off`, `on`, `auto` |
 | | `fastmem` | `off`, `on`, `auto` |
+| | `fast_boot` | `0` or `1`, skip the BIOS shell/logo/license screens on disc boot (default `0`) |
 | | `cache` | `0` or `1`, block cache |
 | `[cards]` | `card0`, `card1` | 128 KiB memory-card images |
 | `[controllers]` | `port1`, `port2` | saved controller identity (32 hex GUID digits plus optional `:` and hex serial), empty for automatic |
 | | `rumble` | `0` or `1`, host rumble motor enable |
 
 `0`/`1`, `true`/`false`, and `on`/`off` are accepted for every boolean.
+`fast_boot` defaults to off and only affects disc boots without a host
+executable; when enabled on a supported BIOS it skips the shell, logo, and
+license screens while the guest still reads the disc through the emulated
+CD-ROM. Unsupported BIOS images fall back to the full boot.
 
 ## Controllers
 

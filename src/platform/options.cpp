@@ -31,7 +31,7 @@ static void print_help(char const* program, bool app) {
   if (app) {
     std::println(
         "Usage: {} [--no-audio] [--audio-stats] [--scale N] "
-        "[--precise] [--no-cache] "
+        "[--precise] [--no-cache] [--fast-boot] [--no-fast-boot] "
         "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
         "[--tag-dump PATH] [--trace-field N] "
         "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
@@ -56,8 +56,9 @@ static void print_help(char const* program, bool app) {
                  "may tear)");
   } else {
     std::println(
-        "Usage: {} [--precise] [--no-cache] [--jit MODE] "
-        "[--fastmem MODE] [--trace-cd] [--trace-gpu PATH] [--tag-dump PATH] "
+        "Usage: {} [--precise] [--no-cache] [--fast-boot] [--no-fast-boot] "
+        "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
+        "[--tag-dump PATH] "
         "[--trace-field N] "
         "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
         "[--debug-json [ADDR:]PORT] [--debug-wait] [--break-at-entry] "
@@ -72,6 +73,9 @@ static void print_help(char const* program, bool app) {
       "  --jit MODE     host code generation: off, on, or auto (default auto)");
   std::println(
       "  --fastmem MODE guest memory window: off, on, or auto (default auto)");
+  std::println("  --fast-boot    skip the BIOS shell, logo, and license screen "
+               "on disc boot");
+  std::println("  --no-fast-boot keep the full BIOS shell boot (default)");
   std::println("  --cd PATH      mount a disc image (.cue, .bin, or .iso)");
   std::println(
       "  --card0 PATH   load/save a 128 KiB memory-card image in port 1");
@@ -126,6 +130,10 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       options->precise = true;
     } else if (arg == "--no-cache") {
       options->no_cache = true;
+    } else if (arg == "--fast-boot") {
+      options->fast_boot = true;
+    } else if (arg == "--no-fast-boot") {
+      options->fast_boot = false;
     } else if (arg == "--jit") {
       if (i + 1 >= argc) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");

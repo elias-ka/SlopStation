@@ -80,6 +80,8 @@ add_library(slopstation_core STATIC
     "emulator/disc.cpp"
     "emulator/dma.h"
     "emulator/dma.cpp"
+    "emulator/fast_boot.h"
+    "emulator/fast_boot.cpp"
     "emulator/fastmem_mode.h"
     "emulator/gpu.h"
     "emulator/gpu.cpp"

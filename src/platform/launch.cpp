@@ -1,6 +1,7 @@
 #include "launch.h"
 
 #include "debug_server.h"
+#include "fast_boot.h"
 #include "gpu.h"
 #include "log.h"
 #include "machine.h"
@@ -93,9 +94,30 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   }
   LOG_INFO(Host, "console region: {}", region_name(region));
 
+  u8 const* machine_bios = (u8 const*)bios_data.data;
+  iz machine_bios_len = bios_data.len;
+  bool fast_boot_patched = false;
+  if (options.fast_boot && launch->disc.present && options.exe.len == 0 &&
+      bios_data.len > 0) {
+    iz patch_offset = 0;
+    if (fast_boot_find_shell_routine((u8 const*)bios_data.data, bios_data.len,
+                                     &patch_offset)) {
+      u8* patched = push_array(persistent, u8, bios_data.len);
+      mem_copy(patched, bios_data.data, bios_data.len);
+      fast_boot_patch_shell_routine(patched, bios_data.len, patch_offset);
+      machine_bios = patched;
+      fast_boot_patched = true;
+      LOG_INFO(Host, "fast boot: patched BIOS shell launch at {:05x}",
+               patch_offset);
+    } else {
+      LOG_WARNING(Host, "fast boot unavailable: BIOS shell launch pattern not "
+                        "found; using full boot");
+    }
+  }
+
   MachineConfig config{
-      .bios = (u8 const*)bios_data.data,
-      .bios_len = bios_data.len,
+      .bios = machine_bios,
+      .bios_len = machine_bios_len,
       .pad_input = host.pad_input,
       .pad_input_ctx = host.pad_input_ctx,
       .pad_output = host.pad_output,
@@ -192,9 +214,10 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
     }
     launch->title = path_stem(options.exe);
   } else if (launch->disc.present) {
-    // No host EXE: let the real BIOS shell read SYSTEM.CNF and load the
-    // disc executable through the emulated CD-ROM.
-    LOG_INFO(Host, "disc boot: BIOS shell");
+    // No host EXE: let the BIOS read SYSTEM.CNF and load the disc executable
+    // through the emulated CD-ROM. Fast boot skips the shell in the BIOS copy.
+    LOG_INFO(Host, "disc boot: {}",
+             fast_boot_patched ? "BIOS fast boot" : "BIOS shell");
     if (launch->debug && options.break_at_entry) {
       debug_server_arm_ram_entry(launch->debug);
     }

@@ -32,6 +32,7 @@ struct Options {
   bool stats = false;
   bool precise = false;
   bool no_cache = false;
+  bool fast_boot = false;
   JitMode jit = JitMode::Auto;
   FastmemMode fastmem = FastmemMode::Auto;
   // Window presentation choices that live only in the application.

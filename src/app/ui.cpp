@@ -713,6 +713,8 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
             region_item(&options->region, &options->region_set, locked);
         command->settings_changed |= jit_item(&options->jit, locked);
         command->settings_changed |= fastmem_item(&options->fastmem, locked);
+        command->settings_changed |=
+            toggle_item("Fast boot", &options->fast_boot, locked);
         bool cache = !options->no_cache;
         if (toggle_item("Block cache", &cache, locked)) {
           options->no_cache = !cache;

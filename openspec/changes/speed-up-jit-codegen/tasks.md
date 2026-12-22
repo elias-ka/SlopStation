@@ -2,8 +2,8 @@
 
 ## 1. Baseline and differential JIT coverage
 
-- [ ] 1.1 Record baseline `slopstation_bench --path all` and JIT-heavy game/profile rates and add a synthetic workload covering calls/returns, unaligned accesses, overflow arithmetic, multiply/divide, and COP0
-- [ ] 1.2 Ensure a differential JIT-vs-interpreter harness can compare registers, HI/LO, pc/next_pc, pending loads, exception state, and cycles for targeted workloads
+- [x] 1.1 Record baseline `slopstation_bench --path all` and JIT-heavy game/profile rates and add a synthetic workload covering calls/returns, unaligned accesses, overflow arithmetic, multiply/divide, and COP0
+- [x] 1.2 Ensure a differential JIT-vs-interpreter harness can compare registers, HI/LO, pc/next_pc, pending loads, exception state, and cycles for targeted workloads
 
 ## 2. Inline arithmetic and multiply/divide
 

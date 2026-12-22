@@ -32,6 +32,7 @@ enum class BenchPath {
   ScheduledNoCache,
   Jit,
   JitGpu,
+  JitCodegen,
   All,
   Game,
   Raster,
@@ -80,7 +81,8 @@ static void usage(char const* program) {
   std::println("  --cycles N   emulated-cycle budget (default {})", 8'000'000);
   std::println("  --frames N   field budget for the game path");
   std::println("  --path MODE  precise, scheduled, both, nocache, jit, all, "
-               "game, raster, transfers, gte, spu, or jit-gpu (default precise)");
+               "game, raster, transfers, gte, spu, jit-gpu, or jit-codegen "
+               "(default precise)");
   std::println(
       "  --jit MODE   host code generation for the jit path: off, on, or auto");
   std::println("  --fastmem MODE  guest memory window: off, on, or auto");
@@ -171,6 +173,8 @@ static bool parse_options(int argc, char** argv, Options* options) {
         options->path = BenchPath::Jit;
       } else if (mode == "jit-gpu") {
         options->path = BenchPath::JitGpu;
+      } else if (mode == "jit-codegen") {
+        options->path = BenchPath::JitCodegen;
       } else if (mode == "all") {
         options->path = BenchPath::All;
       } else if (mode == "game") {
@@ -187,7 +191,8 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(
             stderr,
             "invalid --path mode, expected precise, scheduled, both, nocache, "
-            "jit, jit-gpu, all, game, raster, transfers, gte, or spu");
+            "jit, jit-gpu, jit-codegen, all, game, raster, transfers, gte, or "
+            "spu");
         return false;
       }
     } else if (arg == "--profile") {
@@ -1336,6 +1341,157 @@ static bool run_raster() {
   return true;
 }
 
+// Synthetic JIT-heavy code-generation workload. The guest loop exercises
+// overflow-checked arithmetic, unaligned loads/stores, multiply/divide, COP0
+// moves, and a function called from two alternating call sites. It runs once
+// through the chained block interpreter and once with the host JIT attached.
+static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
+                             u64* out_cycles, u64* out_compiles,
+                             u64* out_patches) {
+  Arena* arena = arena_create(64 << 20);
+  DCHECK(arena);
+  DEFER({ arena_destroy(arena); });
+  Machine* machine = machine_create(arena, MachineConfig{});
+  DCHECK(machine);
+  DEFER({ machine_destroy(machine); });
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->enabled = true;
+
+  if (use_jit) {
+#if SLOP_ENABLE_JIT
+    if (!jit_host_supported()) {
+      std::println(stderr, "JIT is not available on this host");
+      return false;
+    }
+    cache->jit = jit_create(machine->persistent);
+    if (cache->jit == nullptr) {
+      std::println(stderr, "could not create the JIT backend");
+      return false;
+    }
+#else
+    std::println(stderr, "this build has no JIT backend");
+    return false;
+#endif
+  }
+
+  auto enc_i = [](u32 op, u32 rs, u32 rt, u32 imm) {
+    return (op << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFFu);
+  };
+  auto enc_r = [](u32 rs, u32 rt, u32 rd, u32 sa, u32 funct) {
+    return (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct;
+  };
+  auto enc_cop0 = [](u32 rs, u32 rt, u32 rd) {
+    return (0x10u << 26) | (rs << 21) | (rt << 16) | (rd << 11);
+  };
+  auto enc_j = [](u32 op, u32 target) {
+    return (op << 26) | ((target >> 2) & 0x03FFFFFFu);
+  };
+
+  u32 const base = 0x00180000u;
+  u32 const data = base + 0x1000u;
+  u32 const func = base + 0x200u;
+  u32 pos = base;
+  auto emit = [&](u32 word) {
+    bus_write32(bus, pos, word);
+    pos += 4;
+  };
+  auto branch = [&](u32 op, u32 rs, u32 rt, u32 target) {
+    u32 const delta = (target - (pos + 4u)) >> 2;
+    return enc_i(op, rs, rt, delta);
+  };
+
+  emit(enc_i(0x0F, 0, 8, 0x0012));  // lui t0, 0x0012
+  emit(enc_i(0x0D, 8, 8, 0x3456));  // ori t0, t0, 0x3456
+  emit(enc_i(0x09, 0, 9, 0x0123));  // addiu t1, zero, 0x123
+  emit(enc_i(0x0F, 0, 10, data >> 16));
+  emit(enc_i(0x0D, 10, 10, data & 0xFFFFu)); // data base in t2
+  u32 const loop = pos;
+  emit(enc_r(8, 9, 11, 0, 0x20));   // add t3, t0, t1
+  emit(enc_r(11, 8, 12, 0, 0x22));  // sub t4, t3, t0
+  emit(enc_i(0x08, 12, 12, 7));     // addi t4, t4, 7
+  emit(enc_i(0x2A, 10, 12, 1));     // swl t4, 1(t2)
+  emit(enc_i(0x2E, 10, 12, 5));     // swr t4, 5(t2)
+  emit(enc_i(0x22, 10, 13, 1));     // lwl t5, 1(t2)
+  emit(enc_i(0x26, 10, 14, 5));     // lwr t6, 5(t2)
+  emit(enc_r(8, 9, 0, 0, 0x18));    // mult t0, t1
+  emit(enc_r(0, 0, 15, 0, 0x12));   // mflo t7
+  emit(enc_r(13, 9, 0, 0, 0x1B));   // divu t5, t1
+  emit(enc_r(0, 0, 16, 0, 0x10));   // mfhi s0
+  emit(enc_cop0(4, 12, 8));         // mtc0 t4, BADVADDR
+  emit(enc_cop0(0, 17, 8));         // mfc0 s1, BADVADDR
+  emit(enc_cop0(0, 18, 15));        // mfc0 s2, PRID
+  emit(enc_j(0x03, func));          // jal func (call site 1)
+  emit(0);                          // delay slot
+  emit(enc_j(0x03, func));          // jal func (call site 2)
+  emit(0);                          // delay slot
+  emit(branch(0x04, 0, 0, loop));   // beq zero, zero, loop
+  emit(enc_i(0x09, 11, 11, 1));     // delay slot: addiu t3, t3, 1
+
+  bus_write32(bus, func + 0, enc_i(0x09, 19, 19, 1)); // addiu s3, s3, 1
+  bus_write32(bus, func + 4, enc_r(31, 0, 0, 0, 0x08)); // jr ra
+  bus_write32(bus, func + 8, 0);                        // delay slot
+
+  Cpu* cpu = &machine->cpu;
+  cpu->pc = base;
+  cpu->next_pc = base + 4;
+  cpu->current_pc = base;
+  cpu->cycles_total = 0;
+
+  u64 const start_ns = machine_profile_now_ns();
+  cpu_run_until(cpu, bus, cache, budget, {});
+  u64 const end_ns = machine_profile_now_ns();
+
+  *out_cycles = cpu->cycles_total;
+  *out_seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
+  *out_compiles = 0;
+  *out_patches = 0;
+#if SLOP_ENABLE_JIT
+  if (cache->jit != nullptr) {
+    *out_compiles = jit_compile_count(cache->jit);
+    *out_patches = jit_patch_count(cache->jit);
+  }
+#endif
+
+  bool const ok = cpu->gpr[18] == CPU_PRID_VALUE && cpu->gpr[17] == cpu->gpr[12] &&
+                  cpu->gpr[19] > 0 && cpu->cycles_total >= budget;
+  if (!ok) {
+    std::println(stderr,
+                 "jit-codegen check failed: s1={:08x} s2={:08x} t4={:08x} "
+                 "s3={} cycles={}",
+                 cpu->gpr[17], cpu->gpr[18], cpu->gpr[12], cpu->gpr[19],
+                 cpu->cycles_total);
+  }
+  return ok;
+}
+
+static bool run_jit_codegen(u64 budget) {
+  f64 block_seconds = 0.0;
+  f64 jit_seconds = 0.0;
+  u64 block_cycles = 0;
+  u64 jit_cycles = 0;
+  u64 block_compiles = 0;
+  u64 block_patches = 0;
+  u64 jit_compiles = 0;
+  u64 jit_patches = 0;
+  if (!run_codegen_pass(budget, false, &block_seconds, &block_cycles,
+                        &block_compiles, &block_patches) ||
+      !run_codegen_pass(budget, true, &jit_seconds, &jit_cycles,
+                        &jit_compiles, &jit_patches)) {
+    return false;
+  }
+  auto rate = [](u64 cycles, f64 seconds) {
+    return seconds > 0.0 ? (f64)cycles / seconds : 0.0;
+  };
+  std::println("jit-codegen: block {:.3f} s  {:.0f} cycles/s  ({} cycles)",
+               block_seconds, rate(block_cycles, block_seconds), block_cycles);
+  std::println("jit-codegen: jit   {:.3f} s  {:.0f} cycles/s  ({} cycles, {} "
+               "compiles, {} patches)",
+               jit_seconds, rate(jit_cycles, jit_seconds), jit_cycles,
+               jit_compiles, jit_patches);
+  return true;
+}
+
 // Direct GP0 command writes from JIT-compiled guest code. The loop writes
 // three GP0 words per fill command; after the first call site faults, the
 // patched slow stubs complete each device write and resume the block without a
@@ -1582,6 +1738,10 @@ int main(int argc, char** argv) {
 
   if (options.path == BenchPath::JitGpu) {
     return run_jit_gpu(options.cycles) ? 0 : 1;
+  }
+
+  if (options.path == BenchPath::JitCodegen) {
+    return run_jit_codegen(options.cycles) ? 0 : 1;
   }
 
   if (options.path == BenchPath::Game) {

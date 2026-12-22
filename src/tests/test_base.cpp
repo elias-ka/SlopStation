@@ -1745,6 +1745,7 @@ static bool cpu_state_same(Cpu const* a, Cpu const* b) {
   return memcmp(a->gpr, b->gpr, sizeof(a->gpr)) == 0 && a->hi == b->hi &&
          a->lo == b->lo && a->pc == b->pc && a->next_pc == b->next_pc &&
          a->current_pc == b->current_pc && a->cycles_total == b->cycles_total &&
+         a->muldiv_ready == b->muldiv_ready &&
          a->pending_load.valid == b->pending_load.valid &&
          (!a->pending_load.valid ||
           (a->pending_load.reg == b->pending_load.reg &&
@@ -1752,6 +1753,7 @@ static bool cpu_state_same(Cpu const* a, Cpu const* b) {
          a->previous_load.valid == b->previous_load.valid &&
          a->in_delay_slot == b->in_delay_slot &&
          a->delay_next == b->delay_next &&
+         a->branch_taken == b->branch_taken &&
          a->exception_taken == b->exception_taken &&
          memcmp(a->cop0, b->cop0, sizeof(a->cop0)) == 0;
 }
@@ -3819,6 +3821,37 @@ static void test_jit_helper_chain_differential() {
   check_cpu_same(&jit_cpu, &machine->cpu,
                  "helper chained blocks match single-step");
   check(stored == 10000u, "helper chained loop runs every iteration");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_mixed_codegen_differential() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+
+  u32 pc = 0x00150000;
+  bus_write32(bus, pc + 0, 0x24080100);   // addiu t0, zero, 0x100
+  bus_write32(bus, pc + 4, 0x24090023);   // addiu t1, zero, 0x23
+  bus_write32(bus, pc + 8, 0x01095020);   // add t2, t0, t1
+  bus_write32(bus, pc + 12, 0x01495822);  // sub t3, t2, t1
+  bus_write32(bus, pc + 16, 0x216C0007);  // addi t4, t3, 7
+  bus_write32(bus, pc + 20, 0x408C4000);  // mtc0 t4, BADVADDR
+  bus_write32(bus, pc + 24, 0x400D4000);  // mfc0 t5, BADVADDR
+  bus_write32(bus, pc + 28, 0x40127800);  // mfc0 s2, PRID
+  bus_write32(bus, pc + 32, 0x01090018);  // mult t0, t1
+  bus_write32(bus, pc + 36, 0x00007812);  // mflo t7
+  bus_write32(bus, pc + 40, 0x0109001B);  // divu t0, t1
+  bus_write32(bus, pc + 44, 0x00008010);  // mfhi s0
+  bus_write32(bus, pc + 48, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+  bus_write32(bus, pc + 52, 0);
+  CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+  check(block != nullptr && block->count == 14,
+        "mixed codegen differential block built");
+  check_jit_block(machine, block, pc, "mixed codegen JIT matches interpreter");
+  check(machine->cpu.gpr[18] == CPU_PRID_VALUE,
+        "mixed codegen PRID constant matches");
 
   arena_destroy(arena);
 }
@@ -9912,6 +9945,7 @@ int main() {
   test_jit_chain_differential();
   test_jit_helper_chain_differential();
   test_jit_muldiv_differential();
+  test_jit_mixed_codegen_differential();
   test_bios_block_differential();
 #endif
   test_low_ram_block_invalidation();

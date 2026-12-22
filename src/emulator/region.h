@@ -14,8 +14,9 @@ enum class ConsoleRegion : u8 {
 };
 
 // Resolves a console region from the PS-X EXE header marker at offset 0x4C.
-// Returns `fallback` when the header is short, zero-filled, or names another
-// marker.
+// The marker must start with the exact case-sensitive ASCII string for North
+// America, Japan, or Europe. Returns `fallback` when the header is short,
+// zero-filled, or does not start with one of those markers.
 // ps1_docs/cdr/cdromfileformats/executables.md
 ConsoleRegion region_from_exe(Str exe_data, ConsoleRegion fallback);
 

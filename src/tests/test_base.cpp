@@ -5012,12 +5012,22 @@ static void test_region_from_exe() {
   check(region_from_exe(data, ConsoleRegion::Europe) == ConsoleRegion::America,
         "american exe marker");
 
-  // The header text is ASCII; the scan compares case-insensitively.
+  // The documented marker strings are exact and case-sensitive.
   mem_set(header + 0x4C, 0, (iz)sizeof(header) - 0x4C);
   Str lower = "sony computer entertainment inc. for europe area";
   mem_copy(header + 0x4C, lower.data, lower.len);
-  check(region_from_exe(data, ConsoleRegion::America) == ConsoleRegion::Europe,
-        "exe marker scan ignores case");
+  check(region_from_exe(data, ConsoleRegion::America) == ConsoleRegion::America,
+        "lowercase exe marker does not match");
+
+  mem_set(header + 0x4C, 0, (iz)sizeof(header) - 0x4C);
+  mem_copy(header + 0x100, europe.data, europe.len);
+  check(region_from_exe(data, ConsoleRegion::America) == ConsoleRegion::America,
+        "marker text outside the marker field does not match");
+
+  mem_set(header + 0x4C, 0, (iz)sizeof(header) - 0x4C);
+  mem_copy(header + 0x4D, europe.data, europe.len);
+  check(region_from_exe(data, ConsoleRegion::America) == ConsoleRegion::America,
+        "marker text not starting at offset 0x4C does not match");
 }
 
 static void test_region_from_bios() {

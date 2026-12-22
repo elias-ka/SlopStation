@@ -1,36 +1,5 @@
 #include "region.h"
 
-// Case-insensitive substring test. The marker is ASCII in the executable
-// header, so folding A-Z is enough.
-// ps1_docs/cdr/cdromfileformats/executables.md
-static bool contains_fold(Str haystack, Str needle) {
-  if (needle.len <= 0 || haystack.len < needle.len) {
-    return false;
-  }
-  iz last = haystack.len - needle.len;
-  for (iz i = 0; i <= last; i++) {
-    iz j = 0;
-    while (j < needle.len) {
-      u8 a = (u8)haystack.data[i + j];
-      u8 b = (u8)needle.data[j];
-      if (a >= 'A' && a <= 'Z') {
-        a = (u8)(a + 32);
-      }
-      if (b >= 'A' && b <= 'Z') {
-        b = (u8)(b + 32);
-      }
-      if (a != b) {
-        break;
-      }
-      j++;
-    }
-    if (j == needle.len) {
-      return true;
-    }
-  }
-  return false;
-}
-
 ConsoleRegion region_from_exe(Str exe_data, ConsoleRegion fallback) {
   constexpr iz HEADER_SIZE = 0x800;
   constexpr iz MARKER_OFFSET = 0x4C;
@@ -38,15 +7,20 @@ ConsoleRegion region_from_exe(Str exe_data, ConsoleRegion fallback) {
     return fallback;
   }
 
+  // The documented PS-X EXE marker starts at offset 4Ch with one of these
+  // exact case-sensitive strings. ps1_docs/cdr/cdromfileformats/executables.md
   Str marker{exe_data.data + MARKER_OFFSET, HEADER_SIZE - MARKER_OFFSET};
-  if (contains_fold(marker, str_from_cstr("for Europe area"))) {
-    return ConsoleRegion::Europe;
+  if (str_starts_with(
+          marker, "Sony Computer Entertainment Inc. for North America area")) {
+    return ConsoleRegion::America;
   }
-  if (contains_fold(marker, str_from_cstr("for Japan area"))) {
+  if (str_starts_with(
+          marker, "Sony Computer Entertainment Inc. for Japan area")) {
     return ConsoleRegion::Japan;
   }
-  if (contains_fold(marker, str_from_cstr("for North America area"))) {
-    return ConsoleRegion::America;
+  if (str_starts_with(
+          marker, "Sony Computer Entertainment Inc. for Europe area")) {
+    return ConsoleRegion::Europe;
   }
   return fallback;
 }

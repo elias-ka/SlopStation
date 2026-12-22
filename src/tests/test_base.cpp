@@ -1208,234 +1208,6 @@ static void test_machine_host_clock() {
   arena_destroy(arena);
 }
 
-static void test_spu_idle_observable_events() {
-  Arena* arena = arena_create(64 << 20);
-  AudioFrameCounter counter{};
-  SpuAudioSink sink{
-      .push = count_audio_frames,
-      .ctx = &counter,
-  };
-  Machine* machine = machine_create(arena, MachineConfig{.audio_sink = &sink});
-  setup_nop_loop(machine, 0x00100000);
-
-  check(spu_sample_idle(&machine->spu), "fresh SPU is idle");
-  check(spu_next_observable_cycles(&machine->spu) ==
-            SPU_SAMPLE_CYCLES +
-                (SPU_IDLE_BATCH_FRAMES - 1u) * (u32)SPU_SAMPLE_CYCLES,
-        "idle deadline spans one silent batch");
-
-  MachineProfile profile{};
-  machine->profile = &profile;
-  u64 cycles = machine_run(machine, 3u * SPU_SAMPLE_CYCLES, false);
-  spu_flush(&machine->spu);
-  check(profile.service_spu == 0,
-        "idle cycle clock skips per-sample scheduler services");
-  check(counter.frames == (u32)(cycles / SPU_SAMPLE_CYCLES),
-        "idle batching emits one silent frame per sample boundary");
-  check(machine->spu.cycle_accum == (u32)(cycles % SPU_SAMPLE_CYCLES),
-        "idle batching preserves the sample remainder");
-  machine->profile = nullptr;
-
-  // Any observable source keeps the exact 768-cycle deadline.
-  spu_write(&machine->spu, SPU_OFFSET_NON0, 1, 2);
-  check(!spu_sample_idle(&machine->spu), "noise mask disables idle batching");
-  check(spu_next_observable_cycles(&machine->spu) ==
-            spu_next_sample_cycles(&machine->spu),
-        "noise keeps the exact sample deadline");
-  spu_write(&machine->spu, SPU_OFFSET_NON0, 0, 2);
-
-  machine->spu.transfer_busy = true;
-  check(!spu_sample_idle(&machine->spu), "busy transfer disables batching");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_BUSY) != 0,
-        "SPUSTAT reports a busy transfer");
-  machine->spu.transfer_busy = false;
-
-  spu_write(&machine->spu, SPU_OFFSET_FIFO, 0x1234, 2);
-  check(!spu_sample_idle(&machine->spu), "queued FIFO data disables batching");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_BUSY) != 0,
-        "SPUSTAT reports queued FIFO data busy");
-  machine->spu.fifo_count = 0;
-
-  machine->spu.control = 0;
-  machine->spu.control_irq_enable = 1;
-  machine->spu.irq = true;
-  check(!spu_sample_idle(&machine->spu),
-        "observable latched SPU IRQ disables batching");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & (1u << 6)) != 0,
-        "SPUSTAT reports the latched SPU IRQ");
-  machine->spu.irq = false;
-  machine->spu.control = 0;
-
-  // Key-on becomes pending, then active with an IRQ address hit. Key-off is
-  // pending until the next sample; loop-end without repeat clears active and
-  // leaves ENDX/ENVX readable before the SPU becomes idle again.
-  machine->spu.ram[0x100] = 0;
-  machine->spu.ram[0x101] = (u8)SPU_ADPCM_LOOP_END;
-  for (u32 i = 2; i < 16; i++) {
-    machine->spu.ram[0x100 + i] = 0x11;
-  }
-  spu_write(&machine->spu, 0, 0x3FFF, 2);      // VOLL
-  spu_write(&machine->spu, 2, 0x3FFF, 2);      // VOLR
-  spu_write(&machine->spu, 4, 0x3FFF, 2);      // PITCH
-  spu_write(&machine->spu, 6, 0x100 / 8, 2);   // SSA
-  spu_write(&machine->spu, 8, 0x000F, 2);      // ADSR1: fast attack, full sustain
-  spu_write(&machine->spu, 10, 0x001F, 2);     // ADSR2: release never steps
-  spu_write(&machine->spu, 0x180, 0x3FFF, 2);  // MVOLL
-  spu_write(&machine->spu, 0x182, 0x3FFF, 2);  // MVOLR
-  spu_write(&machine->spu, SPU_OFFSET_IRQA, 0x100 / 8, 2);
-  spu_write(&machine->spu, SPU_OFFSET_SPUCNT, 0xC040, 2); // enable/unmute/IRQ
-  spu_write(&machine->spu, SPU_OFFSET_KON0, 1, 2);
-
-  check(!spu_sample_idle(&machine->spu), "pending key-on disables batching");
-  check((machine->spu.pending_mask & 1u) != 0, "key-on is pending");
-  check(spu_next_observable_cycles(&machine->spu) ==
-            spu_next_sample_cycles(&machine->spu),
-        "key-on keeps the exact sample deadline");
-
-  spu_step(&machine->spu, SPU_SAMPLE_CYCLES);
-  check((machine->spu.pending_mask & 1u) == 0 &&
-            (machine->spu.active_mask & 1u) != 0,
-        "key-on activates the voice");
-  check(machine->spu.irq, "IRQA reach latches the SPU IRQ");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & (1u << 6)) != 0,
-        "SPUSTAT shows the IRQA-reached IRQ");
-  check(spu_read(&machine->spu, 12, 2) ==
-            machine->spu.voice[0].env_level,
-        "ENVX reads the current voice envelope");
-
-  spu_write(&machine->spu, SPU_OFFSET_KOF0, 1, 2);
-  check((machine->spu.pending_mask & 1u) != 0, "key-off is pending");
-  check(!spu_sample_idle(&machine->spu), "pending key-off disables batching");
-
-  u32 guard = 0;
-  while ((machine->spu.active_mask & 1u) != 0 && guard++ < 32) {
-    spu_step(&machine->spu, SPU_SAMPLE_CYCLES);
-  }
-  check((machine->spu.active_mask & 1u) == 0,
-        "loop-end without repeat ends the voice");
-  check((spu_read(&machine->spu, SPU_OFFSET_ENDX0, 2) & 1u) != 0,
-        "ENDX reports the ended voice");
-
-  spu_write(&machine->spu, SPU_OFFSET_SPUCNT, 0xC000, 2);
-  check(spu_sample_idle(&machine->spu),
-        "SPU returns to idle after voice end and IRQ clear");
-
-  arena_destroy(arena);
-
-  // The machine's CD source predicate disables batching only while CD-DA or
-  // XA actually has a frame source advancing.
-  Arena* cd_arena = arena_create(64 << 20);
-  Disc disc{};
-  disc.present = true;
-  Machine* cd_machine =
-      machine_create(cd_arena, MachineConfig{.disc = &disc});
-  check(spu_sample_idle(&cd_machine->spu),
-        "mounted but silent disc keeps the SPU idle");
-  cd_machine->cdrom.playing = true;
-  check(!spu_sample_idle(&cd_machine->spu),
-        "CD-DA playback keeps exact SPU samples");
-  cd_machine->cdrom.playing = false;
-  cd_machine->cdrom.xa_active = true;
-  check(!spu_sample_idle(&cd_machine->spu),
-        "XA playback keeps exact SPU samples");
-  cd_machine->cdrom.xa_active = false;
-  check(spu_sample_idle(&cd_machine->spu),
-        "idle disc restores SPU batching");
-  arena_destroy(cd_arena);
-}
-
-struct AudioHash {
-  u64 frames;
-  u64 hash;
-};
-
-static void hash_audio_frame(void* ctx, s16 const* frames, u32 frame_count) {
-  AudioHash* out = (AudioHash*)ctx;
-  for (u32 i = 0; i < frame_count; i++) {
-    out->hash = out->hash * 0x100000001B3ull ^ (u16)frames[i * 2];
-    out->hash = out->hash * 0x100000001B3ull ^ (u16)frames[i * 2 + 1];
-  }
-  out->frames += frame_count;
-}
-
-static void configure_active_voice(Machine* machine) {
-  mem_zero(machine->spu.ram + 0x100, 16);
-  machine->spu.ram[0x101] = (u8)SPU_ADPCM_LOOP_END;
-  for (u32 i = 2; i < 16; i++) {
-    machine->spu.ram[0x100 + i] = 0x11;
-  }
-  setup_nop_loop(machine, 0x00100000);
-  bus_write16(&machine->bus, SPU_BASE + 0, 0x3FFF);
-  bus_write16(&machine->bus, SPU_BASE + 2, 0x3FFF);
-  bus_write16(&machine->bus, SPU_BASE + 4, 0x1000);
-  bus_write16(&machine->bus, SPU_BASE + 6, 0x100 / 8);
-  bus_write16(&machine->bus, SPU_BASE + 8, 0x000F);
-  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_MVOLL, 0x3FFF);
-  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_MVOLR, 0x3FFF);
-  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_IRQA, 0x100 / 8);
-  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_SPUCNT, 0xC040);
-  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_KON0, 1);
-  machine->bus.immediate = false;
-}
-
-static void test_spu_active_scheduled() {
-  Arena* sched_arena = arena_create(64 << 20);
-  Arena* precise_arena = arena_create(64 << 20);
-  AudioHash sched_audio{};
-  AudioHash precise_audio{};
-  SpuAudioSink sched_sink{.push = hash_audio_frame, .ctx = &sched_audio};
-  SpuAudioSink precise_sink{.push = hash_audio_frame, .ctx = &precise_audio};
-  Machine* sched =
-      machine_create(sched_arena, MachineConfig{.audio_sink = &sched_sink});
-  Machine* precise = machine_create(precise_arena,
-                                    MachineConfig{.audio_sink = &precise_sink});
-  configure_active_voice(sched);
-  configure_active_voice(precise);
-  sched->scheduler_validate = true;
-
-  constexpr u64 BUDGET = 40'000;
-  MachineProfile profile{};
-  sched->profile = &profile;
-  machine_run(sched, BUDGET, false);
-  u64 const target = sched->cpu.cycles_total;
-  u32 guard = 0;
-  while (precise->cpu.cycles_total < target && guard++ < 100'000) {
-    machine_step(precise);
-  }
-  check(precise->cpu.cycles_total == target,
-        "precise active-SPU reference reaches scheduled cycle");
-  spu_flush(&sched->spu);
-  spu_flush(&precise->spu);
-
-  check(profile.service_spu > 0, "active SPU wakes on sample deadlines");
-  check(sched_audio.frames == precise_audio.frames &&
-            sched_audio.frames > 0,
-        "active SPU scheduled frames match precise");
-  check(sched_audio.hash == precise_audio.hash,
-        "active SPU scheduled audio samples match precise");
-  check(sched->spu.cycle_accum == precise->spu.cycle_accum,
-        "active SPU scheduled remainder matches precise");
-  check(sched->spu.active_mask == precise->spu.active_mask &&
-            sched->spu.voice[0].endx == precise->spu.voice[0].endx,
-        "active SPU voice state matches precise");
-  check(sched->spu.voice[0].endx && precise->spu.voice[0].endx,
-        "loop-end voice sets ENDX in both paths");
-  check(spu_read(&sched->spu, SPU_OFFSET_ENDX0, 2) ==
-            spu_read(&precise->spu, SPU_OFFSET_ENDX0, 2),
-        "scheduled ENDX register matches precise");
-  check(spu_read(&sched->spu, 12, 2) ==
-            spu_read(&precise->spu, 12, 2),
-        "scheduled ENVX register matches precise");
-  check(spu_read(&sched->spu, SPU_OFFSET_SPUSTAT, 2) ==
-            spu_read(&precise->spu, SPU_OFFSET_SPUSTAT, 2),
-        "scheduled SPUSTAT matches precise");
-  check(sched->interrupts.status == precise->interrupts.status,
-        "scheduled SPU IRQ status matches precise");
-
-  arena_destroy(sched_arena);
-  arena_destroy(precise_arena);
-}
-
 static void test_machine_run_dma() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -6741,11 +6513,6 @@ static void test_spu_cd_audio() {
   CdFake fake{0x1000, 0x2000};
   machine->spu.cd_source.frame = cd_fake_frame;
   machine->spu.cd_source.ctx = &fake;
-  check(!spu_sample_idle(&machine->spu),
-        "active CD source keeps the SPU on exact samples");
-  check(spu_next_observable_cycles(&machine->spu) ==
-            spu_next_sample_cycles(&machine->spu),
-        "active CD source keeps the sample deadline");
   machine->spu.regs[SPU_OFFSET_AVOLL >> 1] = 0x7FFF;
   machine->spu.regs[SPU_OFFSET_AVOLR >> 1] = 0x7FFF;
   machine->spu.control = 0;
@@ -8880,7 +8647,6 @@ static void test_machine_scheduled_integration() {
   MachineConfig precise_config{.disc = &disc, .audio_sink = &precise_sink};
   Machine* sched = machine_create(sched_arena, sched_config);
   Machine* precise = machine_create(precise_arena, precise_config);
-  sched->scheduler_validate = true;
   setup_nop_loop(sched, 0x00100000);
   setup_nop_loop(precise, 0x00100000);
   mdec_load_tables(sched);
@@ -8995,8 +8761,6 @@ int main() {
   test_machine_run_budget();
   test_machine_run_spu();
   test_machine_host_clock();
-  test_spu_idle_observable_events();
-  test_spu_active_scheduled();
   test_machine_run_dma();
   test_machine_run_watch();
   test_machine_run_immediate();

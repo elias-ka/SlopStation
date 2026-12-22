@@ -151,26 +151,12 @@ enum class CpuRunStop : u8 {
   Budget,
   WatchPc,
   Immediate,
-  // A guest mapping or code-generation change needs the enclosing run session
-  // to reconcile the JIT before prepared execution can continue.
-  CacheInvalidated,
 };
 
-// Public one-call entry used by tests and tools: prepares a session, runs the
-// CPU until `deadline`, and tears the session down.
+// Runs the CPU until `deadline` (an absolute `cycles_total` value), returning
+// early before an observation PC or after a device-register store.
 CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
                          CpuWatch watch);
-
-// Scheduled-run session entries. `machine_run` prepares once around its
-// deadline loop so per-deadline execution does not reclaim/bind/unbind the JIT
-// or refresh the cached interrupt predicate. The prepared entry returns
-// CacheInvalidated if a mapping/code-generation change requires the caller to
-// end and begin a fresh session before continuing.
-void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
-                           CpuWatch watch);
-void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache);
-CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
-                            u64 deadline, CpuWatch watch);
 
 // Executes one pre-decoded block and reports its consumed cycles. Exposed for
 // the differential test; the scheduled path calls it internally.

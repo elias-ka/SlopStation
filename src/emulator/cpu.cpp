@@ -1852,6 +1852,7 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
+  refresh_irq_pending(cpu);
   u32 const code_gen = bus->code_generation;
   u32 const map_gen = bus->map_generation;
   bool const trace = cache->trace;
@@ -1976,123 +1977,8 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   return CpuRunStop::Budget;
 }
 
-static void cpu_run_stats_add_scheduler(CodeCache* cache, u64 start_ns) {
-  ExecutionStats* stats = cache->stats;
-  if (stats == nullptr || stats->now_ticks == nullptr) {
-    return;
-  }
-  u64 const elapsed = stats->now_ticks() - start_ns;
-  stats->total_ticks += elapsed;
-  stats->scheduler_ticks += elapsed;
-}
-
-// Reconcilies compiled code with the current guest generations. Runs only at a
-// safe session boundary where no compiled code is executing.
-static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
-  if (cache->jit == nullptr) {
-    return;
-  }
-  if (cache->jit_generation == bus->code_generation &&
-      cache->jit_map_generation == bus->map_generation) {
-    return;
-  }
-  bool const map_changed = cache->jit_map_generation != bus->map_generation;
-  if (map_changed) {
-    for (u32 i = 0; i < cache->block_count; i++) {
-      CachedBlock* block = &cache->blocks[i];
-      block->jit_entry = nullptr;
-      block->jit_chain_entry = nullptr;
-      block->jit_span_rx = nullptr;
-      block->jit_body_entry = nullptr;
-      block->jit_next_pc = 0;
-      block->jit_next_block = nullptr;
-      block->jit_state = JitState::None;
-      block->hot = 0;
-    }
-    cache->jit->flush(cache->jit->ctx);
-    if (cache->jit->clear_slow != nullptr) {
-      cache->jit->clear_slow(cache->jit->ctx);
-    }
-  } else {
-    bool const can_retire = cache->jit->retire != nullptr;
-    for (u32 i = 0; i < cache->block_count; i++) {
-      CachedBlock* block = &cache->blocks[i];
-      if (block->jit_entry == nullptr) {
-        continue;
-      }
-      if (block->map_generation == bus->map_generation &&
-          code_cache_words_match(block, bus)) {
-        continue;
-      }
-      if (can_retire && block->jit_span_rx != nullptr) {
-        cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
-      }
-      block->jit_entry = nullptr;
-      block->jit_chain_entry = nullptr;
-      block->jit_span_rx = nullptr;
-      block->jit_body_entry = nullptr;
-      block->jit_next_pc = 0;
-      block->jit_next_block = nullptr;
-      block->jit_state = JitState::None;
-      block->hot = 0;
-    }
-  }
-  cache->jit_generation = bus->code_generation;
-  cache->jit_map_generation = bus->map_generation;
-}
-
-void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
-                           CpuWatch watch) {
-  DCHECK(cpu);
-  DCHECK(bus);
-  DCHECK(cache);
-
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    stats = nullptr;
-  }
-  u64 const start_ns = stats ? stats->now_ticks() : 0;
-
-  cpu_run_reconcile_cache(bus, cache);
-  // Safe point for span reclamation: no compiled code is executing on this
-  // thread, so retired spans can be released and registries compacted.
-  if (cache->jit != nullptr && cache->jit->reclaim != nullptr) {
-    cache->jit->reclaim(cache->jit->ctx);
-  }
-  if (cache->jit != nullptr && cache->jit->bind != nullptr) {
-    cache->jit->bind(cache->jit->ctx, bus);
-  }
-  cache->jit_watch_pc = watch.pc;
-  cache->jit_watch_count = watch.count;
-  refresh_irq_pending(cpu);
-  if (stats != nullptr) {
-    cpu_run_stats_add_scheduler(cache, start_ns);
-  }
-}
-
-void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache) {
-  DCHECK(cpu);
-  DCHECK(bus);
-  DCHECK(cache);
-  (void)cpu;
-  (void)bus;
-
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    stats = nullptr;
-  }
-  u64 const start_ns = stats ? stats->now_ticks() : 0;
-  if (cache->jit != nullptr && cache->jit->bind != nullptr &&
-      cache->jit->unbind != nullptr) {
-    cache->jit->unbind(cache->jit->ctx);
-  }
-  if (stats != nullptr) {
-    cpu_run_stats_add_scheduler(cache, start_ns);
-  }
-}
-
-CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
-                            u64 deadline, CpuWatch watch) {
+CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
+                         CpuWatch watch) {
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
@@ -2120,11 +2006,75 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
     return cpu_run_chained(cpu, bus, cache, deadline, watch);
   }
 
+  // A guest flush, mapping change, reset, or host load retires compiled code.
+  // On a code-generation change, blocks whose words still match keep their
+  // compiled code and patched callsites; only changed blocks are retired. A
+  // mapping change invalidates everything because direct accesses were built
+  // under the old mapping.
   if (cache->jit != nullptr &&
       (cache->jit_generation != bus->code_generation ||
        cache->jit_map_generation != bus->map_generation)) {
-    return CpuRunStop::CacheInvalidated;
+    bool const map_changed = cache->jit_map_generation != bus->map_generation;
+    if (map_changed) {
+      for (u32 i = 0; i < cache->block_count; i++) {
+        CachedBlock* block = &cache->blocks[i];
+        block->jit_entry = nullptr;
+        block->jit_chain_entry = nullptr;
+        block->jit_span_rx = nullptr;
+        block->jit_body_entry = nullptr;
+        block->jit_next_pc = 0;
+        block->jit_next_block = nullptr;
+        block->jit_state = JitState::None;
+        block->hot = 0;
+      }
+      cache->jit->flush(cache->jit->ctx);
+      if (cache->jit->clear_slow != nullptr) {
+        cache->jit->clear_slow(cache->jit->ctx);
+      }
+    } else {
+      bool const can_retire = cache->jit->retire != nullptr;
+      for (u32 i = 0; i < cache->block_count; i++) {
+        CachedBlock* block = &cache->blocks[i];
+        if (block->jit_entry == nullptr) {
+          continue;
+        }
+        if (block->map_generation == bus->map_generation &&
+            code_cache_words_match(block, bus)) {
+          continue;
+        }
+        if (can_retire && block->jit_span_rx != nullptr) {
+          cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
+        }
+        block->jit_entry = nullptr;
+        block->jit_chain_entry = nullptr;
+        block->jit_span_rx = nullptr;
+        block->jit_body_entry = nullptr;
+        block->jit_next_pc = 0;
+        block->jit_next_block = nullptr;
+        block->jit_state = JitState::None;
+        block->hot = 0;
+      }
+    }
+    cache->jit_generation = bus->code_generation;
+    cache->jit_map_generation = bus->map_generation;
   }
+  // Safe point for span reclamation: no compiled code is executing on this
+  // thread, so retired spans can be released and registries compacted.
+  if (cache->jit != nullptr && cache->jit->reclaim != nullptr) {
+    cache->jit->reclaim(cache->jit->ctx);
+  }
+  bool const jit_bound = cache->jit != nullptr && cache->jit->bind != nullptr;
+  if (jit_bound) {
+    cache->jit->bind(cache->jit->ctx, bus);
+  }
+  DEFER({
+    if (jit_bound) {
+      cache->jit->unbind(cache->jit->ctx);
+    }
+  });
+  cache->jit_watch_pc = watch.pc;
+  cache->jit_watch_count = watch.count;
+  refresh_irq_pending(cpu);
   bool const chain_blocks = cache->jit == nullptr;
   CachedBlock* previous = nullptr;
 
@@ -2240,11 +2190,4 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
     }
   }
   return CpuRunStop::Budget;
-}
-
-CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
-                         CpuWatch watch) {
-  cpu_run_session_begin(cpu, bus, cache, watch);
-  DEFER({ cpu_run_session_end(cpu, bus, cache); });
-  return cpu_run_prepared(cpu, bus, cache, deadline, watch);
 }

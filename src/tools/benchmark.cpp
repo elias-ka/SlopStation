@@ -59,7 +59,6 @@ struct Options {
   bool no_chain = false;
   bool trace_cd = false;
   bool tty = false;
-  bool validate_scheduler = false;
 };
 
 static void usage(char const* program) {
@@ -93,7 +92,6 @@ static void usage(char const* program) {
                "fetch-region cycles");
   std::println(
       "  --trace      use extended fall-through blocks with side exits");
-  std::println("  --validate-scheduler  force full deadline/IRQ recomputation");
 }
 
 static bool parse_options(int argc, char** argv, Options* options) {
@@ -199,8 +197,6 @@ static bool parse_options(int argc, char** argv, Options* options) {
       options->trace_cd = true;
     } else if (arg == "--tty") {
       options->tty = true;
-    } else if (arg == "--validate-scheduler") {
-      options->validate_scheduler = true;
     } else if (arg == "--jit") {
       if (i + 1 >= argc) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
@@ -327,7 +323,7 @@ static bool run_precise(Str rom, u64 budget, bool profile, bool stats,
 
 static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
                           JitMode jit_mode, bool fastmem, bool stats,
-                          bool validate, RunResult* out) {
+                          RunResult* out) {
   Machine* machine = nullptr;
   Arena* arena = nullptr;
   if (!load_workload(rom, fastmem, &machine, &arena)) {
@@ -335,7 +331,6 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   }
   DEFER({ arena_destroy(arena); });
   machine->cache.enabled = use_cache;
-  machine->scheduler_validate = validate;
   ExecutionStats stats_data{};
   if (stats) {
     stats_data.now_ticks = machine_profile_now_ticks;
@@ -551,7 +546,6 @@ static bool run_game(Options const& options, RunResult* out) {
   machine->cache.enabled = true;
   machine->cache.trace = options.trace;
   machine->cache.no_chain = options.no_chain;
-  machine->scheduler_validate = options.validate_scheduler;
   MachineProfile profile_data{};
   if (options.profile) {
     machine->profile = &profile_data;
@@ -698,8 +692,7 @@ static bool run_game(Options const& options, RunResult* out) {
   return true;
 }
 
-static void print_profile(MachineProfile const& profile, f64 seconds,
-                          u64 fields = 0) {
+static void print_profile(MachineProfile const& profile, f64 seconds) {
   u64 sync_ns = profile.sync_gpu_ns + profile.sync_cd_ns + profile.sync_spu_ns +
                 profile.sync_irq_ns;
   u64 total = profile.cpu_ns + profile.gpu_ns + profile.timer_ns +
@@ -736,15 +729,6 @@ static void print_profile(MachineProfile const& profile, f64 seconds,
                profile.slow_sio_ns / 1'000'000, profile.slow_cd_ns / 1'000'000);
   std::println("  services {}  ({:.1f} ns/sync)", profile.services,
                profile.services ? (f64)sync_ns / (f64)profile.services : 0.0);
-  if (fields != 0) {
-    std::println("  services/field {:.1f}", (f64)profile.services / (f64)fields);
-  }
-  std::println("  deadlines: gpu {} timer {} sio0 {} cd {} dma {} spu {} "
-               "mdec {} trace {}",
-               profile.service_gpu, profile.service_timers,
-               profile.service_sio0, profile.service_cdrom,
-               profile.service_dma, profile.service_spu,
-               profile.service_mdec, profile.service_trace);
 }
 
 static void print_stats(ExecutionStats const& stats) {
@@ -1392,7 +1376,7 @@ int main(int argc, char** argv) {
     std::println("cycles:    {}  {:.0f} cycles/s  ({} compiles, {} patches)",
                  game.cycles, cycles_per_s, game.compiles, game.patches);
     if (options.profile) {
-      print_profile(game.profile, game.seconds, game.fields);
+      print_profile(game.profile, game.seconds);
     }
     if (options.stats) {
       print_run_stats(game.stats, game.gpu_stats);
@@ -1428,8 +1412,7 @@ int main(int argc, char** argv) {
   RunResult scheduled{};
   if (run_scheduled_path) {
     if (!run_scheduled(options.rom, options.cycles, true, false, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &scheduled)) {
+                       fastmem, options.stats, &scheduled)) {
       return 1;
     }
   }
@@ -1437,8 +1420,7 @@ int main(int argc, char** argv) {
   RunResult jit{};
   if (run_jit_path) {
     if (!run_scheduled(options.rom, options.cycles, true, true, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &jit)) {
+                       fastmem, options.stats, &jit)) {
       return 1;
     }
   }
@@ -1446,8 +1428,7 @@ int main(int argc, char** argv) {
   RunResult nocache{};
   if (run_nocache_path) {
     if (!run_scheduled(options.rom, options.cycles, false, false, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &nocache)) {
+                       fastmem, options.stats, &nocache)) {
       return 1;
     }
   }

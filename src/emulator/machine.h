@@ -75,14 +75,6 @@ struct MachineProfile {
   u64 sync_spu_ns;
   u64 sync_irq_ns;
   u64 services;
-  u64 service_gpu;
-  u64 service_timers;
-  u64 service_sio0;
-  u64 service_cdrom;
-  u64 service_dma;
-  u64 service_spu;
-  u64 service_mdec;
-  u64 service_trace;
 };
 
 u64 machine_profile_now_ns();
@@ -98,30 +90,6 @@ u64 machine_profile_tsc_hz();
 enum class SpuClock : u8 {
   Cycle = 0,
   Host,
-};
-
-// Cached scheduler deadlines and interrupt-source dirty tracking. A device bit
-// means its cached absolute deadline must be recomputed from the current
-// device state before the next scheduler target selection.
-enum : u32 {
-  MACHINE_DEVICE_GPU = 1u << 0,
-  MACHINE_DEVICE_TIMERS = 1u << 1,
-  MACHINE_DEVICE_SIO0 = 1u << 2,
-  MACHINE_DEVICE_CDROM = 1u << 3,
-  MACHINE_DEVICE_DMA = 1u << 4,
-  MACHINE_DEVICE_SPU = 1u << 5,
-  MACHINE_DEVICE_MDEC = 1u << 6,
-  MACHINE_DEVICE_TRACE = 1u << 7,
-  MACHINE_DEVICE_ALL = (1u << 8) - 1u,
-};
-
-enum : u32 {
-  MACHINE_IRQ_GPU = 1u << 0,
-  MACHINE_IRQ_CDROM = 1u << 1,
-  MACHINE_IRQ_SPU = 1u << 2,
-  MACHINE_IRQ_SIO0 = 1u << 3,
-  MACHINE_IRQ_SIO1 = 1u << 4,
-  MACHINE_IRQ_ALL = (1u << 5) - 1u,
 };
 
 struct Machine {
@@ -144,19 +112,6 @@ struct Machine {
   Mdec mdec;
   SpuClock spu_clock;
   u32 timer_irq_levels;
-  u32 deadline_dirty;
-  u32 irq_dirty;
-  u64 deadline_gpu;
-  u64 deadline_timers;
-  u64 deadline_sio0;
-  u64 deadline_cdrom;
-  u64 deadline_dma;
-  u64 deadline_spu;
-  u64 deadline_mdec;
-  u64 deadline_trace;
-  // Debug/bench validation: recompute every deadline and interrupt level on
-  // each service and assert cached/full agreement.
-  bool scheduler_validate;
   u32 device_cycles;       // cycles the devices have not consumed yet
   u32 device_hblank_ticks; // hblank events owed to the batched devices
   u32 device_vblank_ticks; // vblank events owed to the batched devices

@@ -7154,6 +7154,82 @@ static void test_spu_block_differential() {
   arena_destroy(arena);
 }
 
+static void test_spu_transfer_bulk() {
+  Arena* arena = arena_create(8 << 20);
+  Spu fast{};
+  Spu ref{};
+  u8* ram_fast = push_array(arena, u8, SPU_RAM_SIZE);
+  u8* ram_ref = push_array(arena, u8, SPU_RAM_SIZE);
+  SpuAudioSink sink{};
+  spu_init(&fast, ram_fast, &sink);
+  spu_init(&ref, ram_ref, &sink);
+  for (u32 i = 0; i < SPU_RAM_SIZE; i++) {
+    ram_fast[i] = (u8)(i * 31u + 7u);
+    ram_ref[i] = ram_fast[i];
+  }
+
+  u32 const starts[] = {0u, 2u, 4u, SPU_RAM_SIZE - 4u, SPU_RAM_SIZE - 2u,
+                        SPU_RAM_SIZE - 8u, 0x12344u};
+  u32 const counts[] = {1u, 3u, 129u};
+  u32 values[160];
+  for (u32 i = 0; i < countof(values); i++) {
+    values[i] = 0x9E3779B9u * (i + 1u);
+  }
+  for (u32 start : starts) {
+    for (u32 count : counts) {
+      fast.transfer_current = start;
+      ref.transfer_current = start;
+      spu_transfer_write_words(&fast, values, count);
+      for (u32 i = 0; i < count; i++) {
+        spu_transfer_write_word(&ref, values[i]);
+      }
+      check(fast.transfer_current == ref.transfer_current,
+            "spu bulk write cursor matches");
+      check(memcmp(ram_fast, ram_ref, SPU_RAM_SIZE) == 0,
+            "spu bulk write bytes match");
+
+      u32 read_fast[160];
+      u32 read_ref[160];
+      fast.transfer_current = start;
+      ref.transfer_current = start;
+      spu_transfer_read_words(&fast, read_fast, count);
+      for (u32 i = 0; i < count; i++) {
+        read_ref[i] = spu_transfer_read_word(&ref);
+      }
+      check(memcmp(read_fast, read_ref, (iz)count * sizeof(u32)) == 0,
+            "spu bulk read words match");
+      check(fast.transfer_current == ref.transfer_current,
+            "spu bulk read cursor matches");
+    }
+  }
+
+  // Manual-write FIFO drain across the 512 KiB wrap.
+  Spu fifo{};
+  u8* ram_fifo = push_array(arena, u8, SPU_RAM_SIZE);
+  u8* ram_expect = push_array(arena, u8, SPU_RAM_SIZE);
+  SpuAudioSink fifo_sink{};
+  spu_init(&fifo, ram_fifo, &fifo_sink);
+  mem_zero(ram_expect, (iz)SPU_RAM_SIZE);
+  spu_write(&fifo, SPU_OFFSET_TSA, (u16)((SPU_RAM_SIZE - 8) / 8), 2);
+  for (u32 i = 0; i < 6; i++) {
+    u16 half = (u16)(0x1200u + i * 0x33u);
+    spu_write(&fifo, SPU_OFFSET_FIFO, half, 2);
+    u32 addr = (SPU_RAM_SIZE - 8 + i * 2u) & SPU_RAM_MASK;
+    ram_expect[addr] = (u8)(half & 0xFFu);
+    ram_expect[(addr + 1u) & SPU_RAM_MASK] = (u8)(half >> 8);
+  }
+  spu_write(&fifo, SPU_OFFSET_SPUCNT, 0x0050u, 2); // ManualWrite + IRQ
+  check(fifo.fifo_count == 0, "spu manual write drains the FIFO");
+  check(memcmp(ram_fifo, ram_expect, SPU_RAM_SIZE) == 0,
+        "spu FIFO drain wraps the transfer address");
+  check(fifo.transfer_current ==
+            ((SPU_RAM_SIZE - 8 + 12) & SPU_RAM_MASK),
+        "spu FIFO drain advances the transfer cursor");
+  check(fifo.irq, "spu FIFO drain latches the transfer IRQ");
+
+  arena_destroy(arena);
+}
+
 static void test_cdrom_cdda_render() {
   Arena* arena = arena_create(1 << 20);
   Cdrom base{};
@@ -9882,6 +9958,7 @@ int main() {
   test_cdrom_play_report();
   test_spu_cd_audio();
   test_spu_block_differential();
+  test_spu_transfer_bulk();
   test_cdrom_cdda_render();
   test_raster_arithmetic();
   test_raster_differential();

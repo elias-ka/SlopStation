@@ -236,15 +236,8 @@ static s32 clamp_env_level(s32 level, bool decreasing) {
   return level < 0 ? 0 : level;
 }
 
-static SLOP_FORCEINLINE void voice_env_tick(Spu* spu, SpuVoice* voice,
+static SLOP_FORCEINLINE void voice_env_step(Spu* spu, SpuVoice* voice,
                                             u32 index) {
-  DCHECK(voice->env_phase != SpuEnvPhase::Off);
-  voice->env_counter += voice->env_inc;
-  if ((voice->env_counter & 0x8000u) == 0) {
-    return;
-  }
-  voice->env_counter &= 0x7FFFu;
-
   s32 level = clamp_env_level((s32)voice->env_level + voice->env_step,
                               voice->env_decreasing);
   voice->env_level = (u16)level;
@@ -277,16 +270,42 @@ static SLOP_FORCEINLINE void voice_env_tick(Spu* spu, SpuVoice* voice,
   }
 }
 
-static void spu_drain_fifo(Spu* spu) {
-  bool const wrote = spu->fifo_count != 0;
-  for (u32 i = 0; i < spu->fifo_count; i++) {
-    u32 addr = spu->transfer_current & SPU_RAM_MASK;
-    spu->ram[addr] = (u8)(spu->fifo[i] & 0xFFu);
-    spu->ram[(addr + 1u) & SPU_RAM_MASK] = (u8)(spu->fifo[i] >> 8);
-    spu->transfer_current = (spu->transfer_current + 2u) & SPU_RAM_MASK;
+static SLOP_FORCEINLINE void voice_env_tick(Spu* spu, SpuVoice* voice,
+                                            u32 index) {
+  DCHECK(voice->env_phase != SpuEnvPhase::Off);
+  if (voice->env_inc == 0) {
+    return;
   }
+  voice->env_counter += voice->env_inc;
+  if ((voice->env_counter & 0x8000u) == 0) {
+    return;
+  }
+  voice->env_counter &= 0x7FFFu;
+  voice_env_step(spu, voice, index);
+}
+
+static void spu_drain_fifo(Spu* spu) {
+  if (spu->fifo_count == 0) {
+    return;
+  }
+  u8 bytes[SPU_FIFO_HALFWORDS * 2];
+  u32 const byte_count = spu->fifo_count * 2u;
+  for (u32 i = 0; i < spu->fifo_count; i++) {
+    bytes[i * 2] = (u8)(spu->fifo[i] & 0xFFu);
+    bytes[i * 2 + 1] = (u8)(spu->fifo[i] >> 8);
+  }
+  u32 const addr = spu->transfer_current & SPU_RAM_MASK;
+  u32 first = byte_count;
+  if (addr + first > SPU_RAM_SIZE) {
+    first = SPU_RAM_SIZE - addr;
+  }
+  mem_copy(spu->ram + addr, bytes, (iz)first);
+  if (byte_count > first) {
+    mem_copy(spu->ram, bytes + first, (iz)(byte_count - first));
+  }
+  spu->transfer_current = (addr + byte_count) & SPU_RAM_MASK;
   spu->fifo_count = 0;
-  if (wrote && spu->control_irq_enable != 0) {
+  if (spu->control_irq_enable != 0) {
     spu->irq = true;
   }
 }
@@ -360,6 +379,48 @@ void spu_transfer_write_word(Spu* spu, u32 value) {
   spu->transfer_current = (spu->transfer_current + 4u) & SPU_RAM_MASK;
 }
 
+void spu_transfer_read_words(Spu* spu, u32* out, u32 words) {
+  DCHECK(spu);
+  DCHECK(out);
+  while (words > 0) {
+    u32 addr = spu->transfer_current & SPU_RAM_MASK;
+    if ((addr & 3u) != 0) {
+      *out++ = spu_transfer_read_word(spu);
+      words--;
+      continue;
+    }
+    u32 run = (SPU_RAM_SIZE - addr) / 4u;
+    if (run > words) {
+      run = words;
+    }
+    mem_copy(out, spu->ram + addr, (iz)run * (iz)sizeof(u32));
+    out += run;
+    words -= run;
+    spu->transfer_current = (addr + run * 4u) & SPU_RAM_MASK;
+  }
+}
+
+void spu_transfer_write_words(Spu* spu, u32 const* in, u32 words) {
+  DCHECK(spu);
+  DCHECK(in);
+  while (words > 0) {
+    u32 addr = spu->transfer_current & SPU_RAM_MASK;
+    if ((addr & 3u) != 0) {
+      spu_transfer_write_word(spu, *in++);
+      words--;
+      continue;
+    }
+    u32 run = (SPU_RAM_SIZE - addr) / 4u;
+    if (run > words) {
+      run = words;
+    }
+    mem_copy(spu->ram + addr, in, (iz)run * (iz)sizeof(u32));
+    in += run;
+    words -= run;
+    spu->transfer_current = (addr + run * 4u) & SPU_RAM_MASK;
+  }
+}
+
 void spu_flush(Spu* spu) {
   if (spu->stage_frames == 0) {
     return;
@@ -418,6 +479,16 @@ static SLOP_FORCEINLINE void voice_decode_filter0(SpuVoice* voice, u32 shift) {
 }
 #endif
 
+static SLOP_FORCEINLINE s16 adpcm_decode_sample(s32 nibble_sample,
+                                                s32* older, s32* old, s32 f0,
+                                                s32 f1) {
+  s32 sample = nibble_sample + ((*old * f0 + *older * f1 + 32) >> 6);
+  s16 decoded = clamp_s16(sample);
+  *older = *old;
+  *old = decoded;
+  return decoded;
+}
+
 // Copies and decodes the 16-byte block at the voice's current address.
 // ps1_docs/spu/soundprocessingunitspu.md, Sample Data (BRR/SPU-ADPCM).
 static void voice_fetch_block(Spu* spu, SpuVoice* voice) {
@@ -458,21 +529,17 @@ static void voice_fetch_block(Spu* spu, SpuVoice* voice) {
     s32 old = voice->adpcm_old;
     u8 const* bytes = voice->block + 2;
     s16 const* nibble_samples = SPU_NIBBLE.values[shift];
-    for (u32 i = 0; i < 14; i++) {
-      u32 byte = bytes[i];
-      s32 sample = (s32)nibble_samples[byte & 0x0Fu];
-      sample += (old * f0 + older * f1 + 32) >> 6;
-      s16 decoded = clamp_s16(sample);
-      voice->decoded[i * 2] = decoded;
-      older = old;
-      old = decoded;
-
-      sample = (s32)nibble_samples[byte >> 4];
-      sample += (old * f0 + older * f1 + 32) >> 6;
-      decoded = clamp_s16(sample);
-      voice->decoded[i * 2 + 1] = decoded;
-      older = old;
-      old = decoded;
+    for (u32 i = 0; i < 7; i++) {
+      u32 const b0 = bytes[i * 2];
+      u32 const b1 = bytes[i * 2 + 1];
+      voice->decoded[i * 4 + 0] = adpcm_decode_sample(
+          (s32)nibble_samples[b0 & 0x0Fu], &older, &old, f0, f1);
+      voice->decoded[i * 4 + 1] = adpcm_decode_sample(
+          (s32)nibble_samples[b0 >> 4], &older, &old, f0, f1);
+      voice->decoded[i * 4 + 2] = adpcm_decode_sample(
+          (s32)nibble_samples[b1 & 0x0Fu], &older, &old, f0, f1);
+      voice->decoded[i * 4 + 3] = adpcm_decode_sample(
+          (s32)nibble_samples[b1 >> 4], &older, &old, f0, f1);
     }
     voice->adpcm_older = (s16)older;
     voice->adpcm_old = (s16)old;
@@ -512,13 +579,14 @@ static SLOP_FORCEINLINE s16 voice_next_sample(Spu* spu, SpuVoice* voice) {
   return sample;
 }
 
-static SLOP_FORCEINLINE s16 gauss_interpolate(s16 const* history, u32 index) {
+static SLOP_FORCEINLINE s16 gauss_interpolate(s16 h0, s16 h1, s16 h2, s16 h3,
+                                              u32 index) {
   s16 const* c = SPU_GAUSS4.rows[index];
   s32 out = 0;
-  out += ((s32)c[0] * (s32)history[0]) >> 15;
-  out += ((s32)c[1] * (s32)history[1]) >> 15;
-  out += ((s32)c[2] * (s32)history[2]) >> 15;
-  out += ((s32)c[3] * (s32)history[3]) >> 15;
+  out += ((s32)c[0] * (s32)h0) >> 15;
+  out += ((s32)c[1] * (s32)h1) >> 15;
+  out += ((s32)c[2] * (s32)h2) >> 15;
+  out += ((s32)c[3] * (s32)h3) >> 15;
   return clamp_s16(out);
 }
 
@@ -590,33 +658,42 @@ static SLOP_FORCEINLINE s16 voice_output(Spu* spu, SpuVoice* voice, u32 step) {
   u32 advance = voice->counter >> 12;
   voice->counter &= 0x0FFFu;
 
+  s16 h0 = voice->history[0];
+  s16 h1 = voice->history[1];
+  s16 h2 = voice->history[2];
+  s16 h3 = voice->history[3];
   if (advance == 1) {
-    voice->history[0] = voice->history[1];
-    voice->history[1] = voice->history[2];
-    voice->history[2] = voice->history[3];
-    voice->history[3] = voice_next_sample(spu, voice);
+    h0 = h1;
+    h1 = h2;
+    h2 = h3;
+    h3 = voice_next_sample(spu, voice);
   } else if (advance != 0) {
     for (u32 i = 0; i < advance; i++) {
-      voice->history[0] = voice->history[1];
-      voice->history[1] = voice->history[2];
-      voice->history[2] = voice->history[3];
-      voice->history[3] = voice_next_sample(spu, voice);
+      h0 = h1;
+      h1 = h2;
+      h2 = h3;
+      h3 = voice_next_sample(spu, voice);
     }
   }
+  voice->history[0] = h0;
+  voice->history[1] = h1;
+  voice->history[2] = h2;
+  voice->history[3] = h3;
 
-  s32 sample = gauss_interpolate(voice->history, (voice->counter >> 4) & 0xFFu);
+  s32 sample = gauss_interpolate(h0, h1, h2, h3, (voice->counter >> 4) & 0xFFu);
   return clamp_s16((sample * (s32)voice->env_level) >> 15);
 }
 
 // Advances one voice by one 44.1 kHz frame and returns its envelope-scaled
 // sample.
-static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
-                                       bool noise, s16 noise_sample) {
-  voice_env_tick(spu, voice, index);
+static SLOP_FORCEINLINE s16 voice_finish_tick(Spu* spu, SpuVoice* voice,
+                                              u32 index, bool noise,
+                                              bool sweep, bool pmon,
+                                              s16 noise_sample) {
   if (!voice->playing) {
     return 0;
   }
-  if (spu->voice_hot[index].sweep_active) {
+  if (sweep) {
     voice_sweep_tick(&voice->sweep_left, &voice->volume_left);
     voice_sweep_tick(&voice->sweep_right, &voice->volume_right);
   }
@@ -627,7 +704,7 @@ static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
   }
 
   u32 step = voice->pitch_reg;
-  if (index > 0 && ((spu->pmon_mask >> index) & 1u) != 0) {
+  if (pmon) {
     // Factor = previous voice output + 8000h, range 0000h..FFFFh.
     s32 factor = (s32)spu->voice[index - 1u].out + 0x8000;
     s32 scaled = ((s32)(s16)voice->pitch_reg * factor) >> 15;
@@ -636,10 +713,35 @@ static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
   return voice_output(spu, voice, step);
 }
 
+static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
+                                       bool noise, bool sweep, bool pmon,
+                                       s16 noise_sample) {
+  voice_env_tick(spu, voice, index);
+  return voice_finish_tick(spu, voice, index, noise, sweep, pmon,
+                           noise_sample);
+}
+
 // Fast path when no voice uses pitch modulation, noise, or volume sweep.
 static SLOP_FORCEINLINE s16 voice_tick_plain(Spu* spu, SpuVoice* voice,
                                              u32 index) {
   voice_env_tick(spu, voice, index);
+  if (!voice->playing) {
+    return 0;
+  }
+  return voice_output(spu, voice, voice->pitch_reg);
+}
+
+// Block-driver variants: the envelope events were already applied for this
+// sample by the scheduled event pass.
+static SLOP_FORCEINLINE s16 voice_tick_no_env(Spu* spu, SpuVoice* voice,
+                                              u32 index, bool noise, bool sweep,
+                                              bool pmon, s16 noise_sample) {
+  return voice_finish_tick(spu, voice, index, noise, sweep, pmon,
+                           noise_sample);
+}
+
+static SLOP_FORCEINLINE s16 voice_tick_plain_no_env(Spu* spu,
+                                                     SpuVoice* voice) {
   if (!voice->playing) {
     return 0;
   }
@@ -755,7 +857,10 @@ static void spu_sample_tick(Spu* spu) {
       SpuVoice* voice = &spu->voice[i];
       DCHECK(voice->playing);
       bool noise = ((spu->noise_mask >> i) & 1u) != 0;
-      s16 sample = voice_tick(spu, voice, i, noise, spu->noise_sample);
+      bool sweep = spu->voice_hot[i].sweep_active;
+      bool pmon = i > 0 && ((spu->pmon_mask >> i) & 1u) != 0;
+      s16 sample =
+          voice_tick(spu, voice, i, noise, sweep, pmon, spu->noise_sample);
       voice->out = sample;
       s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
       if (voice->volume_right == voice->volume_left) {
@@ -804,6 +909,8 @@ static void spu_sample_tick(Spu* spu) {
 // Block-oriented consecutive frame driver. The masks, control bits, main/CD
 // volumes, and CD source pointer cannot change between register writes, so
 // hoist them across the block while preserving every per-sample state update.
+// Envelope counter crossings are scheduled per chunk (cached next-step spans)
+// and `env_counter` is reconciled exactly at events and chunk boundaries.
 static void spu_process_frames(Spu* spu, u32 frames) {
   if (frames == 0) {
     return;
@@ -825,17 +932,52 @@ static void spu_process_frames(Spu* spu, u32 frames) {
   s16 noise_sample = spu->noise_sample;
   u32 noise_counter = spu->noise_counter;
   u32 const noise_divisor = spu->noise_divisor;
+  u32 const pmon_mask = spu->pmon_mask;
+  u32 const noise_mask = spu->noise_mask;
+  u32 const sweep_mask = spu->sweep_mask;
+
+  spu_process_pending(spu);
 
   s16* const stage = spu->stage;
   u32 stage_frames = spu->stage_frames;
   s16 cd_buf[64 * 2];
   u32 remaining = frames;
-  bool first_sample = true;
   while (remaining > 0) {
     u32 const chunk = remaining < 64 ? remaining : 64;
     if (cd_block) {
       spu->cd_source.frame_block(spu->cd_source.ctx, cd_buf, chunk);
     }
+
+    u32 env_due[64] = {};
+    u32 env_tracked = 0;
+    u32 env_counter[SPU_VOICE_COUNT];
+    u32 env_inc[SPU_VOICE_COUNT];
+    u32 env_last_tick[SPU_VOICE_COUNT];
+    u32 active = spu->active_mask;
+    for (u32 bits = active; bits != 0;) {
+      u32 const i = (u32)std::countr_zero(bits);
+      bits &= bits - 1u;
+      SpuVoice* voice = &spu->voice[i];
+      if (!voice->playing || voice->env_inc == 0) {
+        continue;
+      }
+      u32 const inc = voice->env_inc;
+      u32 const rem = 0x8000u - voice->env_counter;
+      u32 wait;
+      if ((inc & (inc - 1u)) == 0) {
+        wait = (rem + inc - 1u) >> (u32)std::countr_zero(inc);
+      } else {
+        wait = (rem + inc - 1u) / inc;
+      }
+      if (wait <= chunk) {
+        env_due[wait - 1u] |= 1u << i;
+      }
+      env_tracked |= 1u << i;
+      env_counter[i] = voice->env_counter;
+      env_inc[i] = inc;
+      env_last_tick[i] = 0;
+    }
+
     for (u32 frame = 0; frame < chunk; frame++) {
       if (noise_on) {
         noise_counter++;
@@ -848,21 +990,50 @@ static void spu_process_frames(Spu* spu, u32 frames) {
           noise_sample = (s16)noise_lfsr;
         }
       }
-      if (first_sample) {
-        spu_process_pending(spu);
-        first_sample = false;
+
+      u32 due = env_due[frame];
+      while (due != 0) {
+        u32 const i = (u32)std::countr_zero(due);
+        due &= due - 1u;
+        u32 const bit = 1u << i;
+        if ((env_tracked & bit) == 0) {
+          continue;
+        }
+        SpuVoice* voice = &spu->voice[i];
+        u32 const ticks = (frame + 1u) - env_last_tick[i];
+        env_counter[i] += env_inc[i] * ticks;
+        voice->env_counter = env_counter[i] & 0x7FFFu;
+        voice_env_step(spu, voice, i);
+        env_last_tick[i] = frame + 1u;
+        if (!voice->playing || (spu->active_mask & bit) == 0) {
+          env_tracked &= ~bit;
+          continue;
+        }
+        env_counter[i] = voice->env_counter;
+        env_inc[i] = voice->env_inc;
+        if (env_inc[i] != 0) {
+          u32 const rem = 0x8000u - env_counter[i];
+          u32 wait;
+          if ((env_inc[i] & (env_inc[i] - 1u)) == 0) {
+            wait = (rem + env_inc[i] - 1u) >>
+                   (u32)std::countr_zero(env_inc[i]);
+          } else {
+            wait = (rem + env_inc[i] - 1u) / env_inc[i];
+          }
+          if (wait <= chunk - frame - 1u) {
+            env_due[frame + wait] |= bit;
+          }
+        }
       }
 
       s64 mix_left = 0;
       s64 mix_right = 0;
-      u32 active = spu->active_mask;
       if (plain) {
-        while (active != 0) {
-          u32 i = (u32)std::countr_zero(active);
-          active &= active - 1u;
+        for (u32 bits = active; bits != 0;) {
+          u32 const i = (u32)std::countr_zero(bits);
+          bits &= bits - 1u;
           SpuVoice* voice = &spu->voice[i];
-          DCHECK(voice->playing);
-          s16 sample = voice_tick_plain(spu, voice, i);
+          s16 sample = voice_tick_plain_no_env(spu, voice);
           voice->out = sample;
           s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
           if (voice->volume_right == voice->volume_left) {
@@ -874,13 +1045,15 @@ static void spu_process_frames(Spu* spu, u32 frames) {
           }
         }
       } else {
-        while (active != 0) {
-          u32 i = (u32)std::countr_zero(active);
-          active &= active - 1u;
+        for (u32 bits = active; bits != 0;) {
+          u32 const i = (u32)std::countr_zero(bits);
+          bits &= bits - 1u;
           SpuVoice* voice = &spu->voice[i];
-          DCHECK(voice->playing);
-          bool noise = ((spu->noise_mask >> i) & 1u) != 0;
-          s16 sample = voice_tick(spu, voice, i, noise, noise_sample);
+          bool noise = ((noise_mask >> i) & 1u) != 0;
+          bool sweep = ((sweep_mask >> i) & 1u) != 0;
+          bool pmon = i > 0 && ((pmon_mask >> i) & 1u) != 0;
+          s16 sample =
+              voice_tick_no_env(spu, voice, i, noise, sweep, pmon, noise_sample);
           voice->out = sample;
           s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
           if (voice->volume_right == voice->volume_left) {
@@ -892,6 +1065,19 @@ static void spu_process_frames(Spu* spu, u32 frames) {
           }
         }
       }
+      u32 const active_after = spu->active_mask;
+      u32 const ended = active & ~active_after;
+      for (u32 bits = ended & env_tracked; bits != 0;) {
+        u32 const i = (u32)std::countr_zero(bits);
+        bits &= bits - 1u;
+        u32 const ticks = (frame + 1u) - env_last_tick[i];
+        if (ticks > 0) {
+          env_counter[i] += env_inc[i] * ticks;
+          spu->voice[i].env_counter = env_counter[i];
+        }
+        env_tracked &= ~(1u << i);
+      }
+      active = active_after;
 
       if (!voices_on) {
         mix_left = 0;
@@ -921,6 +1107,16 @@ static void spu_process_frames(Spu* spu, u32 frames) {
         spu->stage_frames = stage_frames;
         spu_flush(spu);
         stage_frames = 0;
+      }
+    }
+
+    for (u32 bits = env_tracked; bits != 0;) {
+      u32 const i = (u32)std::countr_zero(bits);
+      bits &= bits - 1u;
+      u32 const ticks = chunk - env_last_tick[i];
+      if (ticks > 0) {
+        env_counter[i] += env_inc[i] * ticks;
+        spu->voice[i].env_counter = env_counter[i];
       }
     }
     remaining -= chunk;

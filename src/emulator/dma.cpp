@@ -551,7 +551,8 @@ static void dma_run_spu(Machine* machine) {
   u32 addr = ch->madr & 0x00FFFFFFu;
   u32 words = 0;
   bool bus_error = false;
-  for (u64 i = 0; i < word_count; i++) {
+  u64 i = 0;
+  while (i < word_count) {
     if (words >= DMA_SPU_WORD_BUDGET) {
       bus_error = true;
       break;
@@ -559,6 +560,49 @@ static void dma_run_spu(Machine* machine) {
     if (!dma_address_in_ram(machine, addr)) {
       bus_error = true;
       break;
+    }
+
+    if (mode_ok && (addr & 3u) == 0 && machine->debug_trace == nullptr &&
+        machine->trace_dev == nullptr) {
+      u64 run = word_count - i;
+      u64 const budget = DMA_SPU_WORD_BUDGET - words;
+      if (run > budget) {
+        run = budget;
+      }
+      u32 const ram_offset = addr & (BUS_RAM_SIZE - 1u);
+      u64 const ram_words = (BUS_RAM_SIZE - ram_offset) / 4u;
+      if (run > ram_words) {
+        run = ram_words;
+      }
+      u32 const addr24 = addr & 0x00FFFFFFu;
+      u32 const mirror = machine->bus.ram_mirror_size;
+      u64 const mirror_words =
+          addr24 < mirror ? (u64)(mirror - addr24) / 4u : 0u;
+      if (run > mirror_words) {
+        run = mirror_words;
+      }
+      u64 const wrap_words = (0x01000000u - addr24) / 4u;
+      if (run > wrap_words) {
+        run = wrap_words;
+      }
+      if (run > 0) {
+        if (to_device) {
+          u32 const* src = (u32 const*)(machine->bus.ram + ram_offset);
+          spu_transfer_write_words(&machine->spu, src, (u32)run);
+        } else {
+          u32* dst = (u32*)(machine->bus.ram + ram_offset);
+          spu_transfer_read_words(&machine->spu, dst, (u32)run);
+          for (u32 k = 0; k < (u32)run; k++) {
+            code_cache_note_dma_ram_write(
+                &machine->cache, &machine->bus,
+                (addr + k * 4u) & 0x00FFFFFFu);
+          }
+        }
+        addr = (addr + (u32)run * 4u) & 0x00FFFFFFu;
+        words += (u32)run;
+        i += run;
+        continue;
+      }
     }
 
     if (to_device) {
@@ -573,6 +617,7 @@ static void dma_run_spu(Machine* machine) {
 
     addr = (addr + 4u) & 0x00FFFFFFu;
     words++;
+    i++;
   }
   if (sync == 1 && !bus_error) {
     ch->madr = addr;

@@ -333,6 +333,10 @@ void spu_flush(Spu* spu);
 // DMA transfers move whole words through the internal current address.
 u32 spu_transfer_read_word(Spu* spu);
 void spu_transfer_write_word(Spu* spu, u32 value);
+// Bulk forms move contiguous runs with one copy inside each 512 KiB wrap
+// segment, preserving little-endian byte order and the transfer cursor.
+void spu_transfer_read_words(Spu* spu, u32* out, u32 words);
+void spu_transfer_write_words(Spu* spu, u32 const* in, u32 words);
 
 // The applied transfer mode, which gates DMA data movement.
 SpuTransferMode spu_transfer_mode(Spu const* spu);

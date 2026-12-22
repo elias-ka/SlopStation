@@ -1378,6 +1378,31 @@ static void configure_active_voice(Machine* machine) {
   machine->bus.immediate = false;
 }
 
+static void test_machine_host_audio_spu_irq() {
+  Arena* arena = arena_create(64 << 20);
+  AudioFrameCounter counter{};
+  SpuAudioSink sink{
+      .push = count_audio_frames,
+      .ctx = &counter,
+  };
+  Machine* machine = machine_create(arena, MachineConfig{.audio_sink = &sink});
+  configure_active_voice(machine);
+  machine_set_spu_clock(machine, SpuClock::Host);
+  (void)machine_run(machine, 100, false);
+  machine->irq_dirty = 0;
+  machine->bus.immediate = false;
+
+  machine_audio_sync(machine, 1);
+  check(machine->spu.irq, "host-clock sample tick latches the IRQ address");
+  check((machine->irq_dirty & MACHINE_IRQ_SPU) != 0,
+        "host-clock audio sync marks the SPU IRQ source dirty");
+  (void)machine_run(machine, 1, false);
+  check((machine->interrupts.status & (1u << INTERRUPTS_IRQ_SPU)) != 0,
+        "host-clock SPU IRQ reaches interrupt status");
+
+  arena_destroy(arena);
+}
+
 static void test_spu_active_scheduled() {
   Arena* sched_arena = arena_create(64 << 20);
   Arena* precise_arena = arena_create(64 << 20);
@@ -8997,6 +9022,7 @@ int main() {
   test_machine_host_clock();
   test_spu_idle_observable_events();
   test_spu_active_scheduled();
+  test_machine_host_audio_spu_irq();
   test_machine_run_dma();
   test_machine_run_watch();
   test_machine_run_immediate();

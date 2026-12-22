@@ -1207,6 +1207,10 @@ static bool run_raster() {
       {"textured 4bpp raw flat",
        make_triangle((u16)(PRIM_TEXTURED | PRIM_RAW), 0, (u16)(256 << 6), 128),
        ITERATIONS, TRI_PIXELS},
+      {"textured 8bpp semi flat",
+       make_triangle((u16)(PRIM_TEXTURED | PRIM_SEMI), (u16)(1u << 7),
+                     (u16)(256 << 6), 128),
+       ITERATIONS, TRI_PIXELS},
       {"textured 8bpp flat",
        make_triangle((u16)PRIM_TEXTURED, (u16)(1u << 7), (u16)(256 << 6), 128),
        ITERATIONS, TRI_PIXELS},
@@ -1228,6 +1232,10 @@ static bool run_raster() {
        SMALL_ITERATIONS, SMALL_TRI_PIXELS},
       {"gouraud small", make_triangle((u16)PRIM_GOURAUD, 0, 0, 128, 16),
        SMALL_ITERATIONS, SMALL_TRI_PIXELS},
+      {"textured gouraud small",
+       make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0, (u16)(256 << 6),
+                     128, 16),
+       SMALL_ITERATIONS / 4u, SMALL_TRI_PIXELS},
   };
 
   for (Case& item : cases) {
@@ -1258,6 +1266,40 @@ static bool run_raster() {
   std::println("raster {:>14}: {:.3f} s  {:.1f} Mrect/s  {:.1f} Mpx/s",
                "solid rect", seconds, (f64)ITERATIONS / seconds / 1'000'000.0,
                pixels / seconds / 1'000'000.0);
+
+  u32 const SMALL_RECTS = 200000;
+  struct RectCase {
+    char const* name;
+    RasterState state;
+    RasterPrim prim;
+  };
+  RasterPrim textured_rect{};
+  textured_rect.kind = PrimKind::Rect;
+  textured_rect.flags = (u16)PRIM_TEXTURED;
+  textured_rect.count = 1;
+  textured_rect.clut = (u16)(256 << 6);
+  textured_rect.size_x = 16;
+  textured_rect.size_y = 16;
+  textured_rect.verts[0] = {0, 0, 200, 40, 90, 0, 0};
+  RasterState state8 = state;
+  state8.tpage.value = 1u << 7;
+  RectCase rect_cases[] = {
+      {"4bpp rect", state, textured_rect},
+      {"8bpp rect", state8, textured_rect},
+  };
+  for (RectCase& item : rect_cases) {
+    u64 rstart = machine_profile_now_ns();
+    for (u32 i = 0; i < SMALL_RECTS; i++) {
+      raster_draw(vram, &item.state, &item.prim);
+    }
+    f64 rseconds =
+        (f64)(machine_profile_now_ns() - rstart) / 1'000'000'000.0;
+    f64 rpixels = (f64)SMALL_RECTS * 16.0 * 16.0;
+    std::println("raster {:>14}: {:.3f} s  {:.1f} Mrect/s  {:.1f} Mpx/s",
+                 item.name, rseconds,
+                 (f64)SMALL_RECTS / rseconds / 1'000'000.0,
+                 rpixels / rseconds / 1'000'000.0);
+  }
   return true;
 }
 

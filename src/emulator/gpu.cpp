@@ -787,6 +787,7 @@ static RasterState const* gpu_current_raster_state(Gpu* gpu) {
     state->area_bottom = gpu->draw_area_bottom;
     state->mask_set = gpu->mask_set ? 1 : 0;
     state->mask_check = gpu->mask_check ? 1 : 0;
+    state->scalar_reference = 0;
     gpu->raster_state_dirty = false;
   }
 

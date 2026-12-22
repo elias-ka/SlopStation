@@ -14,6 +14,7 @@
 #include "jit.h"
 #endif
 #include "log.h"
+#include "raster.h"
 #include "rsp.h"
 
 #include <cstdio>
@@ -8730,6 +8731,140 @@ static void test_machine_scheduled_integration() {
   arena_destroy(precise_arena);
 }
 
+static u32 raster_test_random(u32* state) {
+  u32 x = *state;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  *state = x;
+  return x;
+}
+
+static void test_raster_differential() {
+  Arena* arena = arena_create(16 << 20);
+  iz const vram_bytes = (iz)GPU_VRAM_PIXELS * (iz)sizeof(u16);
+  iz const tag_bytes = (iz)GPU_VRAM_PIXELS * (iz)sizeof(u16);
+  u16* ref_vram = push_array(arena, u16, GPU_VRAM_PIXELS);
+  u16* cand_vram = push_array(arena, u16, GPU_VRAM_PIXELS);
+  u16* ref_tags = push_array(arena, u16, GPU_VRAM_PIXELS);
+  u16* cand_tags = push_array(arena, u16, GPU_VRAM_PIXELS);
+  u32 rng = 0xC0FFEEu;
+  for (iz i = 0; i < GPU_VRAM_PIXELS; i++) {
+    u32 v = raster_test_random(&rng);
+    // Keep a meaningful mix of transparent, alpha-tagged, and opaque texels.
+    if ((v & 3u) == 0) {
+      v = 0;
+    }
+    ref_vram[i] = (u16)v;
+    ref_tags[i] = (u16)(i * 7u);
+  }
+  mem_copy(cand_vram, ref_vram, vram_bytes);
+  mem_copy(cand_tags, ref_tags, tag_bytes);
+
+  auto check_same = [&](char const* phase, u32 iteration) {
+    if (memcmp(ref_vram, cand_vram, (iz)vram_bytes) == 0 &&
+        memcmp(ref_tags, cand_tags, (iz)tag_bytes) == 0) {
+      return;
+    }
+    iz pixel = 0;
+    for (iz i = 0; i < GPU_VRAM_PIXELS; i++) {
+      if (ref_vram[i] != cand_vram[i]) {
+        pixel = i;
+        break;
+      }
+    }
+    std::println(stderr,
+                 "FAIL: raster differential {} iteration {} pixel {} "
+                 "ref {:04x} cand {:04x}",
+                 phase, iteration, pixel, ref_vram[pixel], cand_vram[pixel]);
+    std::abort();
+  };
+
+  for (u32 iteration = 0; iteration < 240; iteration++) {
+    RasterState base{};
+    base.tpage.value = raster_test_random(&rng);
+    base.tpage.dither = raster_test_random(&rng) & 1u;
+    base.tex_window.value = 0;
+    if ((raster_test_random(&rng) & 3u) == 0) {
+      base.tex_window.value = raster_test_random(&rng) & 0xFFFFu;
+    }
+    base.offset_x = (s32)(raster_test_random(&rng) % 41u) - 20;
+    base.offset_y = (s32)(raster_test_random(&rng) % 41u) - 20;
+    base.area_left = 0;
+    base.area_top = 0;
+    base.area_right = (s32)(raster_test_random(&rng) % 320u) + 1;
+    base.area_bottom = (s32)(raster_test_random(&rng) % 280u) + 1;
+    base.mask_set = (u8)(raster_test_random(&rng) & 1u);
+    base.mask_check = (u8)(raster_test_random(&rng) & 1u);
+    base.dfe = (u8)(raster_test_random(&rng) & 1u);
+    base.interlace = (u8)(raster_test_random(&rng) & 3u);
+    base.field_bit = (u8)(raster_test_random(&rng) & 1u);
+    base.tag = (u16)raster_test_random(&rng);
+    bool use_tags = (raster_test_random(&rng) & 1u) != 0;
+    base.tags = use_tags ? ref_tags : nullptr;
+
+    RasterPrim prim{};
+    u32 kind = raster_test_random(&rng) % 10u;
+    if (kind < 6) {
+      prim.kind = PrimKind::Triangle;
+      prim.count = 3;
+    } else if (kind < 8) {
+      prim.kind = PrimKind::Quad;
+      prim.count = 4;
+    } else {
+      prim.kind = PrimKind::Rect;
+      prim.count = 1;
+    }
+    prim.flags = (u16)(raster_test_random(&rng) & 0x3Fu);
+    if (prim.kind == PrimKind::Rect) {
+      prim.flags &= (u16)(PRIM_TEXTURED | PRIM_RAW | PRIM_SEMI | PRIM_FLIP_X |
+                          PRIM_FLIP_Y);
+      prim.size_x = (u16)(raster_test_random(&rng) % 64u);
+      prim.size_y = (u16)(raster_test_random(&rng) % 64u);
+    }
+    prim.clut = (u16)raster_test_random(&rng);
+    prim.tpage = (u16)raster_test_random(&rng);
+    for (u32 i = 0; i < 4; i++) {
+      prim.verts[i] = {
+          (s32)(raster_test_random(&rng) % 360u) - 20,
+          (s32)(raster_test_random(&rng) % 320u) - 20,
+          (u8)raster_test_random(&rng),
+          (u8)raster_test_random(&rng),
+          (u8)raster_test_random(&rng),
+          (u8)raster_test_random(&rng),
+          (u8)raster_test_random(&rng),
+      };
+    }
+
+    RasterState ref_state = base;
+    ref_state.scalar_reference = 1;
+    RasterState cand_state = base;
+    cand_state.scalar_reference = 0;
+    ref_state.tags = use_tags ? ref_tags : nullptr;
+    cand_state.tags = use_tags ? cand_tags : nullptr;
+    raster_draw(ref_vram, &ref_state, &prim);
+    raster_draw(cand_vram, &cand_state, &prim);
+    check_same("primitive", iteration);
+
+    if ((iteration % 5u) == 0) {
+      s32 x0 = (s32)(raster_test_random(&rng) % 400u) - 40;
+      s32 y0 = (s32)(raster_test_random(&rng) % 320u) - 40;
+      s32 x1 = x0 + (s32)(raster_test_random(&rng) % 401u) - 200;
+      s32 y1 = y0 + (s32)(raster_test_random(&rng) % 301u) - 150;
+      u32 c0 = raster_test_random(&rng);
+      u32 c1 = raster_test_random(&rng);
+      bool gouraud = (raster_test_random(&rng) & 1u) != 0;
+      bool semi = (raster_test_random(&rng) & 1u) != 0;
+      raster_draw_line(ref_vram, &ref_state, x0, y0, x1, y1, c0, c1, gouraud,
+                       semi);
+      raster_draw_line(cand_vram, &cand_state, x0, y0, x1, y1, c0, c1, gouraud,
+                       semi);
+      check_same("line", iteration);
+    }
+  }
+  arena_destroy(arena);
+}
+
 int main() {
   test_str();
   test_bit_field();
@@ -8845,6 +8980,7 @@ int main() {
   test_cdda_playback();
   test_cdrom_play_report();
   test_spu_cd_audio();
+  test_raster_differential();
   test_file_map();
   test_sio0_registers();
   test_memory_card_format();

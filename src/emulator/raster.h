@@ -55,6 +55,9 @@ struct RasterState {
   // unless tracing is enabled, so the rasterizer pays one branch per pixel.
   u16* tags;
   u16 tag;
+  // Differential-test selector: when set, render through the scalar reference
+  // formula instead of vector/fast paths. Always zero for normal GPU draws.
+  u8 scalar_reference;
 };
 
 enum class PrimKind : u8 {

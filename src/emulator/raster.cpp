@@ -199,6 +199,7 @@ struct SpanParams {
   // mapping a 5-bit texel channel to its 8-bit modulated value.
   u8 const* shade_lut{};
   bool raw;
+  bool scalar_reference;
   s64 u{};
   s64 v{};
   s64 du{};
@@ -854,7 +855,7 @@ static void write_span_untextured_t(SpanParams const& p) {
   bool mask_set = p.mask_set;
   u32 semi_mode = p.semi_mode;
 #if defined(_M_X64) || defined(__SSE2__)
-  if (!mask_check && !mask_set && !tag_dst) {
+  if (!p.scalar_reference && !mask_check && !mask_set && !tag_dst) {
     if constexpr (SemiMode == 0) {
       if constexpr (FlatMode == 1) {
         if (!dither) {
@@ -1187,7 +1188,7 @@ static void write_span_textured_t(SpanParams const& p) {
   }
 
 #if defined(_M_X64) || defined(__SSE2__)
-  if constexpr (Plain && !Flat && Depth == 2) {
+  if (!p.scalar_reference && Plain && !Flat && Depth == 2) {
     // Vectorize the per-pixel modulation for Gouraud textured spans: sample
     // eight texels in order, then shade all eight with SSE2. The texel sample
     // order (and therefore any VRAM feedback) matches the scalar walker.
@@ -1825,6 +1826,7 @@ static void draw_triangle_t(u16* vram, RasterState const* state,
       .semi_mode = semi_mode,
       .tex = tex,
       .raw = raw,
+      .scalar_reference = state->scalar_reference != 0,
       .tag = state->tag,
   };
 
@@ -1865,7 +1867,8 @@ static void draw_triangle_t(u16* vram, RasterState const* state,
   bool fast_fill = false;
   u16 fast_color = 0;
   if constexpr (flat_untextured) {
-    if (!semi && !span.mask_set && !span.mask_check && !state->tags) {
+    if (!state->scalar_reference && !semi && !span.mask_set &&
+        !span.mask_check && !state->tags) {
       fast_fill = true;
       fast_color =
           (u16)(((u32)tri.verts[0].r >> 3) | (((u32)tri.verts[0].g >> 3) << 5) |
@@ -1985,6 +1988,7 @@ static void draw_rect(u16* vram, RasterState const* state,
       .db = 0,
       .tex = tex,
       .raw = raw,
+      .scalar_reference = state->scalar_reference != 0,
       .tag = state->tag,
   };
 
@@ -2022,8 +2026,8 @@ static void draw_rect(u16* vram, RasterState const* state,
     }
   }
 
-  if (!textured && !semi && !span.mask_set && !span.mask_check &&
-      !state->tags) {
+  if (!state->scalar_reference && !textured && !semi && !span.mask_set &&
+      !span.mask_check && !state->tags) {
     u16 color = (u16)(((u32)prim->verts[0].r >> 3) |
                       (((u32)prim->verts[0].g >> 3) << 5) |
                       (((u32)prim->verts[0].b >> 3) << 10));
@@ -2036,7 +2040,8 @@ static void draw_rect(u16* vram, RasterState const* state,
     return;
   }
 
-  if (textured && !semi && !span.mask_set && !span.mask_check && !state->tags &&
+  if (!state->scalar_reference && textured && !semi && !span.mask_set &&
+      !span.mask_check && !state->tags &&
       !(tex.depth == 0 && clut_row_touched)) {
     bool window = tex.mask_x != 0 || tex.mask_y != 0 || tex.offset_x != 0 ||
                   tex.offset_y != 0;

@@ -9,7 +9,7 @@
 
 - [x] 2.1 Emit inline `Add`/`Sub`/`Addi` with native overflow checks and cold exception exits; verify PeterLemon `ADD/ADDI/SUB` tests, JaCzekanski CPU JIT tests, and random overflow/delay-slot differentials
 - [x] 2.2 Emit inline `Mult`/`Multu`/`Div`/`Divu` with exact HI/LO results, divide edge cases, and `muldiv_ready` latency; verify all thresholds, negative values, divide-by-zero, and `0x80000000/-1` against the helper/reference
-- [ ] 2.3 Emit inline `Cop0` data moves/RFE where block rules allow, preserving SR/CAUSE writable bits, PRID constant behavior, `irq_pending`, and block-end mode changes; verify CPU/COP0 test suites
+- [x] 2.3 Emit inline `Cop0` data moves/RFE where block rules allow, preserving SR/CAUSE writable bits, PRID constant behavior, `irq_pending`, and block-end mode changes; verify CPU/COP0 test suites
 
 ## 3. Inline unaligned memory operations
 

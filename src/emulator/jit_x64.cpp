@@ -243,8 +243,17 @@ void slow_pc_mark(JitContext* jit, u32 pc) {
   jit->slow_pc_count++;
 }
 
-bool can_inline(BlockOp op) {
-  switch (op) {
+bool can_inline(CachedOp const* op) {
+  BlockOp const id = (BlockOp)op->id;
+  if (id == BlockOp::Cop0) {
+    // Inline the data moves and RFE. Rare BC0/unknown encodings keep the
+    // checked helper path so exception and branch semantics stay exact.
+    if (op->rs == 0 || op->rs == 4) {
+      return true;
+    }
+    return op->rs == 16 && op->funct == 0x10;
+  }
+  switch (id) {
   case BlockOp::Nop:
   case BlockOp::Sll:
   case BlockOp::Srl:
@@ -1211,6 +1220,7 @@ static bool block_op_uses_gpr_cache(BlockOp id) {
   case BlockOp::Ori:
   case BlockOp::Xori:
   case BlockOp::Lui:
+  case BlockOp::Cop0:
   case BlockOp::Cop2:
     return true;
   default:
@@ -1466,6 +1476,22 @@ static void emit_cached_checked_immediate(JitEncoder& a, CachedOp const* op,
   cache_write(a, &emit->cache, op->rt, x86::eax, keep);
 }
 
+static void emit_refresh_irq_pending(JitEncoder& a) {
+  asmjit::Label done = a.new_label();
+  a.mov(x86::eax,
+        x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
+  a.xor_(x86::edx, x86::edx);
+  a.test(x86::eax, asmjit::imm(SR_IEC));
+  a.jz(done);
+  a.and_(x86::eax,
+         asmjit::imm(CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2));
+  a.mov(x86::edx,
+        x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_CAUSE * 4));
+  a.and_(x86::edx, x86::eax);
+  a.bind(done);
+  a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), x86::edx);
+}
+
 void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
                  asmjit::Label epilogue, JitEmitState* emit, bool patch,
                  bool slow_pc, u32 index) {
@@ -1568,6 +1594,55 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     bool keep = (emit->future_reads[index] & (1u << op->rt)) != 0;
     a.mov(x86::eax, asmjit::imm(op->aux << 16));
     cache_write(a, &emit->cache, op->rt, x86::eax, keep);
+    break;
+  }
+  case BlockOp::Cop0: {
+    u32 const rs = (u32)op->rs;
+    u32 const rd = (u32)op->rd;
+    if (rs == 0) {
+      if (rd == COP0_PRID) {
+        a.mov(x86::eax, asmjit::imm(CPU_PRID_VALUE));
+      } else {
+        a.mov(x86::eax,
+              x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + rd * 4u));
+      }
+      bool keep = (emit->future_reads[index] & (1u << op->rt)) != 0;
+      cache_write(a, &emit->cache, op->rt, x86::eax, keep);
+    } else if (rs == 4) {
+      if (rd != COP0_PRID) {
+        cache_read(a, &emit->cache, op->rt, x86::eax);
+        if (rd == COP0_CAUSE) {
+          a.mov(x86::ecx,
+                x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) +
+                                                  COP0_CAUSE * 4u));
+          a.and_(x86::ecx, asmjit::imm(~(CAUSE_IP0 | CAUSE_IP1)));
+          a.and_(x86::eax, asmjit::imm(CAUSE_IP0 | CAUSE_IP1));
+          a.or_(x86::ecx, x86::eax);
+          a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) +
+                                                COP0_CAUSE * 4u),
+                x86::ecx);
+          emit_refresh_irq_pending(a);
+        } else {
+          a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + rd * 4u),
+                x86::eax);
+          if (rd == COP0_SR) {
+            emit_refresh_irq_pending(a);
+          }
+        }
+      }
+    } else {
+      // RFE: current -> previous, previous -> old, old cleared.
+      a.mov(x86::eax,
+            x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4u));
+      a.mov(x86::ecx, x86::eax);
+      a.and_(x86::eax, asmjit::imm(~0xFu));
+      a.shr(x86::ecx, asmjit::imm(2));
+      a.and_(x86::ecx, asmjit::imm(0xFu));
+      a.or_(x86::eax, x86::ecx);
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4u),
+            x86::eax);
+      emit_refresh_irq_pending(a);
+    }
     break;
   }
   case BlockOp::Cop2: {
@@ -2153,7 +2228,7 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
       prev_delayed_load = (prev->flags & BLOCK_OP_LOADS) != 0 &&
                           prev->load_mode == BLOCK_LOAD_DELAYED;
     }
-    bool inlinable = can_inline((BlockOp)op->id) && !prev_delayed_load;
+    bool inlinable = can_inline(op) && !prev_delayed_load;
     emit->inlined[i] = inlinable;
 
     if (i == 0 && inlinable) {

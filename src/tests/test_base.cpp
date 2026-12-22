@@ -1746,6 +1746,7 @@ static bool cpu_state_same(Cpu const* a, Cpu const* b) {
          a->lo == b->lo && a->pc == b->pc && a->next_pc == b->next_pc &&
          a->current_pc == b->current_pc && a->cycles_total == b->cycles_total &&
          a->muldiv_ready == b->muldiv_ready &&
+         a->irq_pending == b->irq_pending &&
          a->pending_load.valid == b->pending_load.valid &&
          (!a->pending_load.valid ||
           (a->pending_load.reg == b->pending_load.reg &&
@@ -3926,6 +3927,78 @@ static void test_jit_helper_chain_differential() {
   check_cpu_same(&jit_cpu, &machine->cpu,
                  "helper chained blocks match single-step");
   check(stored == 10000u, "helper chained loop runs every iteration");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_cop0_differential() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "COp0 differential JIT created");
+
+  auto run_case = [&](u32 pc, u32 sr, u32 cause, char const* label) {
+    CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+    check(block != nullptr, label);
+    void* entry = cache->jit->compile(cache->jit->ctx, bus, block);
+    check(entry != nullptr, label);
+    auto prepare = [&]() {
+      reset_cpu_for_program(machine, pc);
+      machine->cpu.cop0[COP0_SR] = sr;
+      machine->cpu.cop0[COP0_CAUSE] = cause;
+      machine->cpu.irq_pending = 0;
+    };
+    prepare();
+    cache->jit->bind(cache->jit->ctx, bus);
+    u32 const jit_cycles = ((u32 (*)(Cpu*, Bus*, CodeCache*, u64))entry)(
+        &machine->cpu, bus, cache, 0);
+    cache->jit->unbind(cache->jit->ctx);
+    Cpu const jit_cpu = machine->cpu;
+    prepare();
+    u32 const block_cycles = cpu_run_block(&machine->cpu, bus, block);
+    check_cpu_same(&jit_cpu, &machine->cpu, label);
+    check(jit_cycles == block_cycles, label);
+  };
+
+  u32 const cause_pc = 0x00180000;
+  bus_write32(bus, cause_pc + 0, 0x3C08FFFF);  // lui t0, 0xFFFF
+  bus_write32(bus, cause_pc + 4, 0x3508FFFF);  // ori t0, t0, 0xFFFF
+  bus_write32(bus, cause_pc + 8, 0x40886800);  // mtc0 t0, CAUSE
+  bus_write32(bus, cause_pc + 12, 0x40096800); // mfc0 t1, CAUSE
+  bus_write32(bus, cause_pc + 16,
+              0x08000000u | ((cause_pc >> 2) & 0x03FFFFFFu));
+  bus_write32(bus, cause_pc + 20, 0);
+  run_case(cause_pc, SR_IEC | CAUSE_IP0 | CAUSE_IP2, 0u,
+           "COp0 cause writable bits match");
+  check(machine->cpu.gpr[9] == (CAUSE_IP0 | CAUSE_IP1),
+        "COp0 CAUSE write masks pending lines");
+  check(machine->cpu.irq_pending == CAUSE_IP0,
+        "COp0 CAUSE write refreshes irq_pending");
+
+  u32 const prid_pc = 0x00180080;
+  bus_write32(bus, prid_pc + 0, 0x400A7800); // mfc0 t2, PRID
+  bus_write32(bus, prid_pc + 4,
+              0x08000000u | ((prid_pc >> 2) & 0x03FFFFFFu));
+  bus_write32(bus, prid_pc + 8, 0);
+  run_case(prid_pc, 0, 0, "COp0 PRID constant matches");
+  check(machine->cpu.gpr[10] == CPU_PRID_VALUE, "COp0 PRID constant value");
+
+  u32 const sr_pc = 0x00180100;
+  bus_write32(bus, sr_pc + 0, 0x24080101); // addiu t0, zero, 0x101
+  bus_write32(bus, sr_pc + 4, 0x40886000); // mtc0 t0, SR
+  run_case(sr_pc, 0, CAUSE_IP0 | CAUSE_IP2, "COp0 SR write matches");
+  check(machine->cpu.cop0[COP0_SR] == 0x101u, "COp0 SR write value");
+  check(machine->cpu.irq_pending == CAUSE_IP0,
+        "COp0 SR write refreshes irq_pending");
+
+  u32 const rfe_pc = 0x00180140;
+  bus_write32(bus, rfe_pc, 0x42000010); // rfe
+  run_case(rfe_pc, 0x105, CAUSE_IP0, "COp0 RFE matches");
+  check(machine->cpu.cop0[COP0_SR] == 0x101u, "COp0 RFE shifts SR bits");
+  check(machine->cpu.irq_pending == CAUSE_IP0,
+        "COp0 RFE refreshes irq_pending");
 
   arena_destroy(arena);
 }
@@ -10181,6 +10254,7 @@ int main() {
   test_jit_chain_differential();
   test_jit_helper_chain_differential();
   test_jit_muldiv_differential();
+  test_jit_cop0_differential();
   test_jit_mixed_codegen_differential();
   test_bios_block_differential();
 #endif

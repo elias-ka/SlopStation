@@ -126,6 +126,11 @@ struct RasterPrim {
 // allocates nothing and writes directly into VRAM.
 void raster_draw(u16* vram, RasterState const* state, RasterPrim const* prim);
 
+// Test hooks for the raster arithmetic differential checks: exact
+// reciprocal-multiply division and floor-quotient edge setup.
+s64 raster_test_exact_div(s64 num, s32 denom);
+void raster_test_floor_divmod(s64 num, s32 denom, s32* q, s32* rem);
+
 // Renders one line segment with the drawing offset and inclusive drawing-area
 // clip applied. Colors are 0x00BBGGRR. ps1_docs/gpu/render-line-commands.md
 void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,

@@ -5,6 +5,9 @@
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #endif
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 // The rasterizer targets the hardware frame buffer directly.
 // ps1_docs/gpu/video-memory-vram.md
@@ -73,7 +76,25 @@ struct ScanEdge {
   bool upper;
 };
 
+inline constexpr s32 RASTER_S32_MIN = (s32)0x80000000u;
+inline constexpr s32 RASTER_S32_MAX = (s32)0x7FFFFFFFu;
+
 static inline void floor_divmod(s64 num, s32 den, s32* q, s32* rem) {
+  // Edge coordinates are validated to a 1023x511 span before setup, so the
+  // interpolated numerator fits 32-bit; keep the checked 64-bit fallback for
+  // any future caller that reaches outside that bound.
+  if (num >= (s64)RASTER_S32_MIN && num <= (s64)RASTER_S32_MAX) {
+    s32 n = (s32)num;
+    s32 quotient = n / den;
+    s32 remainder = n % den;
+    if (remainder < 0) {
+      remainder += den;
+      quotient--;
+    }
+    *q = quotient;
+    *rem = remainder;
+    return;
+  }
   s64 quotient = num / den;
   s64 remainder = num % den;
   if (remainder < 0) {
@@ -82,6 +103,65 @@ static inline void floor_divmod(s64 num, s32 den, s32* q, s32* rem) {
   }
   *q = (s32)quotient;
   *rem = (s32)remainder;
+}
+
+// Exact reciprocal-multiply division for the fixed denominator shared by all
+// triangle gradients. The original signed `/` remains the fallback for inputs
+// outside the proven range or hosts without a 64x64->128 multiply.
+struct ExactDiv {
+  s32 denom;
+  u32 abs_denom;
+  u64 magic;
+  bool negative;
+};
+
+static inline u64 mul_hi_u64(u64 a, u64 b) {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+  return __umulh(a, b);
+#elif defined(__SIZEOF_INT128__)
+  return (u64)(((__uint128_t)a * (__uint128_t)b) >> 64);
+#else
+  (void)a;
+  (void)b;
+  return 0;
+#endif
+}
+
+static inline ExactDiv make_exact_div(s32 denom) {
+  ExactDiv div{};
+  div.denom = denom;
+  div.negative = denom < 0;
+  u32 abs_denom = (u32)(denom < 0 ? -denom : denom);
+  div.abs_denom = abs_denom;
+  if (abs_denom > 1) {
+    div.magic = ~(u64)0 / (u64)abs_denom + 1u;
+  }
+  return div;
+}
+
+static inline s64 exact_div_trunc(ExactDiv const& div, s64 num) {
+#if (defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))) ||           \
+    defined(__SIZEOF_INT128__)
+  // Reachable triangle gradient/plane numerators are well below 2^62.
+  constexpr s64 SAFE_LIMIT = (s64)1 << 62;
+  if (num > -SAFE_LIMIT && num < SAFE_LIMIT && div.abs_denom != 0) {
+    bool neg = (num < 0) != div.negative;
+    u64 mag = num < 0 ? (u64)(-(num + 1)) + 1u : (u64)num;
+    u64 q;
+    if (div.abs_denom == 1) {
+      q = mag;
+    } else {
+      q = mul_hi_u64(mag, div.magic);
+      u64 const prod = q * (u64)div.abs_denom;
+      if (prod > mag) {
+        q--;
+      }
+    }
+    s64 signed_q = (s64)q;
+    return neg ? -signed_q : signed_q;
+  }
+#endif
+  return num / (s64)div.denom;
 }
 
 static void setup_scan_edge(RasterVertexEx const& a, RasterVertexEx const& b,
@@ -200,6 +280,10 @@ struct SpanParams {
   u8 const* shade_lut{};
   bool raw;
   bool scalar_reference;
+  // False when the primitive's destination bounding box overlaps the texture
+  // or live-CLUT rows it samples, so 4bpp/8bpp Gouraud spans stay scalar and
+  // preserve per-write VRAM feedback ordering.
+  bool gouraud_vector_ok{true};
   s64 u{};
   s64 v{};
   s64 du{};
@@ -207,6 +291,8 @@ struct SpanParams {
   u16* tag_dst{};
   u16 tag;
 };
+
+using SpanWriter = void (*)(SpanParams const&);
 
 static inline s32 clamp_s32(s32 value, s32 lo, s32 hi) {
   return value < lo ? lo : (value > hi ? hi : value);
@@ -313,6 +399,34 @@ static inline u32 sample_index_8bpp(TextureInfo const& tex, s32 u, s32 v) {
   return (u32)row[byte_off];
 }
 
+// Palette-index sampling paired with the halfword VRAM address read, for
+// destination-feedback detection in the vectorized palette span walkers.
+template <u32 Depth, bool Window>
+static inline u32 sample_index_with_addr(TextureInfo const& tex, s32 u, s32 v,
+                                         u32* read_addr) {
+  s32 x = u & 0xFF;
+  s32 y = v & 0xFF;
+  if constexpr (Window) {
+    x = (s32)(((u32)x & tex.mask_u) | tex.or_u);
+    y = (s32)(((u32)y & tex.mask_v) | tex.or_v);
+  }
+  s32 ty = (tex.page_y + y) & (RASTER_HEIGHT - 1);
+  u8 const* row = (u8 const*)(tex.vram + (iz)ty * RASTER_WIDTH);
+  s32 byte_off;
+  if constexpr (Depth == 0) {
+    byte_off = (2 * tex.page_x + (x >> 1)) & (2 * RASTER_WIDTH - 1);
+  } else {
+    byte_off = (2 * tex.page_x + x) & (2 * RASTER_WIDTH - 1);
+  }
+  *read_addr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
+  u8 byte = row[byte_off];
+  if constexpr (Depth == 0) {
+    return (x & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xFu);
+  } else {
+    return (u32)byte;
+  }
+}
+
 // Like the texel samplers, but also reports the VRAM halfword addresses read
 // for the texture word and (when applicable) the live CLUT entry. The
 // vectorized Gouraud path uses them to detect same-batch destination feedback.
@@ -330,31 +444,87 @@ sample_texel_with_addr(TextureInfo const& tex, u16 const* clut, s32 u, s32 v,
   u32 caddr = 0xFFFFFFFFu;
   u16 texel;
   if constexpr (Depth == 0) {
-    s32 tx = (tex.page_x + (u >> 2)) & (RASTER_WIDTH - 1);
     s32 ty = (tex.page_y + v) & (RASTER_HEIGHT - 1);
-    taddr = (u32)((iz)ty * RASTER_WIDTH + tx);
-    u16 word = tex.vram[taddr];
-    u32 index = (u32)(word >> ((u & 3) * 4)) & 0xFu;
+    u8 const* row = (u8 const*)(tex.vram + (iz)ty * RASTER_WIDTH);
+    s32 byte_off = (2 * tex.page_x + (u >> 1)) & (2 * RASTER_WIDTH - 1);
+    taddr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
+    u8 byte = row[byte_off];
+    u32 index = (u & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xF);
     texel = clut[index];
   } else if constexpr (Depth == 1) {
-    s32 tx = (tex.page_x + (u >> 1)) & (RASTER_WIDTH - 1);
     s32 ty = (tex.page_y + v) & (RASTER_HEIGHT - 1);
-    taddr = (u32)((iz)ty * RASTER_WIDTH + tx);
-    u16 word = tex.vram[taddr];
-    u32 index = (word >> ((u & 1) * 8)) & 0xFFu;
+    u8 const* row = (u8 const*)(tex.vram + (iz)ty * RASTER_WIDTH);
+    s32 byte_off = (2 * tex.page_x + u) & (2 * RASTER_WIDTH - 1);
+    taddr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
+    u32 index = (u32)row[byte_off];
     s32 cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
     s32 cy = tex.clut_y & (RASTER_HEIGHT - 1);
     caddr = (u32)((iz)cy * RASTER_WIDTH + cx);
     texel = tex.vram[caddr];
   } else {
-    s32 tx = (tex.page_x + u) & (RASTER_WIDTH - 1);
     s32 ty = (tex.page_y + v) & (RASTER_HEIGHT - 1);
+    s32 tx = (tex.page_x + u) & (RASTER_WIDTH - 1);
     taddr = (u32)((iz)ty * RASTER_WIDTH + tx);
     texel = tex.vram[taddr];
   }
   *read_tex_addr = taddr;
   *read_clut_addr = caddr;
   return texel;
+}
+
+static inline bool page_x_overlaps(s32 left, s32 count, s32 page_x,
+                                   s32 width) {
+  s32 const dst_end = left + count;
+  s32 const page_end = page_x + width;
+  if (page_end <= RASTER_WIDTH) {
+    return left < page_end && page_x < dst_end;
+  }
+  // A page near the right edge wraps to x = 0 in the 1024-column VRAM row.
+  return left < RASTER_WIDTH && page_x < dst_end
+             ? true
+             : left < (page_end - RASTER_WIDTH);
+}
+
+template <u32 Depth>
+static inline bool span_feedback_possible(TextureInfo const& tex, s32 y, s32 x,
+                                          s32 count) {
+  constexpr s32 page_halfwords = Depth == 0 ? 64 : (Depth == 1 ? 128 : 256);
+  bool const texture_row = y >= tex.page_y && y < tex.page_y + 256;
+  if (texture_row &&
+      page_x_overlaps(x, count, tex.page_x, page_halfwords)) {
+    return true;
+  }
+  if constexpr (Depth == 1) {
+    if (y == (tex.clut_y & (RASTER_HEIGHT - 1)) &&
+        page_x_overlaps(x, count, tex.clut_x, 256)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <u32 Depth>
+static inline bool rect_feedback_possible(TextureInfo const& tex, s32 x_begin,
+                                          s32 x_end, s32 y_begin,
+                                          s32 y_end) {
+  constexpr s32 page_halfwords = Depth == 0 ? 64 : (Depth == 1 ? 128 : 256);
+  s32 const count = x_end - x_begin + 1;
+  if (count <= 0 || y_begin > y_end) {
+    return false;
+  }
+  bool const texture_rows = y_begin < tex.page_y + 256 && y_end >= tex.page_y;
+  if (texture_rows &&
+      page_x_overlaps(x_begin, count, tex.page_x, page_halfwords)) {
+    return true;
+  }
+  if constexpr (Depth == 1) {
+    s32 const clut_row = tex.clut_y & (RASTER_HEIGHT - 1);
+    if (y_begin <= clut_row && y_end >= clut_row &&
+        page_x_overlaps(x_begin, count, tex.clut_x, 256)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static inline u32 shade_channel5(u32 texel5, u32 color8) {
@@ -472,17 +642,17 @@ static inline s32 edge_function(RasterVertexEx const& a,
 }
 
 static s32 gradient_x(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
-                      s32 denom) {
+                      ExactDiv const& div) {
   s64 num =
       (s64)(a0 - a2) * (v[1].y - v[2].y) - (s64)(a1 - a2) * (v[0].y - v[2].y);
-  return (s32)((num * 256) / denom);
+  return (s32)exact_div_trunc(div, num * 256);
 }
 
 static s32 gradient_y(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
-                      s32 denom) {
+                      ExactDiv const& div) {
   s64 num =
       (s64)(a1 - a2) * (v[0].x - v[2].x) - (s64)(a0 - a2) * (v[1].x - v[2].x);
-  return (s32)((num * 256) / denom);
+  return (s32)exact_div_trunc(div, num * 256);
 }
 
 // 16.16 texture-coordinate gradient per pixel. Narrowing to 16.16 before the
@@ -499,15 +669,16 @@ static s64 plane_numerator_y(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v) {
          (s64)(a0 - a2) * (v[1].x - v[2].x);
 }
 
-static s64 texture_gradient(s64 num, s32 denom) {
-  return (num * 65536) / denom;
+static s64 texture_gradient(s64 num, ExactDiv const& div) {
+  return exact_div_trunc(div, num * 65536);
 }
 
 // Exact 16.16 value of the plane at (x, y), without the gradient truncation.
-static s64 plane_value_exact(s32 base, s64 num_x, s64 num_y, s32 denom, s32 x,
-                             s32 y, s32 ax, s32 ay) {
-  s64 whole = (s64)base * denom + num_x * (s64)(x - ax) + num_y * (s64)(y - ay);
-  return (whole * 65536) / denom;
+static s64 plane_value_exact(s32 base, s64 num_x, s64 num_y, ExactDiv const& div,
+                             s32 x, s32 y, s32 ax, s32 ay) {
+  s64 whole = (s64)base * div.denom + num_x * (s64)(x - ax) +
+              num_y * (s64)(y - ay);
+  return exact_div_trunc(div, whole * 65536);
 }
 
 template <bool Textured, bool Gouraud>
@@ -531,17 +702,18 @@ static bool setup_triangle(RasterState const* state, RasterPrim const* prim,
   if (tri->denom == 0) {
     return false;
   }
+  ExactDiv const div = make_exact_div(tri->denom);
 
   // Color gradients are only consumed by Gouraud triangles and texture
   // gradients only by textured ones; the policy is fixed per primitive, so
   // skip the divisions the primitive will never read.
   if constexpr (Gouraud) {
-    tri->gr_dx = gradient_x(v[0].r, v[1].r, v[2].r, v, tri->denom);
-    tri->gg_dx = gradient_x(v[0].g, v[1].g, v[2].g, v, tri->denom);
-    tri->gb_dx = gradient_x(v[0].b, v[1].b, v[2].b, v, tri->denom);
-    tri->gr_dy = gradient_y(v[0].r, v[1].r, v[2].r, v, tri->denom);
-    tri->gg_dy = gradient_y(v[0].g, v[1].g, v[2].g, v, tri->denom);
-    tri->gb_dy = gradient_y(v[0].b, v[1].b, v[2].b, v, tri->denom);
+    tri->gr_dx = gradient_x(v[0].r, v[1].r, v[2].r, v, div);
+    tri->gg_dx = gradient_x(v[0].g, v[1].g, v[2].g, v, div);
+    tri->gb_dx = gradient_x(v[0].b, v[1].b, v[2].b, v, div);
+    tri->gr_dy = gradient_y(v[0].r, v[1].r, v[2].r, v, div);
+    tri->gg_dy = gradient_y(v[0].g, v[1].g, v[2].g, v, div);
+    tri->gb_dy = gradient_y(v[0].b, v[1].b, v[2].b, v, div);
   }
 
   tri->x_min = min_s32(v[0].x, min_s32(v[1].x, v[2].x));
@@ -551,14 +723,14 @@ static bool setup_triangle(RasterState const* state, RasterPrim const* prim,
     s64 u_ny = plane_numerator_y(v[0].u, v[1].u, v[2].u, v);
     s64 v_nx = plane_numerator_x(v[0].v, v[1].v, v[2].v, v);
     s64 v_ny = plane_numerator_y(v[0].v, v[1].v, v[2].v, v);
-    tri->gu_dx = texture_gradient(u_nx, tri->denom);
-    tri->gu_dy = texture_gradient(u_ny, tri->denom);
-    tri->gv_dx = texture_gradient(v_nx, tri->denom);
-    tri->gv_dy = texture_gradient(v_ny, tri->denom);
-    tri->gu_origin = plane_value_exact(v[0].u, u_nx, u_ny, tri->denom,
-                                       tri->x_min, tri->y_min, v[0].x, v[0].y);
-    tri->gv_origin = plane_value_exact(v[0].v, v_nx, v_ny, tri->denom,
-                                       tri->x_min, tri->y_min, v[0].x, v[0].y);
+    tri->gu_dx = texture_gradient(u_nx, div);
+    tri->gu_dy = texture_gradient(u_ny, div);
+    tri->gv_dx = texture_gradient(v_nx, div);
+    tri->gv_dy = texture_gradient(v_ny, div);
+    tri->gu_origin = plane_value_exact(v[0].u, u_nx, u_ny, div, tri->x_min,
+                                       tri->y_min, v[0].x, v[0].y);
+    tri->gv_origin = plane_value_exact(v[0].v, v_nx, v_ny, div, tri->x_min,
+                                       tri->y_min, v[0].x, v[0].y);
   }
   return true;
 }
@@ -624,6 +796,27 @@ static u16 blend_semi(u16 back, u16 front, u32 mode) {
   return (u16)(r | (g << 5) | (b << 10));
 }
 
+static inline void write_palette_semi_pixel(u16* dst, u32 entry, bool semi_flag,
+                                            u32 semi_mode, bool mask_check,
+                                            bool mask_set) {
+  if ((entry & 0x10000u) != 0) {
+    return;
+  }
+  bool apply_semi = semi_flag && (entry & 0x8000u) != 0;
+  u16 front = (u16)(entry & 0x7FFFu);
+  u16 back = dst[0];
+  u16 out = apply_semi ? blend_semi(back, front, semi_mode) : front;
+  if (mask_check) {
+    out = (back & 0x8000) ? back : out;
+  }
+  if (mask_set) {
+    out |= 0x8000;
+  } else {
+    out |= (u16)(entry & 0x8000u);
+  }
+  dst[0] = out;
+}
+
 #if defined(_M_X64) || defined(__SSE2__)
 template <int Mode>
 static inline __m128i blend_semi_vec(__m128i back, __m128i front) {
@@ -657,6 +850,20 @@ static inline __m128i blend_semi_vec(__m128i back, __m128i front) {
   }
   return _mm_or_si128(
       r, _mm_or_si128(_mm_slli_epi16(g, 5), _mm_slli_epi16(b, 10)));
+}
+
+static inline __m128i blend_semi_vec_mode(__m128i back, __m128i front,
+                                          u32 mode) {
+  switch (mode & 3u) {
+  case 0:
+    return blend_semi_vec<0>(back, front);
+  case 1:
+    return blend_semi_vec<1>(back, front);
+  case 2:
+    return blend_semi_vec<2>(back, front);
+  default:
+    return blend_semi_vec<3>(back, front);
+  }
 }
 
 static inline __m128i clamp_color8_vec(__m128i lo, __m128i hi) {
@@ -811,10 +1018,16 @@ static void fill_span_solid_semi_sse2(u16* dst, s32 count, u16 color) {
 }
 #endif
 
-static inline void fill_span_solid(u16* dst, s32 count, u16 color) {
+static SLOP_FORCEINLINE void fill_span_solid(u16* dst, s32 count, u16 color) {
   s32 i = 0;
 #if defined(_M_X64) || defined(__SSE2__)
   __m128i fill = _mm_set1_epi16((short)color);
+  for (; i + 31 < count; i += 32) {
+    _mm_storeu_si128((__m128i*)(dst + i), fill);
+    _mm_storeu_si128((__m128i*)(dst + i + 8), fill);
+    _mm_storeu_si128((__m128i*)(dst + i + 16), fill);
+    _mm_storeu_si128((__m128i*)(dst + i + 24), fill);
+  }
   for (; i + 7 < count; i += 8) {
     _mm_storeu_si128((__m128i*)(dst + i), fill);
   }
@@ -967,45 +1180,43 @@ static void write_span_untextured_t(SpanParams const& p) {
   }
 }
 
-static void write_span_untextured(SpanParams const& p) {
+static SpanWriter select_span_untextured_writer(SpanParams const& p) {
   if (!p.mask_check && !p.mask_set && !p.tag_dst) {
     int semi = p.semi ? (int)(p.semi_mode & 3u) + 1 : 0;
-#define WRITE_UNTEXTURED(FlatMode, DitherMode)                                 \
+#define SELECT_UNTEXTURED(FlatMode, DitherMode)                                \
   switch (semi) {                                                              \
   case 0:                                                                      \
-    write_span_untextured_t<FlatMode, DitherMode, 0>(p);                       \
-    break;                                                                     \
+    return &write_span_untextured_t<FlatMode, DitherMode, 0>;                  \
   case 1:                                                                      \
-    write_span_untextured_t<FlatMode, DitherMode, 1>(p);                       \
-    break;                                                                     \
+    return &write_span_untextured_t<FlatMode, DitherMode, 1>;                  \
   case 2:                                                                      \
-    write_span_untextured_t<FlatMode, DitherMode, 2>(p);                       \
-    break;                                                                     \
+    return &write_span_untextured_t<FlatMode, DitherMode, 2>;                  \
   case 3:                                                                      \
-    write_span_untextured_t<FlatMode, DitherMode, 3>(p);                       \
-    break;                                                                     \
+    return &write_span_untextured_t<FlatMode, DitherMode, 3>;                  \
   default:                                                                     \
-    write_span_untextured_t<FlatMode, DitherMode, 4>(p);                       \
-    break;                                                                     \
+    return &write_span_untextured_t<FlatMode, DitherMode, 4>;                  \
   }
     if (p.flat && p.dither) {
-      WRITE_UNTEXTURED(1, 1)
+      SELECT_UNTEXTURED(1, 1)
     } else if (p.flat) {
-      WRITE_UNTEXTURED(1, 0)
+      SELECT_UNTEXTURED(1, 0)
     } else if (p.dither) {
-      WRITE_UNTEXTURED(0, 1)
+      SELECT_UNTEXTURED(0, 1)
     } else {
-      WRITE_UNTEXTURED(0, 0)
+      SELECT_UNTEXTURED(0, 0)
     }
-#undef WRITE_UNTEXTURED
-    return;
+#undef SELECT_UNTEXTURED
   }
-  write_span_untextured_t<-1, -1, -1>(p);
+  return &write_span_untextured_t<-1, -1, -1>;
+}
+
+static void write_span_untextured(SpanParams const& p) {
+  select_span_untextured_writer(p)(p);
 }
 
 template <u32 Depth, bool Plain, bool Flat, bool Window, int RawMode = -1,
           int SemiMode = -1, int DitherMode = -1, int MaskMode = -1,
-          int TagMode = -1>
+          int TagMode = -1, int VectorMode = -1>
 static void write_span_textured_t(SpanParams const& p) {
   // Load span fields into locals before the loop. Destination stores through
   // a pointer potentially read from `p` otherwise keep the compiler reloading
@@ -1038,16 +1249,125 @@ static void write_span_textured_t(SpanParams const& p) {
 
   if constexpr (Flat && (Depth == 0 || Depth == 1)) {
     if (palette != nullptr) {
-      s64 pu = p.u;
-      s64 pv = p.v;
-      for (s32 i = 0; i < count; i++) {
+      s32 start_i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+      if (!p.scalar_reference && Plain && !Window && du == (s64)1 << 16 &&
+          dv == 0 && (p.u & 0xFFFF) == 0 && (p.v & 0xFFFF) == 0) {
+        s32 uu0 = (s32)(p.u >> 16) & 0xFF;
+        s32 vv = (s32)(p.v >> 16) & 0xFF;
+        bool const no_wrap =
+            Depth == 0
+                ? (2 * tex.page_x + ((uu0 + count - 1) >> 1) < 2 * RASTER_WIDTH)
+                : (2 * tex.page_x + uu0 + count <= 2 * RASTER_WIDTH);
+        if (uu0 + count <= 256 && no_wrap) {
+          s32 ty = (tex.page_y + vv) & (RASTER_HEIGHT - 1);
+          u16 const* row = tex.vram + (iz)ty * RASTER_WIDTH;
+          s32 i = 0;
+          if constexpr (Depth == 0) {
+            u8 const* bytes = (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
+            if ((uu0 & 1) != 0 && count > 0) {
+              u32 entry = palette[(*bytes++) >> 4];
+              dst[0] = (entry & 0x10000u) ? dst[0] : (u16)entry;
+              i = 1;
+            }
+            for (; i + 1 < count; i += 2) {
+              u8 byte = *bytes++;
+              u32 e0 = palette[byte & 0xFu];
+              u32 e1 = palette[byte >> 4];
+              dst[i] = (e0 & 0x10000u) ? dst[i] : (u16)e0;
+              dst[i + 1] = (e1 & 0x10000u) ? dst[i + 1] : (u16)e1;
+            }
+            if (i < count) {
+              u32 entry = palette[(*bytes) & 0xFu];
+              dst[i] = (entry & 0x10000u) ? dst[i] : (u16)entry;
+            }
+          } else {
+            u8 const* bytes = (u8 const*)row + 2 * tex.page_x + uu0;
+            for (; i < count; i++) {
+              u32 entry = palette[*bytes++];
+              dst[i] = (entry & 0x10000u) ? dst[i] : (u16)entry;
+            }
+          }
+          return;
+        }
+      }
+      if (!p.scalar_reference && !Plain && semi_flag && !mask_check &&
+          !mask_set && !tag_on && count >= 8 && Depth == 0) {
+        u32 const stride = (u32)(dst - tex.vram);
+        s64 pu = p.u;
+        s64 pv = p.v;
+        s32 i = 0;
+        __m128i const alpha_mask = _mm_set1_epi16(-32768);
+        for (; i + 7 < count; i += 8) {
+          u32 entries[8];
+          s64 const batch_u = pu;
+          s64 const batch_v = pv;
+          bool feedback = false;
+          u32 const lo = stride + (u32)i;
+          for (s32 k = 0; k < 8; k++) {
+            u32 read_addr;
+            u32 const index = sample_index_with_addr<Depth, Window>(
+                tex, (s32)(pu >> 16), (s32)(pv >> 16), &read_addr);
+            entries[k] = palette[index];
+            feedback = feedback || ((read_addr - lo) < (u32)k);
+            pu += du;
+            pv += dv;
+          }
+          if (feedback) {
+            pu = batch_u;
+            pv = batch_v;
+            for (s32 k = 0; k < 8; k++) {
+              u32 dummy_addr;
+              u32 const index = sample_index_with_addr<Depth, Window>(
+                  tex, (s32)(pu >> 16), (s32)(pv >> 16), &dummy_addr);
+              write_palette_semi_pixel(dst + i + k, palette[index], semi_flag,
+                                       semi_mode, false, false);
+              pu += du;
+              pv += dv;
+            }
+            continue;
+          }
+          u16 color[8];
+          u16 active[8];
+          u16 semi_lane[8];
+          bool any = false;
+          for (s32 k = 0; k < 8; k++) {
+            u32 const entry = entries[k];
+            bool const act = (entry & 0x10000u) == 0;
+            active[k] = act ? (u16)0xFFFF : 0;
+            color[k] = (u16)entry;
+            semi_lane[k] =
+                (act && (entry & 0x8000u) != 0) ? (u16)0xFFFF : 0;
+            any = any || act;
+          }
+          if (any) {
+            __m128i front = _mm_loadu_si128((__m128i const*)color);
+            __m128i active_mask = _mm_loadu_si128((__m128i const*)active);
+            __m128i semi_mask = _mm_loadu_si128((__m128i const*)semi_lane);
+            __m128i back = _mm_loadu_si128((__m128i const*)(dst + i));
+            __m128i blended = blend_semi_vec_mode(back, front, semi_mode);
+            blended = _mm_or_si128(blended, _mm_and_si128(front, alpha_mask));
+            __m128i out =
+                _mm_or_si128(_mm_andnot_si128(semi_mask, front),
+                             _mm_and_si128(semi_mask, blended));
+            out = _mm_or_si128(_mm_andnot_si128(active_mask, back),
+                               _mm_and_si128(active_mask, out));
+            _mm_storeu_si128((__m128i*)(dst + i), out);
+          }
+        }
+        start_i = i;
+      }
+#endif
+      s64 su = p.u + (s64)start_i * du;
+      s64 sv = p.v + (s64)start_i * dv;
+      for (s32 i = start_i; i < count; i++) {
         u32 index;
         if constexpr (Depth == 0) {
           index =
-              sample_index_4bpp<Window>(tex, (s32)(pu >> 16), (s32)(pv >> 16));
+              sample_index_4bpp<Window>(tex, (s32)(su >> 16), (s32)(sv >> 16));
         } else {
           index =
-              sample_index_8bpp<Window>(tex, (s32)(pu >> 16), (s32)(pv >> 16));
+              sample_index_8bpp<Window>(tex, (s32)(su >> 16), (s32)(sv >> 16));
         }
         u32 entry = palette[index];
         if constexpr (Plain) {
@@ -1055,26 +1375,15 @@ static void write_span_textured_t(SpanParams const& p) {
           dst[i] = out;
         } else {
           if ((entry & 0x10000u) == 0) {
-            bool apply_semi = semi_flag && (entry & 0x8000u) != 0;
-            u16 front = (u16)(entry & 0x7FFFu);
-            u16 back = dst[i];
-            u16 out = apply_semi ? blend_semi(back, front, semi_mode) : front;
-            if (mask_check) {
-              out = (back & 0x8000) ? back : out;
-            }
-            if (mask_set) {
-              out |= 0x8000;
-            } else {
-              out |= (u16)(entry & 0x8000u);
-            }
-            dst[i] = out;
+            write_palette_semi_pixel(dst + i, entry, semi_flag, semi_mode,
+                                     mask_check, mask_set);
             if (tag_on) {
               tag_dst[i] = tag;
             }
           }
         }
-        pu += du;
-        pv += dv;
+        su += du;
+        sv += dv;
       }
       return;
     }
@@ -1097,9 +1406,96 @@ static void write_span_textured_t(SpanParams const& p) {
     // Raw or neutral modulation with no dither leaves the sampled texel color
     // untouched; copy it directly instead of expanding and re-packing it.
     if (!dither_flag && (raw_flag || neutral)) {
-      s64 su = p.u;
-      s64 sv = p.v;
-      for (s32 i = 0; i < count; i++) {
+      s32 start_i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+      if (!p.scalar_reference && !Plain && semi_flag && !mask_check &&
+          !mask_set && !tag_on && count >= 8) {
+        u32 const stride = (u32)(dst - tex.vram);
+        s64 su = p.u;
+        s64 sv = p.v;
+        s32 i = 0;
+        __m128i const zero = _mm_setzero_si128();
+        __m128i const alpha_mask = _mm_set1_epi16(-32768);
+        for (; i + 7 < count; i += 8) {
+          u16 texbuf[8];
+          s64 const batch_u = su;
+          s64 const batch_v = sv;
+          bool feedback = false;
+          u32 const lo = stride + (u32)i;
+          for (s32 k = 0; k < 8; k++) {
+            u32 read_tex;
+            u32 read_clut;
+            texbuf[k] = sample_texel_with_addr<Depth, Window>(
+                tex, clut, (s32)(su >> 16), (s32)(sv >> 16), &read_tex,
+                &read_clut);
+            if (k > 0 &&
+                ((read_tex >= lo && read_tex < lo + (u32)k) ||
+                 (Depth != 0 && read_clut >= lo && read_clut < lo + (u32)k))) {
+              feedback = true;
+            }
+            su += du;
+            sv += dv;
+          }
+          if (feedback) {
+            su = batch_u;
+            sv = batch_v;
+            for (s32 k = 0; k < 8; k++) {
+              u16 texel;
+              if constexpr (Depth == 0) {
+                texel = sample_texel_4bpp_cached<Window>(
+                    tex, clut, (s32)(su >> 16), (s32)(sv >> 16));
+              } else {
+                texel = sample_texel_depth<Depth, Window>(
+                    tex, (s32)(su >> 16), (s32)(sv >> 16));
+              }
+              if constexpr (Plain) {
+                dst[i + k] = texel != 0 ? texel : dst[i + k];
+              } else if (texel != 0) {
+                bool apply_semi = semi_flag && (texel & 0x8000) != 0;
+                u16 front = (u16)(texel & 0x7FFFu);
+                u16 back = dst[i + k];
+                u16 out =
+                    apply_semi ? blend_semi(back, front, semi_mode) : front;
+                out |= texel & 0x8000;
+                dst[i + k] = out;
+              }
+              su += du;
+              sv += dv;
+            }
+            continue;
+          }
+          __m128i t = _mm_loadu_si128((__m128i const*)texbuf);
+          __m128i active_mask = _mm_cmpeq_epi16(t, zero);
+          active_mask = _mm_xor_si128(active_mask, _mm_set1_epi16(-1));
+          bool const any =
+              _mm_movemask_epi8(active_mask) != 0;
+          if (any) {
+            __m128i back = _mm_loadu_si128((__m128i const*)(dst + i));
+            __m128i out_active = t;
+            if constexpr (!Plain) {
+              if (semi_flag) {
+                __m128i alpha_bits = _mm_and_si128(t, alpha_mask);
+                __m128i semi_lane =
+                    _mm_cmpeq_epi16(alpha_bits, alpha_mask);
+                semi_lane = _mm_and_si128(semi_lane, active_mask);
+                __m128i blended = blend_semi_vec_mode(back, t, semi_mode);
+                blended =
+                    _mm_or_si128(blended, _mm_and_si128(t, alpha_mask));
+                out_active = _mm_or_si128(_mm_andnot_si128(semi_lane, t),
+                                          _mm_and_si128(semi_lane, blended));
+              }
+            }
+            __m128i out = _mm_or_si128(_mm_andnot_si128(active_mask, back),
+                                       _mm_and_si128(active_mask, out_active));
+            _mm_storeu_si128((__m128i*)(dst + i), out);
+          }
+        }
+        start_i = i;
+      }
+#endif
+      s64 su = p.u + (s64)start_i * du;
+      s64 sv = p.v + (s64)start_i * dv;
+      for (s32 i = start_i; i < count; i++) {
         u16 texel;
         if constexpr (Depth == 0) {
           texel = sample_texel_4bpp_cached<Window>(tex, clut, (s32)(su >> 16),
@@ -1188,7 +1584,10 @@ static void write_span_textured_t(SpanParams const& p) {
   }
 
 #if defined(_M_X64) || defined(__SSE2__)
-  if (!p.scalar_reference && Plain && !Flat && Depth == 2) {
+  bool const vector_allowed =
+      VectorMode >= 0 ? (VectorMode != 0)
+                      : (Depth == 2 ? true : p.gouraud_vector_ok);
+  if (!p.scalar_reference && Plain && !Flat && vector_allowed) {
     // Vectorize the per-pixel modulation for Gouraud textured spans: sample
     // eight texels in order, then shade all eight with SSE2. The texel sample
     // order (and therefore any VRAM feedback) matches the scalar walker.
@@ -1215,6 +1614,23 @@ static void write_span_textured_t(SpanParams const& p) {
       __m128i const m31 = _mm_set1_epi16(31);
       __m128i const alpha_mask = _mm_set1_epi16(-32768);
       __m128i const zero = _mm_setzero_si128();
+      u32 const dst_base = (u32)(dst - tex.vram);
+      bool const track_feedback =
+          Depth == 2 && span_feedback_possible<Depth>(tex, p.y, p.x, p.count);
+      bool const fast_u = !Window && !track_feedback &&
+                          du == ((s64)1 << 16) && dv == 0 &&
+                          (p.u & 0xFFFF) == 0 && (p.v & 0xFFFF) == 0;
+      u16 const* fast_row = nullptr;
+      u16 const* fast_clut_row = nullptr;
+      if (fast_u) {
+        s32 const vv = (s32)(p.v >> 16) & 0xFF;
+        s32 const ty = (tex.page_y + vv) & (RASTER_HEIGHT - 1);
+        fast_row = tex.vram + (iz)ty * RASTER_WIDTH;
+        if constexpr (Depth == 1) {
+          s32 const cy = tex.clut_y & (RASTER_HEIGHT - 1);
+          fast_clut_row = tex.vram + (iz)cy * RASTER_WIDTH;
+        }
+      }
       for (; i + 7 < count; i += 8) {
         u16 texbuf[8];
         s64 const batch_u = u;
@@ -1222,23 +1638,65 @@ static void write_span_textured_t(SpanParams const& p) {
         s32 const batch_r = rr;
         s32 const batch_g = gg;
         s32 const batch_b = bb;
-        u32 const dest_base = (u32)(dst - tex.vram) + (u32)i;
+        u32 const lo = dst_base + (u32)i;
         bool feedback = false;
-        for (s32 k = 0; k < 8; k++) {
-          u32 read_tex;
-          u32 read_clut;
-          texbuf[k] = sample_texel_with_addr<Depth, Window>(
-              tex, clut, (s32)(u >> 16), (s32)(v >> 16), &read_tex, &read_clut);
-          if (k > 0) {
-            u32 const lo = dest_base;
-            u32 const hi = lo + (u32)k;
-            if ((read_tex >= lo && read_tex < hi) ||
-                (Depth != 0 && read_clut >= lo && read_clut < hi)) {
-              feedback = true;
+        if (track_feedback) {
+          for (s32 k = 0; k < 8; k++) {
+            u32 read_tex;
+            u32 read_clut;
+            texbuf[k] = sample_texel_with_addr<Depth, Window>(
+                tex, clut, (s32)(u >> 16), (s32)(v >> 16), &read_tex,
+                &read_clut);
+            feedback = feedback || ((read_tex - lo) < (u32)k);
+            if constexpr (Depth != 0) {
+              feedback = feedback || ((read_clut - lo) < (u32)k);
+            }
+            u += du;
+            v += dv;
+          }
+        } else if (fast_u) {
+          s32 uu = (s32)(u >> 16);
+          if constexpr (Depth == 0) {
+            u8 const* row = (u8 const*)fast_row;
+            for (s32 k = 0; k < 8; k++) {
+              s32 const ux = (uu + k) & 0xFF;
+              s32 const byte_off =
+                  (2 * tex.page_x + (ux >> 1)) & (2 * RASTER_WIDTH - 1);
+              u8 const byte = row[byte_off];
+              u32 const index = (ux & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xF);
+              texbuf[k] = clut[index];
+            }
+          } else if constexpr (Depth == 1) {
+            u8 const* row = (u8 const*)fast_row;
+            for (s32 k = 0; k < 8; k++) {
+              s32 const ux = (uu + k) & 0xFF;
+              s32 const byte_off =
+                  (2 * tex.page_x + ux) & (2 * RASTER_WIDTH - 1);
+              u32 const index = (u32)row[byte_off];
+              s32 const cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
+              texbuf[k] = fast_clut_row[cx];
+            }
+          } else {
+            for (s32 k = 0; k < 8; k++) {
+              s32 const ux = (uu + k) & 0xFF;
+              s32 const tx = (tex.page_x + ux) & (RASTER_WIDTH - 1);
+              texbuf[k] = fast_row[tx];
             }
           }
-          u += du;
-          v += dv;
+          u += du * 8;
+          v += dv * 8;
+        } else {
+          for (s32 k = 0; k < 8; k++) {
+            if constexpr (Depth == 0) {
+              texbuf[k] = sample_texel_4bpp_cached<Window>(
+                  tex, clut, (s32)(u >> 16), (s32)(v >> 16));
+            } else {
+              texbuf[k] = sample_texel_depth<Depth, Window>(
+                  tex, (s32)(u >> 16), (s32)(v >> 16));
+            }
+            u += du;
+            v += dv;
+          }
         }
         if (feedback) {
           // A destination write in this batch would have changed a later
@@ -1277,31 +1735,28 @@ static void write_span_textured_t(SpanParams const& p) {
           break;
         }
         __m128i t = _mm_loadu_si128((__m128i const*)texbuf);
-        bool all_zero = _mm_movemask_epi8(_mm_cmpeq_epi16(t, zero)) == 0xFFFF;
-        if (!all_zero) {
-          __m128i tr = expand5_vec(_mm_and_si128(t, m1f));
-          __m128i tg = expand5_vec(_mm_and_si128(_mm_srli_epi16(t, 5), m1f));
-          __m128i tb = expand5_vec(_mm_and_si128(_mm_srli_epi16(t, 10), m1f));
-          __m128i cr = clamp_color8_vec(rlo, rhi);
-          __m128i cg = clamp_color8_vec(glo, ghi);
-          __m128i cb = clamp_color8_vec(blo, bhi);
-          // ((tex8 * color8) >> 7 clamped to 255) >> 3 equals
-          // min(31, (tex8 * color8) >> 10); the product fits 16-bit unsigned.
-          __m128i r5 =
-              _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tr, cr), 10), m31);
-          __m128i g5 =
-              _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tg, cg), 10), m31);
-          __m128i b5 =
-              _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tb, cb), 10), m31);
-          __m128i front = _mm_or_si128(
-              r5, _mm_or_si128(_mm_slli_epi16(g5, 5), _mm_slli_epi16(b5, 10)));
-          front = _mm_or_si128(front, _mm_and_si128(t, alpha_mask));
-          __m128i back = _mm_loadu_si128((__m128i const*)(dst + i));
-          __m128i transparent = _mm_cmpeq_epi16(t, zero);
-          __m128i out = _mm_or_si128(_mm_andnot_si128(transparent, front),
-                                     _mm_and_si128(transparent, back));
-          _mm_storeu_si128((__m128i*)(dst + i), out);
-        }
+        __m128i tr = expand5_vec(_mm_and_si128(t, m1f));
+        __m128i tg = expand5_vec(_mm_and_si128(_mm_srli_epi16(t, 5), m1f));
+        __m128i tb = expand5_vec(_mm_and_si128(_mm_srli_epi16(t, 10), m1f));
+        __m128i cr = clamp_color8_vec(rlo, rhi);
+        __m128i cg = clamp_color8_vec(glo, ghi);
+        __m128i cb = clamp_color8_vec(blo, bhi);
+        // ((tex8 * color8) >> 7 clamped to 255) >> 3 equals
+        // min(31, (tex8 * color8) >> 10); the product fits 16-bit unsigned.
+        __m128i r5 =
+            _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tr, cr), 10), m31);
+        __m128i g5 =
+            _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tg, cg), 10), m31);
+        __m128i b5 =
+            _mm_min_epi16(_mm_srli_epi16(_mm_mullo_epi16(tb, cb), 10), m31);
+        __m128i front = _mm_or_si128(
+            r5, _mm_or_si128(_mm_slli_epi16(g5, 5), _mm_slli_epi16(b5, 10)));
+        front = _mm_or_si128(front, _mm_and_si128(t, alpha_mask));
+        __m128i back = _mm_loadu_si128((__m128i const*)(dst + i));
+        __m128i transparent = _mm_cmpeq_epi16(t, zero);
+        __m128i out = _mm_or_si128(_mm_andnot_si128(transparent, front),
+                                   _mm_and_si128(transparent, back));
+        _mm_storeu_si128((__m128i*)(dst + i), out);
         rlo = _mm_add_epi32(rlo, dr8);
         rhi = _mm_add_epi32(rhi, dr8);
         glo = _mm_add_epi32(glo, dg8);
@@ -1428,75 +1883,98 @@ static void write_span_textured_t(SpanParams const& p) {
   }
 }
 
-static void write_span_textured_4bpp_flat(SpanParams const& p) {
+static SpanWriter select_span_textured_4bpp_flat(SpanParams const& p) {
   if (p.raw) {
     if (p.semi) {
       if (p.dither) {
-        write_span_textured_t<0, false, true, false, 1, 1, 1, 0, 0>(p);
-      } else {
-        write_span_textured_t<0, false, true, false, 1, 1, 0, 0, 0>(p);
+        return &write_span_textured_t<0, false, true, false, 1, 1, 1, 0, 0>;
       }
-    } else if (p.dither) {
-      write_span_textured_t<0, false, true, false, 1, 0, 1, 0, 0>(p);
-    } else {
-      write_span_textured_t<0, false, true, false, 1, 0, 0, 0, 0>(p);
+      return &write_span_textured_t<0, false, true, false, 1, 1, 0, 0, 0>;
     }
-  } else if (p.semi) {
     if (p.dither) {
-      write_span_textured_t<0, false, true, false, 0, 1, 1, 0, 0>(p);
-    } else {
-      write_span_textured_t<0, false, true, false, 0, 1, 0, 0, 0>(p);
+      return &write_span_textured_t<0, false, true, false, 1, 0, 1, 0, 0>;
     }
-  } else if (p.dither) {
-    write_span_textured_t<0, false, true, false, 0, 0, 1, 0, 0>(p);
-  } else {
-    write_span_textured_t<0, false, true, false, 0, 0, 0, 0, 0>(p);
+    return &write_span_textured_t<0, false, true, false, 1, 0, 0, 0, 0>;
   }
+  if (p.semi) {
+    if (p.dither) {
+      return &write_span_textured_t<0, false, true, false, 0, 1, 1, 0, 0>;
+    }
+    return &write_span_textured_t<0, false, true, false, 0, 1, 0, 0, 0>;
+  }
+  if (p.dither) {
+    return &write_span_textured_t<0, false, true, false, 0, 0, 1, 0, 0>;
+  }
+  return &write_span_textured_t<0, false, true, false, 0, 0, 0, 0, 0>;
 }
 
 template <u32 Depth, bool Plain, bool Flat>
-static void write_span_textured_flags(SpanParams const& p, bool window) {
+static SpanWriter select_span_textured_flags(SpanParams const& p,
+                                             bool window) {
   if (window) {
-    write_span_textured_t<Depth, Plain, Flat, true>(p);
-  } else {
-    write_span_textured_t<Depth, Plain, Flat, false>(p);
+    return &write_span_textured_t<Depth, Plain, Flat, true>;
   }
+  return &write_span_textured_t<Depth, Plain, Flat, false>;
 }
 
-static void write_span_textured(SpanParams const& p) {
+template <u32 Depth>
+static SpanWriter select_gouraud_plain_writer(SpanParams const& p,
+                                              bool window) {
+  if (p.gouraud_vector_ok) {
+    if (window) {
+      return &write_span_textured_t<Depth, true, false, true, -1, -1, -1, -1,
+                                    -1, 1>;
+    }
+    return &write_span_textured_t<Depth, true, false, false, -1, -1, -1, -1,
+                                  -1, 1>;
+  }
+  if (window) {
+    return &write_span_textured_t<Depth, true, false, true, -1, -1, -1, -1,
+                                  -1, 0>;
+  }
+  return &write_span_textured_t<Depth, true, false, false, -1, -1, -1, -1,
+                                -1, 0>;
+}
+
+static SpanWriter select_span_textured_writer(SpanParams const& p) {
   bool plain = !p.raw && !p.semi && !p.dither && !p.mask_check && !p.mask_set &&
                !p.tag_dst;
   bool window = p.tex.mask_x != 0 || p.tex.mask_y != 0 || p.tex.offset_x != 0 ||
                 p.tex.offset_y != 0;
   if (!plain && p.tex.depth == 0 && p.flat && !window && !p.mask_check &&
       !p.mask_set && !p.tag_dst) {
-    write_span_textured_4bpp_flat(p);
-    return;
+    return select_span_textured_4bpp_flat(p);
   }
-#define WRITE_DEPTH(Depth)                                                     \
+  if (plain && !p.flat && p.tex.depth < 2) {
+    if (p.tex.depth == 0) {
+      return select_gouraud_plain_writer<0>(p, window);
+    }
+    return select_gouraud_plain_writer<1>(p, window);
+  }
+#define SELECT_DEPTH(Depth)                                                    \
   if (plain) {                                                                 \
     if (p.flat) {                                                              \
-      write_span_textured_flags<Depth, true, true>(p, window);                 \
-    } else {                                                                   \
-      write_span_textured_flags<Depth, true, false>(p, window);                \
+      return select_span_textured_flags<Depth, true, true>(p, window);         \
     }                                                                          \
-  } else if (p.flat) {                                                         \
-    write_span_textured_flags<Depth, false, true>(p, window);                  \
-  } else {                                                                     \
-    write_span_textured_flags<Depth, false, false>(p, window);                 \
-  }
+    return select_span_textured_flags<Depth, true, false>(p, window);          \
+  }                                                                            \
+  if (p.flat) {                                                                \
+    return select_span_textured_flags<Depth, false, true>(p, window);          \
+  }                                                                            \
+  return select_span_textured_flags<Depth, false, false>(p, window);
   switch (p.tex.depth) {
   case 0:
-    WRITE_DEPTH(0)
-    break;
+    SELECT_DEPTH(0)
   case 1:
-    WRITE_DEPTH(1)
-    break;
+    SELECT_DEPTH(1)
   default:
-    WRITE_DEPTH(2)
-    break;
+    SELECT_DEPTH(2)
   }
-#undef WRITE_DEPTH
+#undef SELECT_DEPTH
+}
+
+static void write_span_textured(SpanParams const& p) {
+  select_span_textured_writer(p)(p);
 }
 
 template <u32 Depth, bool Window>
@@ -1546,6 +2024,57 @@ static void draw_rect_textured_plain_t(u16* vram, RasterState const* state,
 
   if constexpr (Depth == 0 || Depth == 1) {
     if (palette != nullptr) {
+      if constexpr (!Window) {
+        u32 const uu0 = (u32)u_start & 0xFFu;
+        bool const no_wrap =
+            Depth == 0
+                ? (2 * tex.page_x + (s32)((uu0 + (u32)(right - left) - 1u) >> 1) <
+                   2 * RASTER_WIDTH)
+                : (2 * tex.page_x + (s32)uu0 + (right - left) <=
+                   2 * RASTER_WIDTH);
+        if (step > 0 && uu0 + (u32)(right - left) <= 256u && no_wrap) {
+          for (s32 y = top; y < bottom; y++) {
+            if (!row_enabled(state, y)) {
+              continue;
+            }
+            s32 v = (s32)prim->verts[0].v +
+                    (flip_y ? -(y - y0) : (y - y0));
+            s32 ty = (tex.page_y + (v & 0xFF)) & (RASTER_HEIGHT - 1);
+            u16 const* row = tex.vram + (iz)ty * RASTER_WIDTH;
+            u16* dst = vram + (iz)y * RASTER_WIDTH + left;
+            s32 count = right - left;
+            if constexpr (Depth == 0) {
+              u8 const* bytes =
+                  (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
+              s32 i = 0;
+              if ((uu0 & 1u) != 0 && count > 0) {
+                u32 entry = palette[(*bytes++) >> 4];
+                dst[0] = (entry & 0x10000u) ? dst[0] : (u16)entry;
+                i = 1;
+              }
+              for (; i + 1 < count; i += 2) {
+                u8 byte = *bytes++;
+                u32 e0 = palette[byte & 0xFu];
+                u32 e1 = palette[byte >> 4];
+                dst[i] = (e0 & 0x10000u) ? dst[i] : (u16)e0;
+                dst[i + 1] = (e1 & 0x10000u) ? dst[i + 1] : (u16)e1;
+              }
+              if (i < count) {
+                u32 entry = palette[(*bytes) & 0xFu];
+                dst[i] = (entry & 0x10000u) ? dst[i] : (u16)entry;
+              }
+            } else {
+              u8 const* bytes =
+                  (u8 const*)row + 2 * tex.page_x + uu0;
+              for (s32 i = 0; i < count; i++) {
+                u32 entry = palette[*bytes++];
+                dst[i] = (entry & 0x10000u) ? dst[i] : (u16)entry;
+              }
+            }
+          }
+          return;
+        }
+      }
       for (s32 y = top; y < bottom; y++) {
         if (!row_enabled(state, y)) {
           continue;
@@ -1725,7 +2254,8 @@ static void draw_rect_textured_plain_t(u16* vram, RasterState const* state,
 // this fills in the interpolation start point for the span.
 template <bool Textured, bool Gouraud>
 static void draw_span(SpanParams& p, Triangle const& tri, u16* dst,
-                      u16* tag_dst, s32 left, s32 y, s32 count) {
+                      u16* tag_dst, s32 left, s32 y, s32 count,
+                      SpanWriter writer) {
   p.dst = dst;
   p.tag_dst = tag_dst;
   p.count = count;
@@ -1758,15 +2288,19 @@ static void draw_span(SpanParams& p, Triangle const& tri, u16* dst,
                              tri.x_min, tri.y_min);
     p.du = tri.gu_dx;
     p.dv = tri.gv_dx;
-    write_span_textured(p);
-  } else {
-    write_span_untextured(p);
   }
+  writer(p);
 }
 
+struct FlatTextureScratch {
+  u32 palette[256];
+  u8 shade_lut[96];
+};
+
 template <bool Textured, bool Gouraud>
-static void draw_triangle_t(u16* vram, RasterState const* state,
-                            RasterPrim const* prim, iz i0, iz i1, iz i2) {
+static void draw_triangle_impl(u16* vram, RasterState const* state,
+                               RasterPrim const* prim, iz i0, iz i1, iz i2,
+                               FlatTextureScratch* scratch) {
   Triangle tri{};
   if (!setup_triangle<Textured, Gouraud>(state, prim, i0, i1, i2, &tri)) {
     return;
@@ -1830,9 +2364,22 @@ static void draw_triangle_t(u16* vram, RasterState const* state,
       .tag = state->tag,
   };
 
-  u32 palette[256];
-  u8 shade_lut[96];
+  if constexpr (Textured && Gouraud) {
+    if (tex.depth < 2) {
+      bool const depth0_overlap =
+          tex.depth == 0 &&
+          rect_feedback_possible<0>(tex, x_begin, x_end, y_begin, y_end);
+      bool const depth1_overlap =
+          tex.depth == 1 &&
+          rect_feedback_possible<1>(tex, x_begin, x_end, y_begin, y_end);
+      span.gouraud_vector_ok = !(depth0_overlap || depth1_overlap);
+    }
+  }
+
   if constexpr (Textured && !Gouraud) {
+    DCHECK(scratch != nullptr);
+    u32* palette = scratch->palette;
+    u8* shade_lut = scratch->shade_lut;
     // A palette folds the per-pixel CLUT read into a primitive-wide snapshot.
     // Keep the live lookup when the primitive writes the CLUT row itself: the
     // software span walker observes those writes in VRAM write order.
@@ -1876,6 +2423,12 @@ static void draw_triangle_t(u16* vram, RasterState const* state,
     }
   }
 
+  SpanWriter writer = nullptr;
+  if (!fast_fill) {
+    writer = textured ? select_span_textured_writer(span)
+                      : select_span_untextured_writer(span);
+  }
+
   for (s32 y = y_begin; y <= y_end; y++) {
     // A triangle's covered pixels form one run per scanline. Each edge's
     // exact boundary gives the intersection interval without scanning from
@@ -1913,18 +2466,31 @@ static void draw_triangle_t(u16* vram, RasterState const* state,
           u16* tag_dst =
               state->tags ? state->tags + (iz)y * RASTER_WIDTH + left : nullptr;
           draw_span<Textured, Gouraud>(span, tri, dst, tag_dst, left, y,
-                                       right - left + 1);
+                                       right - left + 1, writer);
         }
       } else {
         u16* tag_dst =
             state->tags ? state->tags + (iz)y * RASTER_WIDTH + left : nullptr;
         draw_span<Textured, Gouraud>(span, tri, dst, tag_dst, left, y,
-                                     right - left + 1);
+                                     right - left + 1, writer);
       }
     }
     for (s32 i = 0; i < edge_count; i++) {
       advance_scan_edge(&edges[i]);
     }
+  }
+}
+
+template <bool Textured, bool Gouraud>
+static void draw_triangle_t(u16* vram, RasterState const* state,
+                            RasterPrim const* prim, iz i0, iz i1, iz i2) {
+  if constexpr (Textured && !Gouraud) {
+    FlatTextureScratch scratch;
+    draw_triangle_impl<Textured, Gouraud>(vram, state, prim, i0, i1, i2,
+                                          &scratch);
+  } else {
+    draw_triangle_impl<Textured, Gouraud>(vram, state, prim, i0, i1, i2,
+                                          nullptr);
   }
 }
 
@@ -1943,36 +2509,11 @@ static void draw_triangle(u16* vram, RasterState const* state,
   }
 }
 
-static void draw_rect(u16* vram, RasterState const* state,
-                      RasterPrim const* prim) {
-  s32 x0 = prim->verts[0].x + state->offset_x;
-  s32 y0 = prim->verts[0].y + state->offset_y;
-  s32 w = (s32)prim->size_x;
-  s32 h = (s32)prim->size_y;
-  if (w <= 0 || h <= 0) {
-    return;
-  }
-
-  s32 left = max_s32(x0, max_s32(state->area_left, 0));
-  s32 right = min_s32(x0 + w, min_s32(state->area_right + 1, RASTER_WIDTH));
-  s32 top = max_s32(y0, max_s32(state->area_top, 0));
-  s32 bottom = min_s32(y0 + h, min_s32(state->area_bottom + 1, RASTER_HEIGHT));
-  if (left >= right || top >= bottom) {
-    return;
-  }
-
-  bool textured = (prim->flags & PRIM_TEXTURED) != 0;
-  bool raw = (prim->flags & PRIM_RAW) != 0;
-  bool semi = (prim->flags & PRIM_SEMI) != 0;
-  bool flip_x = (prim->flags & PRIM_FLIP_X) != 0;
-  bool flip_y = (prim->flags & PRIM_FLIP_Y) != 0;
-  u32 tpage = state->tpage.value;
+static void draw_rect_textured_impl(
+    u16* vram, RasterState const* state, RasterPrim const* prim, s32 x0, s32 y0,
+    s32 left, s32 right, s32 top, s32 bottom, bool flip_x, bool flip_y,
+    TextureInfo const& tex, bool raw, bool semi) {
   u32 semi_mode = (u32)state->tpage.semi_mode;
-  TextureInfo tex{};
-  if (textured) {
-    tex = make_texture(vram, tpage, prim->clut, state->tex_window.value);
-  }
-
   SpanParams span{
       .flat = true,
       .dither = false,
@@ -1992,57 +2533,40 @@ static void draw_rect(u16* vram, RasterState const* state,
       .tag = state->tag,
   };
 
-  u32 palette[256];
-  u8 shade_lut[96];
-  bool clut_row_touched = textured && tex.clut_y >= top && tex.clut_y < bottom;
-  if (textured && tex.depth <= 1) {
+  FlatTextureScratch scratch;
+  bool clut_row_touched = tex.clut_y >= top && tex.clut_y < bottom;
+  bool build_palette = false;
+  if (tex.depth <= 1) {
     // Snapshotting the CLUT is only equivalent while the rectangle does not
-    // overwrite the CLUT row it samples from (see draw_triangle_t).
-    bool build_palette = !clut_row_touched;
+    // overwrite the CLUT row it samples from (see draw_triangle_impl).
+    build_palette = !clut_row_touched;
     if (tex.depth == 1) {
-      build_palette =
-          build_palette && (u64)(right - left) * (u64)(bottom - top) >= 512;
+      build_palette = build_palette &&
+                      (u64)(right - left) * (u64)(bottom - top) >= 512;
     }
     if (build_palette) {
       u32 cr = prim->verts[0].r;
       u32 cg = prim->verts[0].g;
       u32 cb = prim->verts[0].b;
       if (tex.depth == 0) {
-        build_flat_palette<0>(tex, raw, cr, cg, cb, palette);
+        build_flat_palette<0>(tex, raw, cr, cg, cb, scratch.palette);
       } else {
-        build_flat_palette<1>(tex, raw, cr, cg, cb, palette);
+        build_flat_palette<1>(tex, raw, cr, cg, cb, scratch.palette);
       }
-      span.flat_palette = palette;
+      span.flat_palette = scratch.palette;
     }
   }
   u32 cr = prim->verts[0].r;
   u32 cg = prim->verts[0].g;
   u32 cb = prim->verts[0].b;
   bool neutral = cr == 128 && cg == 128 && cb == 128;
-  if (textured && !raw && span.flat_palette == nullptr) {
-    if (!neutral) {
-      build_shade_lut(cr, cg, cb, shade_lut);
-      span.shade_lut = shade_lut;
-    }
+  if (!raw && span.flat_palette == nullptr && !neutral) {
+    build_shade_lut(cr, cg, cb, scratch.shade_lut);
+    span.shade_lut = scratch.shade_lut;
   }
 
-  if (!state->scalar_reference && !textured && !semi && !span.mask_set &&
-      !span.mask_check && !state->tags) {
-    u16 color = (u16)(((u32)prim->verts[0].r >> 3) |
-                      (((u32)prim->verts[0].g >> 3) << 5) |
-                      (((u32)prim->verts[0].b >> 3) << 10));
-    for (s32 y = top; y < bottom; y++) {
-      if (!row_enabled(state, y)) {
-        continue;
-      }
-      fill_span_solid(vram + (iz)y * RASTER_WIDTH + left, right - left, color);
-    }
-    return;
-  }
-
-  if (!state->scalar_reference && textured && !semi && !span.mask_set &&
-      !span.mask_check && !state->tags &&
-      !(tex.depth == 0 && clut_row_touched)) {
+  if (!state->scalar_reference && !semi && !span.mask_set && !span.mask_check &&
+      !state->tags && !(tex.depth == 0 && clut_row_touched)) {
     bool window = tex.mask_x != 0 || tex.mask_y != 0 || tex.offset_x != 0 ||
                   tex.offset_y != 0;
 #define DRAW_RECT_PLAIN(Depth, Window)                                         \
@@ -2078,6 +2602,7 @@ static void draw_rect(u16* vram, RasterState const* state,
     return;
   }
 
+  SpanWriter writer = select_span_textured_writer(span);
   for (s32 y = top; y < bottom; y++) {
     if (!row_enabled(state, y)) {
       continue;
@@ -2088,25 +2613,101 @@ static void draw_rect(u16* vram, RasterState const* state,
     span.count = right - left;
     span.x = left;
     span.y = y;
-    if (textured) {
-      s32 u = (s32)prim->verts[0].u + (flip_x ? -(left - x0) : (left - x0));
-      s32 v = (s32)prim->verts[0].v + (flip_y ? -(y - y0) : (y - y0));
-      span.u = (s64)u << 16;
-      span.v = (s64)v << 16;
-      span.du = flip_x ? -65536 : 65536;
-      span.dv = 0;
-      write_span_textured(span);
-    } else {
-      write_span_untextured(span);
+    s32 u = (s32)prim->verts[0].u + (flip_x ? -(left - x0) : (left - x0));
+    s32 v = (s32)prim->verts[0].v + (flip_y ? -(y - y0) : (y - y0));
+    span.u = (s64)u << 16;
+    span.v = (s64)v << 16;
+    span.du = flip_x ? -65536 : 65536;
+    span.dv = 0;
+    writer(span);
+  }
+}
+
+static void draw_rect(u16* vram, RasterState const* state,
+                      RasterPrim const* prim) {
+  s32 x0 = prim->verts[0].x + state->offset_x;
+  s32 y0 = prim->verts[0].y + state->offset_y;
+  s32 w = (s32)prim->size_x;
+  s32 h = (s32)prim->size_y;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+
+  s32 left = max_s32(x0, max_s32(state->area_left, 0));
+  s32 right = min_s32(x0 + w, min_s32(state->area_right + 1, RASTER_WIDTH));
+  s32 top = max_s32(y0, max_s32(state->area_top, 0));
+  s32 bottom = min_s32(y0 + h, min_s32(state->area_bottom + 1, RASTER_HEIGHT));
+  if (left >= right || top >= bottom) {
+    return;
+  }
+
+  bool textured = (prim->flags & PRIM_TEXTURED) != 0;
+  bool raw = (prim->flags & PRIM_RAW) != 0;
+  bool semi = (prim->flags & PRIM_SEMI) != 0;
+  bool flip_x = (prim->flags & PRIM_FLIP_X) != 0;
+  bool flip_y = (prim->flags & PRIM_FLIP_Y) != 0;
+
+  if (textured) {
+    TextureInfo tex =
+        make_texture(vram, state->tpage.value, prim->clut,
+                     state->tex_window.value);
+    draw_rect_textured_impl(vram, state, prim, x0, y0, left, right, top,
+                            bottom, flip_x, flip_y, tex, raw, semi);
+    return;
+  }
+
+  if (!state->scalar_reference && !semi && !state->mask_set &&
+      !state->mask_check && !state->tags) {
+    u16 color = (u16)(((u32)prim->verts[0].r >> 3) |
+                      (((u32)prim->verts[0].g >> 3) << 5) |
+                      (((u32)prim->verts[0].b >> 3) << 10));
+    for (s32 y = top; y < bottom; y++) {
+      if (!row_enabled(state, y)) {
+        continue;
+      }
+      fill_span_solid(vram + (iz)y * RASTER_WIDTH + left, right - left, color);
     }
+    return;
+  }
+
+  u32 semi_mode = (u32)state->tpage.semi_mode;
+  SpanParams span{
+      .flat = true,
+      .dither = false,
+      .semi = semi,
+      .mask_set = state->mask_set != 0,
+      .mask_check = state->mask_check != 0,
+      .semi_mode = semi_mode,
+      .r = prim->verts[0].r,
+      .g = prim->verts[0].g,
+      .b = prim->verts[0].b,
+      .dr = 0,
+      .dg = 0,
+      .db = 0,
+      .scalar_reference = state->scalar_reference != 0,
+      .tag = state->tag,
+  };
+  SpanWriter writer = select_span_untextured_writer(span);
+  for (s32 y = top; y < bottom; y++) {
+    if (!row_enabled(state, y)) {
+      continue;
+    }
+    span.dst = vram + (iz)y * RASTER_WIDTH + left;
+    span.tag_dst =
+        state->tags ? state->tags + (iz)y * RASTER_WIDTH + left : nullptr;
+    span.count = right - left;
+    span.x = left;
+    span.y = y;
+    writer(span);
   }
 }
 
 static s32 abs_s32(s32 value) { return value < 0 ? -value : value; }
 
-void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,
-                      s32 x1, s32 y1, u32 color0, u32 color1, bool gouraud,
-                      bool semi) {
+template <bool ScalarReference>
+static void raster_draw_line_t(u16* vram, RasterState const* state, s32 x0,
+                               s32 y0, s32 x1, s32 y1, u32 color0, u32 color1,
+                               bool gouraud, bool semi) {
   if (!vram || !state) {
     return;
   }
@@ -2149,12 +2750,48 @@ void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,
   s32 err = delta_x + delta_y;
   s32 steps = delta_x > -delta_y ? delta_x : -delta_y;
 
+  // Exact incremental quotient/remainder for Gouraud channels. Splitting the
+  // first step into floor/trunc quotient and remainder reproduces C++ signed
+  // truncation for positive and negative deltas without per-pixel divides.
+  s32 base_steps = steps > 0 ? steps : 1;
+  s32 dr = r1 - r0;
+  s32 dg = g1 - g0;
+  s32 db = b1 - b0;
+  s32 rq = 0;
+  s32 gq = 0;
+  s32 bq = 0;
+  s32 r_step_q = dr / base_steps;
+  s32 g_step_q = dg / base_steps;
+  s32 b_step_q = db / base_steps;
+  s32 r_rem = 0;
+  s32 g_rem = 0;
+  s32 b_rem = 0;
+  s32 r_step_rem = dr % base_steps;
+  s32 g_step_rem = dg % base_steps;
+  s32 b_step_rem = db % base_steps;
+  (void)r_step_q;
+  (void)g_step_q;
+  (void)b_step_q;
+
   for (s32 i = 0;; i++) {
     if (x0 >= left && x0 < right && y0 >= top && y0 < bottom &&
         row_enabled(state, y0)) {
-      s32 r = gouraud ? r0 + ((r1 - r0) * i) / (steps > 0 ? steps : 1) : r0;
-      s32 g = gouraud ? g0 + ((g1 - g0) * i) / (steps > 0 ? steps : 1) : g0;
-      s32 b = gouraud ? b0 + ((b1 - b0) * i) / (steps > 0 ? steps : 1) : b0;
+      s32 r;
+      s32 g;
+      s32 b;
+      if constexpr (ScalarReference) {
+        r = gouraud ? r0 + ((r1 - r0) * i) / base_steps : r0;
+        g = gouraud ? g0 + ((g1 - g0) * i) / base_steps : g0;
+        b = gouraud ? b0 + ((b1 - b0) * i) / base_steps : b0;
+      } else if (gouraud) {
+        r = r0 + rq;
+        g = g0 + gq;
+        b = b0 + bq;
+      } else {
+        r = r0;
+        g = g0;
+        b = b0;
+      }
       if (dither) {
         iz d = (iz)((y0 & 3) * 4 + (x0 & 3));
         r = (s32)clamp_u8(r + DITHER[d]);
@@ -2181,6 +2818,37 @@ void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,
     if (x0 == x1 && y0 == y1) {
       break;
     }
+    if constexpr (!ScalarReference) {
+      if (gouraud) {
+        rq += r_step_q;
+        gq += g_step_q;
+        bq += b_step_q;
+        r_rem += r_step_rem;
+        g_rem += g_step_rem;
+        b_rem += b_step_rem;
+        if (r_rem >= base_steps) {
+          r_rem -= base_steps;
+          rq++;
+        } else if (r_rem <= -base_steps) {
+          r_rem += base_steps;
+          rq--;
+        }
+        if (g_rem >= base_steps) {
+          g_rem -= base_steps;
+          gq++;
+        } else if (g_rem <= -base_steps) {
+          g_rem += base_steps;
+          gq--;
+        }
+        if (b_rem >= base_steps) {
+          b_rem -= base_steps;
+          bq++;
+        } else if (b_rem <= -base_steps) {
+          b_rem += base_steps;
+          bq--;
+        }
+      }
+    }
     s32 e2 = 2 * err;
     if (e2 >= delta_y) {
       err += delta_y;
@@ -2190,6 +2858,26 @@ void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,
       err += delta_x;
       y0 += step_y;
     }
+  }
+}
+
+s64 raster_test_exact_div(s64 num, s32 denom) {
+  return exact_div_trunc(make_exact_div(denom), num);
+}
+
+void raster_test_floor_divmod(s64 num, s32 denom, s32* q, s32* rem) {
+  floor_divmod(num, denom, q, rem);
+}
+
+void raster_draw_line(u16* vram, RasterState const* state, s32 x0, s32 y0,
+                      s32 x1, s32 y1, u32 color0, u32 color1, bool gouraud,
+                      bool semi) {
+  if (state && state->scalar_reference != 0) {
+    raster_draw_line_t<true>(vram, state, x0, y0, x1, y1, color0, color1,
+                             gouraud, semi);
+  } else {
+    raster_draw_line_t<false>(vram, state, x0, y0, x1, y1, color0, color1,
+                              gouraud, semi);
   }
 }
 

@@ -1184,6 +1184,7 @@ static bool run_raster() {
     RasterPrim prim;
     u32 iterations;
     u32 tri_pixels;
+    s32 offset_x = 0;
   };
   Case cases[] = {
       {"textured 4bpp",
@@ -1236,12 +1237,25 @@ static bool run_raster() {
        make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0, (u16)(256 << 6),
                      128, 16),
        SMALL_ITERATIONS / 4u, SMALL_TRI_PIXELS},
+      {"4bpp clear", make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0,
+                                   (u16)(256 << 6), 128),
+       ITERATIONS, TRI_PIXELS, 400},
+      {"8bpp clear",
+       make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), (u16)(1u << 7),
+                     (u16)(256 << 6), 128),
+       ITERATIONS, TRI_PIXELS, 400},
   };
 
   for (Case& item : cases) {
+    RasterState case_state = state;
+    if (item.offset_x != 0) {
+      case_state.offset_x = item.offset_x;
+      case_state.area_right = 1023;
+      case_state.area_bottom = 511;
+    }
     u64 start = machine_profile_now_ns();
     for (u32 i = 0; i < item.iterations; i++) {
-      raster_draw(vram, &state, &item.prim);
+      raster_draw(vram, &case_state, &item.prim);
     }
     f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
     f64 pixels = (f64)item.iterations * (f64)item.tri_pixels;

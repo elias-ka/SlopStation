@@ -8862,7 +8862,159 @@ static void test_raster_differential() {
       check_same("line", iteration);
     }
   }
+
+  // Deterministic coverage of every specialized textured/Gouraud/semi/rect
+  // path, including clipped edges, windows, dither phases, and source/
+  // destination overlap. These run against the same scalar reference.
+  RasterState structured{};
+  structured.area_right = 319;
+  structured.area_bottom = 239;
+  auto draw_structured = [&](RasterPrim const& prim, RasterState const& state,
+                             bool is_line, s32 x0 = 0, s32 y0 = 0,
+                             s32 x1 = 0, s32 y1 = 0) {
+    RasterState rs = state;
+    RasterState cs = state;
+    rs.scalar_reference = 1;
+    cs.scalar_reference = 0;
+    if (is_line) {
+      raster_draw_line(ref_vram, &rs, x0, y0, x1, y1, 0x00123456u,
+                       0x00C09878u, true, true);
+      raster_draw_line(cand_vram, &cs, x0, y0, x1, y1, 0x00123456u,
+                       0x00C09878u, true, true);
+    } else {
+      raster_draw(ref_vram, &rs, &prim);
+      raster_draw(cand_vram, &cs, &prim);
+    }
+    check_same(is_line ? "structured line" : "structured primitive", 0);
+  };
+
+  for (u32 depth = 0; depth < 3; depth++) {
+    for (u32 gouraud = 0; gouraud < 2; gouraud++) {
+      for (u32 semi = 0; semi < 2; semi++) {
+        for (u32 mode = 0; mode < 4; mode++) {
+          RasterState st = structured;
+          st.tpage.value = (depth << 7) | (mode << 5);
+          st.tpage.dither = (u32)(gouraud ^ 1u);
+          if ((depth + mode) & 1u) {
+            st.tex_window.value = 0x00070003u; // mask x=3, mask y=0, offset
+          }
+          RasterPrim prim{};
+          prim.kind = PrimKind::Triangle;
+          prim.count = 3;
+          prim.flags = (u16)(PRIM_TEXTURED | (gouraud ? PRIM_GOURAUD : 0) |
+                             (semi ? PRIM_SEMI : 0));
+          prim.clut = (u16)(256 << 6);
+          prim.tpage = (u16)(mode << 5);
+          prim.verts[0] = {-12, 4, 200, 100, 50, 0, 0};
+          prim.verts[1] = {270, 4, 80, 220, 60, 255, 0};
+          prim.verts[2] = {30, 248, 40, 180, 230, 0, 255};
+          draw_structured(prim, st, false);
+        }
+      }
+    }
+  }
+  for (u32 depth = 0; depth < 3; depth++) {
+    for (u32 flip = 0; flip < 2; flip++) {
+      RasterState st = structured;
+      st.tpage.value = depth << 7;
+      if (flip) {
+        st.tex_window.value = 0x00030001u;
+      }
+      RasterPrim rect{};
+      rect.kind = PrimKind::Rect;
+      rect.count = 1;
+      rect.flags =
+          (u16)(PRIM_TEXTURED | (flip ? PRIM_SEMI : 0) |
+                (flip ? PRIM_FLIP_X : 0) | (depth == 1 ? PRIM_RAW : 0));
+      rect.clut = (u16)(256 << 6);
+      rect.size_x = 73;
+      rect.size_y = 41;
+      rect.verts[0] = {-5, 7, 128, 128, 128, 3, 5};
+      draw_structured(rect, st, false);
+    }
+  }
+  RasterState dither_state = structured;
+  dither_state.tpage.dither = 1;
+  dither_state.mask_check = 1;
+  dither_state.mask_set = 1;
+  draw_structured(RasterPrim{}, dither_state, true, -15, 20, 300, 210);
+  draw_structured(RasterPrim{}, dither_state, true, 300, 220, -10, -5);
   arena_destroy(arena);
+}
+
+static void test_raster_arithmetic() {
+  for (s32 den = 1; den <= 1024; den++) {
+    for (s32 num = -2048; num <= 2048; num++) {
+      s32 q;
+      s32 rem;
+      raster_test_floor_divmod(num, den, &q, &rem);
+      s32 expected_q = num / den;
+      s32 expected_rem = num % den;
+      if (expected_rem < 0) {
+        expected_rem += den;
+        expected_q--;
+      }
+      check(q == expected_q && rem == expected_rem,
+            "floor_divmod fast path matches reference");
+    }
+  }
+  u32 rng = 0x1234567u;
+  for (u32 i = 0; i < 20000; i++) {
+    s32 den = (s32)(raster_test_random(&rng) % 1100000u) + 1;
+    if ((raster_test_random(&rng) & 1u) != 0) {
+      den = -den;
+    }
+    s64 range = (s64)1 << (raster_test_random(&rng) % 47u);
+    u64 r = ((u64)raster_test_random(&rng) << 32) |
+            (u64)raster_test_random(&rng);
+    s64 num = (s64)(r % (u64)range) - (range >> 1);
+    if ((raster_test_random(&rng) & 7u) == 0) {
+      num = ((s64)(s32)raster_test_random(&rng)) * 256;
+    }
+    check(raster_test_exact_div(num, den) == num / (s64)den,
+          "reciprocal division matches signed truncation");
+  }
+  for (u32 i = 0; i < 4000; i++) {
+    s32 den = (s32)(raster_test_random(&rng) % 1000000u) + 1;
+    s64 num = 0;
+    switch (i & 3u) {
+    case 0:
+      num = (s64)(s32)raster_test_random(&rng);
+      break;
+    case 1:
+      num = (s64)(s32)raster_test_random(&rng) * 511ll;
+      break;
+    case 2:
+      num = (s64)((raster_test_random(&rng) & 0xFFFFFu) << 12) -
+            (s64)((raster_test_random(&rng) & 0xFFFFFu) << 11);
+      break;
+    default:
+      num = ((s64)raster_test_random(&rng) << 20) -
+            ((s64)raster_test_random(&rng) << 19);
+      break;
+    }
+    s32 q;
+    s32 rem;
+    raster_test_floor_divmod(num, den, &q, &rem);
+    s64 expected_q = num / (s64)den;
+    s64 expected_rem = num % (s64)den;
+    if (expected_rem < 0) {
+      expected_rem += den;
+      expected_q--;
+    }
+    check(q == (s32)expected_q && rem == (s32)expected_rem,
+          "floor_divmod matches 64-bit reference");
+  }
+  // Edge denominator magnitudes and extreme reachable gradients.
+  s64 edge_nums[] = {0, 1, -1, 255 * 256, -255 * 256, 260000ll * 256,
+                     -260000ll * 256, (s64)1 << 46, -((s64)1 << 46)};
+  s32 edge_dens[] = {1, -1, 2, -2, 3, -3, 511, -511, 1048575, -1048575};
+  for (s32 den : edge_dens) {
+    for (s64 num : edge_nums) {
+      check(raster_test_exact_div(num, den) == num / (s64)den,
+            "reciprocal division matches edge inputs");
+    }
+  }
 }
 
 int main() {
@@ -8980,6 +9132,7 @@ int main() {
   test_cdda_playback();
   test_cdrom_play_report();
   test_spu_cd_audio();
+  test_raster_arithmetic();
   test_raster_differential();
   test_file_map();
   test_sio0_registers();

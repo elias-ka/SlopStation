@@ -47,13 +47,13 @@ JitEncoder& jit_encoder_scratch() {
 
 #if defined(_WIN32)
 inline constexpr u32 JIT_FRAME_SIZE =
-    48; // 32 shadow, 8 store arg, 8 start cycles
+    56; // 32 shadow, 8 store arg, 8 start cycles, 8 alignment
 inline constexpr u32 JIT_START_CYCLES_OFFSET = 40;
 inline x86::Gp const JIT_CYCLES_REG = x86::rdi;
 #else
 // SysV keeps the code-cache pointer in the root frame so r15 can carry the
 // cycle total across chained blocks.
-inline constexpr u32 JIT_FRAME_SIZE = 24;
+inline constexpr u32 JIT_FRAME_SIZE = 32;
 inline constexpr u32 JIT_START_CYCLES_OFFSET = 0;
 inline constexpr u32 JIT_CACHE_STACK_OFFSET = 8;
 inline x86::Gp const JIT_CYCLES_REG = x86::r15;
@@ -300,12 +300,16 @@ bool can_inline(CachedOp const* op) {
   case BlockOp::Mtlo:
   case BlockOp::Lb:
   case BlockOp::Lh:
+  case BlockOp::Lwl:
   case BlockOp::Lw:
   case BlockOp::Lbu:
   case BlockOp::Lhu:
+  case BlockOp::Lwr:
   case BlockOp::Sb:
   case BlockOp::Sh:
+  case BlockOp::Swl:
   case BlockOp::Sw:
+  case BlockOp::Swr:
   case BlockOp::Lwc2:
   case BlockOp::Swc2:
     return true;
@@ -439,6 +443,8 @@ struct JitStub {
   u32 index;
   u32 slot_offset;
   u32 access_offset;
+  u32 slot_offset2;
+  u32 access_offset2;
   u32 stub_offset;
   u32 scratch_stub_offset;
   u32 size_sign;
@@ -446,6 +452,8 @@ struct JitStub {
   u8 cache_guest[JIT_GPR_CACHE_SLOTS];
   u8 cache_dirty[JIT_GPR_CACHE_SLOTS];
   bool is_store;
+  bool has_second_site;
+  bool has_scratch_stub;
 };
 
 // Block-local guest register cache. Four volatile registers hold the values
@@ -573,6 +581,7 @@ struct JitEmitState {
   asmjit::Label block_tail;
   u32 total_ops;
   u32 count;
+  u32 site_count;
   u32 cold_count;
   u32 side_exit_count;
   u32 chain_offset;
@@ -726,6 +735,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
                  bool slow_pc, u32 index) {
   BlockOp id = (BlockOp)op->id;
   bool is_store = id == BlockOp::Sb || id == BlockOp::Sh || id == BlockOp::Sw ||
+                  id == BlockOp::Swl || id == BlockOp::Swr ||
                   id == BlockOp::Swc2;
   u32 width = 4;
   bool sign = false;
@@ -751,6 +761,10 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     break;
   case BlockOp::Lw:
   case BlockOp::Lwc2:
+  case BlockOp::Lwl:
+  case BlockOp::Lwr:
+  case BlockOp::Swl:
+  case BlockOp::Swr:
     width = 4;
     break;
   case BlockOp::Swc2:
@@ -771,6 +785,142 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   }
   u32 size_sign = width | (sign ? 8u : 0u);
   bool const fastmem = bus->fastmem_base != nullptr;
+  bool const is_unaligned =
+      id == BlockOp::Lwl || id == BlockOp::Lwr || id == BlockOp::Swl ||
+      id == BlockOp::Swr;
+
+  if (is_unaligned) {
+    if (!fastmem || !patch || slow_pc) {
+      emit_slow_memory_inline(a, op, pc, index, epilogue, emit);
+      return;
+    }
+    asmjit::Label slow = a.new_label();
+    asmjit::Label resume = a.new_label();
+    cache_read(a, &emit->cache, op->rs, x86::eax);
+    a.add(x86::eax, asmjit::imm(op->aux));
+    a.mov(x86::edx, x86::eax);
+    a.and_(x86::edx, asmjit::imm(~3u));
+    a.mov(x86::esi, x86::eax);
+    a.and_(x86::esi, asmjit::imm(3u));
+    a.shl(x86::esi, asmjit::imm(3));
+
+    DCHECK(emit->count < (u32)countof(emit->stubs));
+    JitStub& stub = emit->stubs[emit->count++];
+    stub = {};
+    stub.label = slow;
+    stub.resume_label = resume;
+    stub.op = op;
+    stub.guest_pc = pc;
+    stub.index = index;
+    stub.size_sign = 4;
+    stub.is_store = is_store;
+    stub.has_scratch_stub = false;
+    for (u32 slot = 0; slot < JIT_GPR_CACHE_SLOTS; slot++) {
+      stub.cache_guest[slot] = emit->cache.guest[slot];
+      stub.cache_dirty[slot] = emit->cache.dirty[slot] ? 1 : 0;
+    }
+
+    if (!is_store) {
+      stub.has_second_site = false;
+      emit->site_count++;
+      u32 const slot_offset = (u32)a.offset();
+      for (u32 i = 0; i < JIT_PATCH_SLOT_SIZE; i++) {
+        a.nop();
+      }
+      u32 const access_offset = (u32)a.offset();
+      a.mov(x86::eax, x86::dword_ptr(x86::r12, x86::rdx));
+      stub.slot_offset = slot_offset;
+      stub.access_offset = access_offset;
+
+      asmjit::Label ram_cost = a.new_label();
+      asmjit::Label cost_done = a.new_label();
+      a.test(x86::edx, asmjit::imm(0x1F000000u));
+      a.jz(ram_cost);
+      emit_bios_data_cost(a);
+      a.jmp(cost_done);
+      a.bind(ram_cost);
+      a.add(JIT_CYCLES_REG, asmjit::imm(6));
+      a.bind(cost_done);
+
+      // Merge the aligned word with the destination register's old value.
+      cache_read(a, &emit->cache, op->rt, x86::edx);
+      if (id == BlockOp::Lwl) {
+        a.mov(x86::ecx, asmjit::imm(24));
+        a.sub(x86::ecx, x86::esi);
+        a.shl(x86::eax, x86::cl);
+        a.mov(x86::ecx, x86::esi);
+        a.mov(x86::esi, asmjit::imm(0x00FFFFFFu));
+        a.shr(x86::esi, x86::cl);
+        a.and_(x86::edx, x86::esi);
+      } else {
+        a.mov(x86::ecx, x86::esi);
+        a.shr(x86::eax, x86::cl);
+        a.mov(x86::ecx, asmjit::imm(24));
+        a.sub(x86::ecx, x86::esi);
+        a.mov(x86::esi, asmjit::imm(0xFFFFFF00u));
+        a.shl(x86::esi, x86::cl);
+        a.and_(x86::edx, x86::esi);
+      }
+      a.or_(x86::eax, x86::edx);
+      emit_load_commit(a, op, &emit->cache, emit->future_reads[index]);
+    } else {
+      stub.has_second_site = true;
+      emit->site_count += 2;
+      u32 const slot_offset = (u32)a.offset();
+      for (u32 i = 0; i < JIT_PATCH_SLOT_SIZE; i++) {
+        a.nop();
+      }
+      u32 const access_offset = (u32)a.offset();
+      a.mov(x86::eax, x86::dword_ptr(x86::r12, x86::rdx));
+      stub.slot_offset = slot_offset;
+      stub.access_offset = access_offset;
+
+      cache_read(a, &emit->cache, op->rt, x86::ecx);
+      a.push(x86::rdx);
+      a.mov(x86::edx, x86::ecx);
+      if (id == BlockOp::Swl) {
+        a.mov(x86::ecx, asmjit::imm(24));
+        a.sub(x86::ecx, x86::esi);
+        a.shr(x86::edx, x86::cl);
+        a.mov(x86::ecx, x86::esi);
+        a.mov(x86::esi, asmjit::imm(0xFFFFFF00u));
+        a.shl(x86::esi, x86::cl);
+        a.and_(x86::eax, x86::esi);
+      } else {
+        a.mov(x86::ecx, x86::esi);
+        a.shl(x86::edx, x86::cl);
+        a.mov(x86::ecx, asmjit::imm(24));
+        a.sub(x86::ecx, x86::esi);
+        a.mov(x86::esi, asmjit::imm(0x00FFFFFFu));
+        a.shr(x86::esi, x86::cl);
+        a.and_(x86::eax, x86::esi);
+      }
+      a.or_(x86::eax, x86::edx);
+      a.pop(x86::rdx);
+
+      u32 const slot_offset2 = (u32)a.offset();
+      for (u32 i = 0; i < JIT_PATCH_SLOT_SIZE; i++) {
+        a.nop();
+      }
+      u32 const access_offset2 = (u32)a.offset();
+      a.mov(x86::dword_ptr(x86::r12, x86::rdx), x86::eax);
+      stub.slot_offset2 = slot_offset2;
+      stub.access_offset2 = access_offset2;
+
+      asmjit::Label ram_cost = a.new_label();
+      asmjit::Label cost_done = a.new_label();
+      a.test(x86::edx, asmjit::imm(0x1F000000u));
+      a.jz(ram_cost);
+      emit_bios_data_cost(a);
+      a.jmp(cost_done);
+      a.bind(ram_cost);
+      a.add(JIT_CYCLES_REG, asmjit::imm(6));
+      a.bind(cost_done);
+    }
+    stub.resume_cache = emit->cache;
+    a.bind(resume);
+    return;
+  }
 
   // A zero base register makes the guest address a compile-time constant.
   // Ask the bus once; a mapped address skips the patch slot and alignment
@@ -889,6 +1039,9 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     stub.access_offset = access_offset;
     stub.size_sign = size_sign;
     stub.is_store = is_store;
+    stub.has_second_site = false;
+    stub.has_scratch_stub = true;
+    emit->site_count++;
     for (u32 slot = 0; slot < JIT_GPR_CACHE_SLOTS; slot++) {
       stub.cache_guest[slot] = emit->cache.guest[slot];
       stub.cache_dirty[slot] = emit->cache.dirty[slot] ? 1 : 0;
@@ -1155,12 +1308,16 @@ static bool block_op_is_memory(BlockOp id) {
   switch (id) {
   case BlockOp::Lb:
   case BlockOp::Lh:
+  case BlockOp::Lwl:
   case BlockOp::Lw:
   case BlockOp::Lbu:
   case BlockOp::Lhu:
+  case BlockOp::Lwr:
   case BlockOp::Sb:
   case BlockOp::Sh:
+  case BlockOp::Swl:
   case BlockOp::Sw:
+  case BlockOp::Swr:
   case BlockOp::Lwc2:
   case BlockOp::Swc2:
     return true;
@@ -1916,12 +2073,16 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   }
   case BlockOp::Lb:
   case BlockOp::Lh:
+  case BlockOp::Lwl:
   case BlockOp::Lw:
   case BlockOp::Lbu:
   case BlockOp::Lhu:
+  case BlockOp::Lwr:
   case BlockOp::Sb:
   case BlockOp::Sh:
+  case BlockOp::Swl:
   case BlockOp::Sw:
+  case BlockOp::Swr:
   case BlockOp::Lwc2:
   case BlockOp::Swc2:
     emit_memory(a, bus, op, pc, epilogue, emit, patch, slow_pc, index);
@@ -2021,6 +2182,7 @@ static void emit_shared_root(JitEncoder& a) {
   a.push(x86::r12);
   a.push(x86::r13);
   a.push(x86::r15);
+  a.push(x86::rsi);
 #if defined(_WIN32)
   a.push(x86::rdi);
 #endif
@@ -2062,6 +2224,7 @@ static void emit_shared_return(JitEncoder& a) {
 #if defined(_WIN32)
   a.pop(x86::rdi);
 #endif
+  a.pop(x86::rsi);
   a.pop(x86::r15);
   a.pop(x86::r13);
   a.pop(x86::r12);
@@ -2179,6 +2342,7 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
                 CachedOp const* ops, JitEmitState* emit, bool patch,
                 JitContext const* jit) {
   emit->count = 0;
+  emit->site_count = 0;
   emit->cold_count = 0;
   emit->side_exit_count = 0;
   emit->chain_offset = 0;
@@ -2378,11 +2542,15 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
     }
     emit_slow_memory_stub(a, stub, return_block, emit);
     emit->cache = saved;
-    u32 const stub_width = stub.size_sign & 7u;
-    bool const stub_sign = (stub.size_sign & 8u) != 0;
-    stub.scratch_stub_offset = (u32)a.offset();
-    emit_scratch_stub(a, stub, stub.commit_label, stub_width, stub_sign,
-                      emit);
+    if (stub.has_scratch_stub) {
+      u32 const stub_width = stub.size_sign & 7u;
+      bool const stub_sign = (stub.size_sign & 8u) != 0;
+      stub.scratch_stub_offset = (u32)a.offset();
+      emit_scratch_stub(a, stub, stub.commit_label, stub_width, stub_sign,
+                        emit);
+    } else {
+      stub.scratch_stub_offset = stub.stub_offset;
+    }
   }
 
   // Cold exits for CU2-disabled COP2 operations. The hot path checks CU2 and
@@ -2609,11 +2777,12 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   }
 
   if (jit->span_count >= JIT_MAX_SPANS ||
-      jit->site_count + emit.count > JIT_MAX_SITES || emit.count > 0x1FFFu) {
+      jit->site_count + emit.site_count > JIT_MAX_SITES ||
+      emit.site_count > 0x1FFFu) {
     return nullptr;
   }
   jit_grow_spans(jit, jit->span_count + 1);
-  jit_grow_sites(jit, jit->site_count + emit.count);
+  jit_grow_sites(jit, jit->site_count + emit.site_count);
 
   asmjit::JitAllocator::Span span;
   asmjit::Error err = runtime.allocator().alloc(
@@ -2647,20 +2816,28 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   block->jit_body_entry = (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;
-  for (u32 i = 0; i < emit.count; i++) {
-    JitStub const& stub = emit.stubs[i];
+  auto add_site = [&](JitStub const& stub, u32 slot_offset, u32 access_offset,
+                      bool is_write) {
     JitCallsite& site = jit->sites[jit->site_count++];
     mem_zero(&site, (iz)sizeof(JitCallsite));
-    site.access_offset = stub.access_offset;
-    site.slot_offset = stub.slot_offset;
+    site.access_offset = access_offset;
+    site.slot_offset = slot_offset;
     site.stub_offset = stub.stub_offset;
     site.scratch_stub_offset = stub.scratch_stub_offset;
     site.guest_pc = stub.guest_pc;
     site.width = (u16)(stub.size_sign & 7u);
     site.sign = (stub.size_sign & 8u) != 0;
-    site.is_write = stub.is_store;
+    site.is_write = is_write;
     site.dst = (u8)stub.op->rt;
     site.load_mode = (u8)stub.op->load_mode;
+  };
+  for (u32 i = 0; i < emit.count; i++) {
+    JitStub const& stub = emit.stubs[i];
+    add_site(stub, stub.slot_offset, stub.access_offset,
+             !stub.has_second_site && stub.is_store);
+    if (stub.has_second_site) {
+      add_site(stub, stub.slot_offset2, stub.access_offset2, true);
+    }
   }
 
   JitSpan& info = jit->spans[jit->span_count++];
@@ -2668,7 +2845,7 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   info.rw = (u8*)span.rw();
   info.size = code_size;
   info.site_start = site_start;
-  info.site_count = emit.count;
+  info.site_count = emit.site_count;
   info.retired = false;
   block->jit_span_rx = info.rx;
   jit->compile_count++;

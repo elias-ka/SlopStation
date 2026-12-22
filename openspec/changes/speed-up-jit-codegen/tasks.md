@@ -13,8 +13,8 @@
 
 ## 3. Inline unaligned memory operations
 
-- [ ] 3.1 Add fastmem inline emission for `Lwl`/`Lwr`/`Swl`/`Swr` with exact merge formulas, load-mode commits, fault patching, and helper fallback for isolated/slow/faulting cases
-- [ ] 3.2 Differential-test all byte alignments, sign/merge combinations, load-delay/cancel successors, and crossing-page faults against the interpreter; run `slopstation_test_cpu` with `--jit on` and `--jit off`
+- [x] 3.1 Add fastmem inline emission for `Lwl`/`Lwr`/`Swl`/`Swr` with exact merge formulas, load-mode commits, fault patching, and helper fallback for isolated/slow/faulting cases
+- [x] 3.2 Differential-test all byte alignments, sign/merge combinations, load-delay/cancel successors, and crossing-page faults against the interpreter; run `slopstation_test_cpu` with `--jit on` and `--jit off`
 
 ## 4. Successor prediction and low-RAM chaining
 

@@ -3326,6 +3326,190 @@ static void test_jit_memory_differential() {
   arena_destroy(arena);
 }
 
+static void test_jit_unaligned_differential() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "unaligned differential JIT created");
+
+  u32 case_index = 0;
+  auto check_block = [&](u32 pc, u32 base, u32 reg9, u32 mem_addr,
+                         u32 mem_before, bool touch_mem, bool expect_patch,
+                         char const* label) {
+    CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+    check(block != nullptr, label);
+    void* entry = cache->jit->compile(cache->jit->ctx, bus, block);
+    check(entry != nullptr, label);
+    auto prepare = [&]() {
+      reset_cpu_for_program(machine, pc);
+      machine->cpu.gpr[8] = base;
+      machine->cpu.gpr[9] = reg9;
+      bus->fault = false;
+      bus->immediate = false;
+      if (touch_mem) {
+        bus_write32(bus, mem_addr, mem_before);
+      }
+    };
+    prepare();
+    u64 const patches_before = jit_patch_count(cache->jit);
+    cache->jit->bind(cache->jit->ctx, bus);
+    u32 const jit_cycles = ((u32 (*)(Cpu*, Bus*, CodeCache*, u64))entry)(
+        &machine->cpu, bus, cache, 0);
+    cache->jit->unbind(cache->jit->ctx);
+    Cpu const jit_cpu = machine->cpu;
+    bool const jit_fault = bus->fault;
+    bool const jit_immediate = bus->immediate;
+    u32 const jit_mem = bus_read32(bus, mem_addr);
+    if (expect_patch) {
+      check(jit_patch_count(cache->jit) > patches_before, label);
+    }
+
+    prepare();
+    u32 const ref_cycles = cpu_run_block(&machine->cpu, bus, block);
+    bool const ref_fault = bus->fault;
+    bool const ref_immediate = bus->immediate;
+    u32 const ref_mem = bus_read32(bus, mem_addr);
+    check_cpu_same(&jit_cpu, &machine->cpu, label);
+    check(jit_cycles == ref_cycles, label);
+    check(jit_fault == ref_fault, label);
+    check(jit_immediate == ref_immediate, label);
+    check(jit_mem == ref_mem, label);
+  };
+
+  u32 const code_base = 0x001A0000;
+  u32 const mem_addr = 0x00100080;
+  u32 const word = 0x89ABCDEFu;
+  u32 const initial_dest = 0x55AA33CCu;
+  u32 const load_ops[] = {0x22u, 0x26u}; // lwl, lwr
+  for (u32 op_index = 0; op_index < countof(load_ops); op_index++) {
+    for (u32 align = 0; align < 4; align++) {
+      for (u32 mode = 0; mode < 3; mode++) {
+        u32 const pc = code_base + case_index * 0x20u;
+        case_index++;
+        u32 pos = pc;
+        bus_write32(bus, pos, encode_i(load_ops[op_index], 8, 9, align));
+        pos += 4;
+        if (mode == 0) {
+          bus_write32(bus, pos, encode_i(0x09, 0, 10, 1)); // immediate
+        } else if (mode == 1) {
+          bus_write32(bus, pos, encode_r(9, 9, 10, 0, 0x20)); // delayed read
+        } else {
+          bus_write32(bus, pos, encode_i(0x09, 0, 9, 0x77)); // cancel
+        }
+        pos += 4;
+        bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+        pos += 4;
+        bus_write32(bus, pos, 0);
+        check_block(pc, mem_addr, initial_dest, mem_addr, word, true, false,
+                    "unaligned load alignment/merge matches");
+      }
+    }
+  }
+
+  u32 const store_ops[] = {0x2Au, 0x2Eu}; // swl, swr
+  u32 const data_values[] = {0x00000000u, 0xFFFFFFFFu, 0x89ABCDEFu,
+                             0x12345678u};
+  u32 const before_values[] = {0xA1B2C3D4u, 0x00000000u};
+  for (u32 op_index = 0; op_index < countof(store_ops); op_index++) {
+    for (u32 align = 0; align < 4; align++) {
+      for (u32 d = 0; d < countof(data_values); d++) {
+        u32 const before = before_values[(d + align) & 1u];
+        u32 const pc = code_base + case_index * 0x20u;
+        case_index++;
+        u32 pos = pc;
+        bus_write32(bus, pos, encode_i(store_ops[op_index], 8, 9, align));
+        pos += 4;
+        bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+        pos += 4;
+        bus_write32(bus, pos, 0);
+        check_block(pc, mem_addr, data_values[d], mem_addr, before, true,
+                    false, "unaligned store merge matches");
+      }
+    }
+  }
+
+  // A byte-addressed access at the last bytes of a mapped RAM page still
+  // touches one aligned word inside the page.
+  u32 const boundary_base = 0x001FFFFCu;
+  for (u32 op_index = 0; op_index < countof(load_ops); op_index++) {
+    u32 const pc = code_base + case_index * 0x20u;
+    case_index++;
+    u32 pos = pc;
+    bus_write32(bus, pos, encode_i(load_ops[op_index], 8, 9, 3));
+    pos += 4;
+    bus_write32(bus, pos, encode_i(0x09, 0, 10, 1));
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    check_block(pc, boundary_base, initial_dest, boundary_base, word, true,
+                false, "unaligned page-end load matches");
+  }
+
+  // Scratchpad bytes take the guarded-window fault stub and checked helper.
+  u32 const scratch_addr = 0x1F800100u;
+  for (u32 op_index = 0; op_index < countof(load_ops); op_index++) {
+    u32 const pc = code_base + case_index * 0x20u;
+    case_index++;
+    u32 pos = pc;
+    bus_write32(bus, pos, encode_i(load_ops[op_index], 8, 9, 1));
+    pos += 4;
+    bus_write32(bus, pos, encode_i(0x09, 0, 10, 1));
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    check_block(pc, scratch_addr, initial_dest, scratch_addr, word, true, true,
+                "unaligned scratchpad load matches");
+  }
+  for (u32 op_index = 0; op_index < countof(store_ops); op_index++) {
+    u32 const pc = code_base + case_index * 0x20u;
+    case_index++;
+    u32 pos = pc;
+    bus_write32(bus, pos, encode_i(store_ops[op_index], 8, 9, 1));
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    check_block(pc, scratch_addr, word, scratch_addr, 0xA1B2C3D4u, true, true,
+                "unaligned scratchpad store matches");
+  }
+
+  // Unmapped KSEG2 faults at the checked aligned-word read and raises DBE.
+  for (u32 op_index = 0; op_index < countof(load_ops); op_index++) {
+    u32 const pc = code_base + case_index * 0x20u;
+    case_index++;
+    u32 pos = pc;
+    bus_write32(bus, pos, encode_i(load_ops[op_index], 8, 9, 1));
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    check_block(pc, 0xC0000100u, initial_dest, mem_addr, word, true, true,
+                "unaligned KSEG2 fault matches");
+  }
+
+  // BIOS says read-only: SWL/SWR read succeeds and the store fault patches
+  // to the slow helper, which discards the write.
+  u32 const bios_addr = 0x1FC00010u;
+  for (u32 op_index = 0; op_index < countof(store_ops); op_index++) {
+    u32 const pc = code_base + case_index * 0x20u;
+    case_index++;
+    u32 pos = pc;
+    bus_write32(bus, pos, encode_i(store_ops[op_index], 8, 9, 1));
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    check_block(pc, bios_addr, 0x76543210u, bios_addr, 0u, false, true,
+                "unaligned BIOS store matches");
+  }
+
+  arena_destroy(arena);
+}
+
 static void test_jit_isolated_mode(bool fastmem) {
   Arena* arena = arena_create(64 << 20);
   MachineConfig config{
@@ -10247,6 +10431,7 @@ int main() {
   test_jit_chain_interrupt_boundary();
   test_jit_fastmem_single_step();
   test_jit_memory_differential();
+  test_jit_unaligned_differential();
   test_jit_isolated_mode();
   test_jit_exception_differential();
   test_jit_overflow_differential();

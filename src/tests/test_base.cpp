@@ -3451,6 +3451,111 @@ static void test_jit_exception_differential() {
   arena_destroy(arena);
 }
 
+static void emit_test_load_imm(Bus* bus, u32* pos, u32 reg, u32 value) {
+  bus_write32(bus, *pos, 0x3C000000u | (reg << 16) | (value >> 16));
+  *pos += 4;
+  bus_write32(bus, *pos,
+              0x34000000u | (reg << 21) | (reg << 16) | (value & 0xFFFFu));
+  *pos += 4;
+}
+
+static void test_jit_overflow_differential() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "overflow differential JIT created");
+
+  u32 const values[] = {
+      0u,          1u,          2u,          0x7FFFFFFFu, 0x80000000u,
+      0xFFFFFFFFu, 0x7FFFFFFEu, 0x80000001u, 0x40000000u, 0xC0000000u,
+      0x0000FFFFu, 0xFFFF0000u, 0x12345678u, 0xDEADBEEFu,
+  };
+  u32 rng = 0x9E3779B9u;
+  auto next = [&]() {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return rng;
+  };
+  u32 case_index = 0;
+  for (u32 kind = 0; kind < 3; kind++) {
+    for (u32 sample = 0; sample < 18; sample++) {
+      u32 rs = sample < countof(values) ? values[sample] : next();
+      u32 rt = sample < countof(values) ? values[countof(values) - 1 - sample]
+                                        : next();
+      s16 imm = (s16)(sample < countof(values)
+                          ? (s32)values[countof(values) - 1 - sample]
+                          : (s32)next());
+      u32 pc = 0x00160000u + case_index * 0x40u;
+      case_index++;
+      u32 pos = pc;
+      emit_test_load_imm(bus, &pos, 8, rs);
+      if (kind != 2) {
+        emit_test_load_imm(bus, &pos, 9, rt);
+      }
+      u32 op_pc = pos;
+      if (kind == 0) {
+        bus_write32(bus, pos, encode_r(8, 9, 10, 0, 0x20)); // add
+      } else if (kind == 1) {
+        bus_write32(bus, pos, encode_r(8, 9, 10, 0, 0x22)); // sub
+      } else {
+        bus_write32(bus, pos, encode_i(0x08, 8, 10, (u32)(u16)imm)); // addi
+      }
+      pos += 4;
+      bus_write32(bus, pos, 0); // nop
+      pos += 4;
+      bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
+      pos += 4;
+      bus_write32(bus, pos, 0); // delay slot
+      pos += 4;
+      CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+      check(block != nullptr && (u32)block->count * 4u == pos - pc,
+            "jit overflow differential block built");
+      char label[64];
+      std::snprintf(label, sizeof(label), "jit overflow case %u kind %u", sample,
+                    kind);
+      (void)op_pc;
+      check_jit_block(machine, block, pc, label);
+      check(block != nullptr, "jit overflow block stays available");
+    }
+  }
+
+  // Overflow in branch delay slots preserves EPC and CAUSE.BD/BT.
+  struct DelayCase {
+    u32 rs;
+    u32 rt;
+    u32 op_inst;
+  };
+  DelayCase const delay_cases[] = {
+      {0x7FFFFFFFu, 1u, encode_r(8, 9, 10, 0, 0x20)}, // add
+      {0x80000000u, 1u, encode_r(8, 9, 10, 0, 0x22)}, // sub
+      {0x7FFFFFFFu, 0u, encode_i(0x08, 8, 10, 1)},    // addi
+  };
+  for (u32 i = 0; i < countof(delay_cases); i++) {
+    DelayCase const& item = delay_cases[i];
+    u32 pc = 0x00168000u + i * 0x60u;
+    u32 pos = pc;
+    emit_test_load_imm(bus, &pos, 8, item.rs);
+    if ((item.op_inst >> 26) == 0) {
+      emit_test_load_imm(bus, &pos, 9, item.rt);
+    }
+    bus_write32(bus, pos, encode_i(0x04, 0, 0, 1)); // beq zero, zero, +1
+    pos += 4;
+    bus_write32(bus, pos, item.op_inst); // delay slot overflows
+    pos += 4;
+    bus_write32(bus, pos, 0x240B0055); // target marker
+    CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+    check(block != nullptr, "jit delay-slot overflow block built");
+    char label[64];
+    std::snprintf(label, sizeof(label), "jit delay-slot overflow case %u", i);
+    check_jit_block(machine, block, pc, label);
+  }
+
+  arena_destroy(arena);
+}
+
 static void test_jit_block_differential() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -9941,6 +10046,7 @@ int main() {
   test_jit_memory_differential();
   test_jit_isolated_mode();
   test_jit_exception_differential();
+  test_jit_overflow_differential();
   test_jit_block_differential();
   test_jit_chain_differential();
   test_jit_helper_chain_differential();

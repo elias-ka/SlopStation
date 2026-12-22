@@ -513,6 +513,8 @@ public:
   void jb(asmjit::Label l) { jcc(2, l); }
   void jae(asmjit::Label l) { jcc(3, l); }
   void jbe(asmjit::Label l) { jcc(6, l); }
+  void jo(asmjit::Label l) { jcc(0, l); }
+  void jno(asmjit::Label l) { jcc(1, l); }
   void jl(asmjit::Label l) { jcc(12, l); }
   void jge(asmjit::Label l) { jcc(13, l); }
   void jle(asmjit::Label l) { jcc(14, l); }
@@ -551,6 +553,8 @@ public:
   }
   void cmove(Gp dst, Gp src) { cmovcc(4, dst, src); }
   void cmovne(Gp dst, Gp src) { cmovcc(5, dst, src); }
+  void cmova(Gp dst, Gp src) { cmovcc(7, dst, src); }
+  void cmovbe(Gp dst, Gp src) { cmovcc(6, dst, src); }
   void cmovz(Gp dst, Gp src) { cmovcc(4, dst, src); }
   void cmovl(Gp dst, Gp src) { cmovcc(12, dst, src); }
   void cmovle(Gp dst, Gp src) { cmovcc(14, dst, src); }

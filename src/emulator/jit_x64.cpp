@@ -255,6 +255,9 @@ bool can_inline(BlockOp op) {
   case BlockOp::Addu:
   case BlockOp::Subu:
   case BlockOp::Addiu:
+  case BlockOp::Add:
+  case BlockOp::Sub:
+  case BlockOp::Addi:
   case BlockOp::And:
   case BlockOp::Or:
   case BlockOp::Xor:
@@ -1209,6 +1212,10 @@ static bool block_op_uses_gpr_cache(BlockOp id) {
   case BlockOp::Srav:
   case BlockOp::Addu:
   case BlockOp::Subu:
+  case BlockOp::Add:
+  case BlockOp::Sub:
+  case BlockOp::Addi:
+  case BlockOp::Addiu:
   case BlockOp::And:
   case BlockOp::Or:
   case BlockOp::Xor:
@@ -1223,7 +1230,6 @@ static bool block_op_uses_gpr_cache(BlockOp id) {
   case BlockOp::Mthi:
   case BlockOp::Mflo:
   case BlockOp::Mtlo:
-  case BlockOp::Addiu:
   case BlockOp::Slti:
   case BlockOp::Sltiu:
   case BlockOp::Andi:
@@ -1237,8 +1243,8 @@ static bool block_op_uses_gpr_cache(BlockOp id) {
   }
 }
 
-static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
-                                 u32 index, JitEmitState* emit) {
+static asmjit::Label emit_cold_exit(JitEncoder& a, CachedOp const* op, u32 pc,
+                                    u32 index, JitEmitState* emit) {
   DCHECK(emit->cold_count < (u32)countof(emit->cold_exits));
   JitColdExit& cold = emit->cold_exits[emit->cold_count++];
   cold.op = op;
@@ -1246,9 +1252,15 @@ static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
   cold.index = index;
   cold.cache = emit->cache;
   cold.label = a.new_label();
+  return cold.label;
+}
+
+static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
+                                 u32 index, JitEmitState* emit) {
+  asmjit::Label cold_label = emit_cold_exit(a, op, pc, index, emit);
   a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, cop0) + COP0_SR * 4));
   a.test(x86::edx, asmjit::imm(SR_CU2));
-  a.jz(cold.label);
+  a.jz(cold_label);
 }
 
 static void emit_gte_write_data(JitEncoder& a, u32 reg) {
@@ -1446,6 +1458,39 @@ static void emit_gte_read_control(JitEncoder& a, u32 reg) {
   }
 }
 
+static void emit_cached_checked_binary(JitEncoder& a, CachedOp const* op,
+                                       u32 pc, u32 index,
+                                       JitEmitState* emit, CachedAlu kind) {
+  asmjit::Label cold = emit_cold_exit(a, op, pc, index, emit);
+  cache_read(a, &emit->cache, op->rs, x86::eax);
+  cache_read(a, &emit->cache, op->rt, x86::ecx);
+  switch (kind) {
+  case CachedAlu::Add:
+    a.add(x86::eax, x86::ecx);
+    break;
+  case CachedAlu::Sub:
+    a.sub(x86::eax, x86::ecx);
+    break;
+  default:
+    NOTREACHED();
+    break;
+  }
+  a.jo(cold);
+  bool keep = (emit->future_reads[index] & (1u << op->rd)) != 0;
+  cache_write(a, &emit->cache, op->rd, x86::eax, keep);
+}
+
+static void emit_cached_checked_immediate(JitEncoder& a, CachedOp const* op,
+                                          u32 pc, u32 index,
+                                          JitEmitState* emit) {
+  asmjit::Label cold = emit_cold_exit(a, op, pc, index, emit);
+  cache_read(a, &emit->cache, op->rs, x86::eax);
+  a.add(x86::eax, asmjit::imm(op->aux));
+  a.jo(cold);
+  bool keep = (emit->future_reads[index] & (1u << op->rt)) != 0;
+  cache_write(a, &emit->cache, op->rt, x86::eax, keep);
+}
+
 void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
                  asmjit::Label epilogue, JitEmitState* emit, bool patch,
                  bool slow_pc, u32 index) {
@@ -1490,6 +1535,15 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   case BlockOp::Addiu:
     emit_cached_immediate(a, &emit->cache, op, emit->future_reads[index],
                           CachedAlu::Add);
+    break;
+  case BlockOp::Add:
+    emit_cached_checked_binary(a, op, pc, index, emit, CachedAlu::Add);
+    break;
+  case BlockOp::Sub:
+    emit_cached_checked_binary(a, op, pc, index, emit, CachedAlu::Sub);
+    break;
+  case BlockOp::Addi:
+    emit_cached_checked_immediate(a, op, pc, index, emit);
     break;
   case BlockOp::And:
     emit_cached_binary(a, &emit->cache, op, emit->future_reads[index],
@@ -2213,6 +2267,11 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
     JitColdExit& cold = emit->cold_exits[i];
     a.bind(cold.label);
     emit->cache = cold.cache;
+    // emit_inline already charged the op's fetch cycles before entering the
+    // hot path; the shared helper step charges them again itself.
+    if (cold.op->fetch_cycles != 0) {
+      a.sub(JIT_CYCLES_REG, asmjit::imm((u64)cold.op->fetch_cycles));
+    }
     emit_helper_call(a, cold.index, &emit->cache);
     a.jmp(return_block);
   }

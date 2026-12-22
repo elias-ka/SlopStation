@@ -130,3 +130,50 @@ manual-write drain ordering.
 Land block-loop preparation and the synthetic SPU bench first, then envelope
 skip and ADPCM improvements, then bulk CD audio and bulk SPU DMA. Each group is
 independent and must pass identical audio hashes and existing SPU tests.
+
+## Implementation notes
+
+- Block driver: `spu_process_frames` hoists plain/mixed masks, main volumes,
+  CD enable/volumes, and noise state across up to 64-frame chunks; stage writes
+  are kept in a local cursor and flushed on the same 256-frame boundaries.
+  Single-sample cycle-clock steps call the scalar `spu_sample_tick` unchanged.
+- ADPCM: filter-0 SSE2 decode handles every 4-bit shift (signed multiply for
+  shifts 0-12, exact arithmetic shift for shifts 13-15); scalar filter 1-4
+  decode is unrolled to four samples per loop iteration. `voice_output`
+  special-cases `advance == 0/1` and keeps the four history taps in locals.
+- CD: `cdrom_cdda_render` batches frames through the same `cdrom_cdda_step`
+  state machine; `SpuCdSource::frame_block` is installed by the machine and
+  selected by the block driver. The CD debug schema was regenerated.
+- Transfers: `spu_transfer_read_words`/`write_words` copy aligned contiguous
+  runs inside each 512 KiB wrap with word-helper fallback; `dma_run_spu` uses
+  them for contiguous RAM/mirror runs (falling back on wrap/misalignment/trace),
+  and `spu_drain_fifo` copies queued halfwords through a small byte buffer once.
+- Rejected experiments:
+  - Voice-major plain frame loop with a local `SpuVoice` copy and mix arrays:
+    regressed the synthetic plain/cd rates; reverted.
+  - Scheduled per-chunk envelope next-step events with exact `env_counter`
+    reconciliation: added scheduling/loop overhead and regressed the synthetic
+    plain/mixed rates; reverted. The exact `voice_env_step` helper and simple
+    counter tick remain.
+  - Naive per-voice SSE2 Gaussian was already rejected by the archived SPU
+    voice change and was not retried.
+
+## Verification results
+
+- Synthetic `slopstation_bench --path spu` (2000 x 735-frame chunks; hashes
+  identical before/after): plain `6df9492791145cbb`, mixed
+  `60127b1db386342f`, cd `bd9dc7a73ab059b7`.
+- Paired 5-run medians (baseline binary vs final candidate): plain
+  0.355 s -> 0.338 s (1.05x), mixed 0.425 s -> 0.410 s (1.04x), cd
+  0.343 s -> 0.342 s (~1.00x; the synthetic callback is dominated by voice
+  mixing, real host CD callbacks benefit from the bulk path).
+- Crash 600-field `--path game --profile` SPU share stayed ~21% (no
+  cycle-clock regression after single-sample dispatch was kept scalar).
+- `ctest --test-dir out/build/x64-windows -R slopstation --output-on-failure`:
+  23/23 pass. GPU golden manifest: 19/19 pass.
+- `slopstation_test_spu` cycle and host-clock audio captures: all six SHA-256
+  hashes unchanged from baseline:
+  cycle `7B201977...`, `1EEBEACA...`, `00AE0705...`; host
+  `BDEA86BE...`, `EAD469FE...`, `6F0A88ED...`.
+- Added differential tests: `test_spu_block_differential`,
+  `test_spu_transfer_bulk`, `test_cdrom_cdda_render`.

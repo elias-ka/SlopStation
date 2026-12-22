@@ -128,6 +128,75 @@ static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   std::fflush(stdout);
 }
 
+// Host-clock audio is produced in small CPU-progress chunks instead of one
+// field-sized burst before the field runs. A KON/KOF pair (or other register
+// writes) inside one guest frame therefore lands on distinct SPU samples, as
+// it would on the cycle clock, while playback still follows the host queue.
+static constexpr u64 HOST_AUDIO_CHUNK_CYCLES = 32768;
+
+struct HostAudioPacer {
+  u32 wanted;
+  u32 produced;
+  u32 field_cycles;
+  u64 field_start_cycle;
+  u64 last_cycle;
+};
+
+static void host_audio_begin(HostAudioPacer* pacer, HostFrontend const& host,
+                             Machine* machine) {
+  *pacer = {};
+  if (machine->spu_clock != SpuClock::Host || !host.audio_wanted) {
+    return;
+  }
+  pacer->wanted = host.audio_wanted(host.ctx);
+  if (pacer->wanted == 0) {
+    return;
+  }
+  pacer->field_cycles = gpu_next_field_cycles(&machine->gpu);
+  if (pacer->field_cycles == 0) {
+    pacer->field_cycles = 1;
+  }
+  pacer->field_start_cycle = machine->cpu.cycles_total;
+  pacer->last_cycle = pacer->field_start_cycle;
+}
+
+static void host_audio_step(HostAudioPacer* pacer, Machine* machine,
+                            bool finish_field) {
+  if (pacer->wanted == 0 || pacer->produced >= pacer->wanted) {
+    return;
+  }
+  u64 const now = machine->cpu.cycles_total;
+  if (!finish_field && now - pacer->last_cycle < HOST_AUDIO_CHUNK_CYCLES) {
+    return;
+  }
+  u64 const elapsed =
+      now > pacer->field_start_cycle ? now - pacer->field_start_cycle : 0;
+  u64 target;
+  if (finish_field || elapsed >= pacer->field_cycles) {
+    target = pacer->wanted;
+  } else {
+    target = (u64)pacer->wanted * elapsed / pacer->field_cycles;
+  }
+  if (target > pacer->wanted) {
+    target = pacer->wanted;
+  }
+  if (target <= pacer->produced) {
+    return;
+  }
+  u32 frames = (u32)(target - pacer->produced);
+  machine_audio_advance(machine, frames);
+  pacer->produced += frames;
+  pacer->last_cycle = now;
+}
+
+static void host_audio_end(HostAudioPacer* pacer, Machine* machine) {
+  if (pacer->wanted == 0) {
+    return;
+  }
+  host_audio_step(pacer, machine, true);
+  machine_audio_flush(machine);
+}
+
 SessionResult session_run(SessionConfig const& config) {
   CHECK(config.machine);
   Machine* machine = config.machine;
@@ -144,12 +213,8 @@ SessionResult session_run(SessionConfig const& config) {
     if (host.should_continue && !host.should_continue(host.ctx)) {
       break;
     }
-    if (machine->spu_clock == SpuClock::Host && host.audio_wanted) {
-      u32 wanted = host.audio_wanted(host.ctx);
-      if (wanted > 0) {
-        machine_audio_sync(machine, wanted);
-      }
-    }
+    HostAudioPacer audio{};
+    host_audio_begin(&audio, host, machine);
 
     u64 frame_start = host.now_ns ? host.now_ns(host.ctx) : 0;
 
@@ -174,7 +239,11 @@ SessionResult session_run(SessionConfig const& config) {
       }
       u64 cycles = use_precise
                        ? machine_step(machine)
-                       : machine_run(machine, 4'000'000, host.stop_on_frame);
+                       : machine_run(machine,
+                                     audio.wanted > 0
+                                         ? (u64)HOST_AUDIO_CHUNK_CYCLES
+                                         : 4'000'000,
+                                     host.stop_on_frame);
       if (debug && attached) {
         debug_server_after_step(debug);
       }
@@ -189,11 +258,13 @@ SessionResult session_run(SessionConfig const& config) {
       if (!use_precise) {
         ack_watch(machine, &sideload);
       }
+      host_audio_step(&audio, machine, false);
       if (machine->gpu.frame_ready) {
         break;
       }
     }
 
+    host_audio_end(&audio, machine);
     machine->gpu.frame_ready = false;
     fields++;
     flush_tty(&tty);

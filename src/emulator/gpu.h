@@ -259,6 +259,8 @@ void gpu_gp0_write_words(Gpu* gpu, u32 const* words, iz count);
 void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count);
 bool gpu_step(Gpu* gpu, u32 cpu_cycles);
 
+// CPU cycles until the field wraps at scanline zero.
+u32 gpu_next_field_cycles(Gpu const* gpu);
 // CPU cycles until the next scanline boundary. Zero means the boundary is
 // already due; callers should service the GPU before running more CPU.
 u32 gpu_next_scanline_cycles(Gpu const* gpu);

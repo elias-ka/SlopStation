@@ -1563,7 +1563,7 @@ u32 gpu_next_scanline_cycles(Gpu const* gpu) {
   return gpu_cycles_to_scanlines(gpu, 1);
 }
 
-static u32 gpu_next_field_cycles(Gpu const* gpu) {
+u32 gpu_next_field_cycles(Gpu const* gpu) {
   DCHECK(gpu);
   if (gpu->field_lines == 0) {
     return 0;

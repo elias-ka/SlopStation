@@ -126,6 +126,7 @@ static void machine_sync_cdrom(Machine* machine);
 static void machine_sync_dma(Machine* machine);
 static void machine_sync_mdec(Machine* machine);
 static void machine_sync_spu(Machine* machine);
+static void sync_spu_irq(Machine* machine);
 static void sync_sio_irqs(Machine* machine);
 static bool machine_watch_append(Machine* machine, u32 pc);
 
@@ -657,11 +658,31 @@ void machine_set_spu_clock(Machine* machine, SpuClock clock) {
   machine->spu_last_cycle = machine->cpu.cycles_total;
 }
 
+void machine_audio_advance(Machine* machine, u32 frames) {
+  CHECK(machine);
+  DCHECK(machine->spu_clock == SpuClock::Host);
+  if (frames == 0) {
+    return;
+  }
+  spu_step(&machine->spu, frames * SPU_SAMPLE_CYCLES);
+  machine->spu_last_cycle = machine->cpu.cycles_total;
+  // Host-clock sample ticks can latch the SPU IRQ address reach (or clear a
+  // level through a scripted key-off). Publish the new line immediately so
+  // the guest can service it before the next CPU chunk runs.
+  sync_spu_irq(machine);
+  interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+}
+
+void machine_audio_flush(Machine* machine) {
+  CHECK(machine);
+  spu_flush(&machine->spu);
+}
+
 void machine_audio_sync(Machine* machine, u32 frames) {
   CHECK(machine);
   DCHECK(machine->spu_clock == SpuClock::Host);
-  spu_advance_frames(&machine->spu, frames);
-  machine->spu_last_cycle = machine->cpu.cycles_total;
+  machine_audio_advance(machine, frames);
+  machine_audio_flush(machine);
 }
 
 // Timer sources are level lines; raise the CPU interrupt on a 0->1 transition.

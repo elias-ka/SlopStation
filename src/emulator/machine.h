@@ -156,6 +156,14 @@ void machine_set_spu_clock(Machine* machine, SpuClock clock);
 // valid while the host clock is selected.
 void machine_audio_sync(Machine* machine, u32 frames);
 
+// Chunked host-clock advance used while guest code runs: produces `frames`
+// frames without flushing the stage buffer and publishes any SPU interrupt
+// level immediately, so register writes between chunks keep their ordering.
+void machine_audio_advance(Machine* machine, u32 frames);
+
+// Flushes host-clock staged frames at a field boundary.
+void machine_audio_flush(Machine* machine);
+
 // Scheduled fast path: run the CPU until the next device deadline, an
 // observation PC, or `cycle_limit`. `stop_on_frame` returns at the field
 // boundary so the frontend can present. The precise `machine_step` remains the

@@ -370,6 +370,16 @@ static void machine_cd_audio(void* ctx, s16* left, s16* right) {
   }
 }
 
+static void machine_cd_audio_block(void* ctx, s16* interleaved, u32 frames) {
+  Machine* machine = (Machine*)ctx;
+  bool const was_active = machine->cdrom.playing || machine->cdrom.xa_active;
+  cdrom_cdda_render(&machine->cdrom, interleaved, frames);
+  if (was_active) {
+    machine->deadline_dirty |= MACHINE_DEVICE_CDROM;
+    machine->irq_dirty |= MACHINE_IRQ_CDROM;
+  }
+}
+
 static bool machine_cd_audio_active(void* ctx) {
   Machine const* machine = (Machine const*)ctx;
   return machine->cdrom.playing || machine->cdrom.xa_active;
@@ -596,6 +606,7 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   spu_init(&machine->spu, spu_ram, config.audio_sink);
   if (config.disc && config.disc->present) {
     machine->spu.cd_source.frame = machine_cd_audio;
+    machine->spu.cd_source.frame_block = machine_cd_audio_block;
     machine->spu.cd_source.active = machine_cd_audio_active;
     machine->spu.cd_source.ctx = machine;
   }

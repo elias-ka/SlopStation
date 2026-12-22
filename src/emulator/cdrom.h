@@ -241,5 +241,9 @@ char const* cdrom_command_name(u8 command);
 // playback still advances, but returns silence.
 void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right);
 
+// Renders `frames` interleaved stereo frames through the same per-frame state
+// machine as `cdrom_cdda_frame`, avoiding per-frame callback overhead.
+void cdrom_cdda_render(Cdrom* cdrom, s16* interleaved, u32 frames);
+
 // DMA channel 3 source. Returns four successive data-port bytes.
 u32 cdrom_read_word(Cdrom* cdrom);

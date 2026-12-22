@@ -238,9 +238,12 @@ struct Spu {
   u16 regs[SPU_REG_COUNT];
   SpuVoice voice[SPU_VOICE_COUNT];
 
-  // CD-DA input, pulled once per output frame. Null when no disc is mounted.
+  // CD-DA input. A frame callback covers per-sample callers; the optional
+  // block callback renders multiple frames in one call. Null when no disc is
+  // mounted.
   struct SpuCdSource {
     void (*frame)(void* ctx, s16* left, s16* right) = nullptr;
+    void (*frame_block)(void* ctx, s16* interleaved, u32 frames) = nullptr;
     // Optional activity predicate. When absent a mounted frame source is
     // treated as active so tests and stand-alone callers keep exact timing.
     bool (*active)(void* ctx) = nullptr;

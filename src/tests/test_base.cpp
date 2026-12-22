@@ -6994,6 +6994,15 @@ static void spu_diff_cd_frame(void* ctx, s16* left, s16* right) {
   *right = (s16)(n * 25173u);
 }
 
+static void spu_diff_cd_block(void* ctx, s16* interleaved, u32 frames) {
+  SpuDiffCd* cd = (SpuDiffCd*)ctx;
+  for (u32 i = 0; i < frames; i++) {
+    u32 n = cd->index++;
+    interleaved[i * 2] = (s16)(n * 40503u);
+    interleaved[i * 2 + 1] = (s16)(n * 25173u);
+  }
+}
+
 static bool spu_diff_state_equal(Spu const* a, Spu const* b) {
   return memcmp(a->regs, b->regs, sizeof(a->regs)) == 0 &&
          memcmp(a->voice, b->voice, sizeof(a->voice)) == 0 &&
@@ -7114,6 +7123,7 @@ static void test_spu_block_differential() {
     SpuDiffCd cd_ref{};
     if (trial & 8) {
       fast.cd_source.frame = spu_diff_cd_frame;
+      fast.cd_source.frame_block = spu_diff_cd_block;
       fast.cd_source.ctx = &cd_fast;
     }
     mem_copy(&ref, &fast, (iz)sizeof(Spu));
@@ -7122,6 +7132,7 @@ static void test_spu_block_differential() {
       ref.cd_source.ctx = &cd_ref;
     } else {
       fast.cd_source.frame = nullptr;
+      fast.cd_source.frame_block = nullptr;
       fast.cd_source.ctx = nullptr;
     }
 
@@ -7135,7 +7146,91 @@ static void test_spu_block_differential() {
           "spu block samples match scalar");
     check(spu_diff_state_equal(&fast, &ref),
           "spu block state matches scalar");
+    if (trial & 8) {
+      check(cd_fast.index == cd_ref.index,
+            "spu block CD source consumption matches scalar");
+    }
   }
+  arena_destroy(arena);
+}
+
+static void test_cdrom_cdda_render() {
+  Arena* arena = arena_create(1 << 20);
+  Cdrom base{};
+  base.atv[0] = 0x80;
+  base.atv[2] = 0x80;
+  base.playing = true;
+  base.position_lba = 0;
+  base.cdda_end_lba = 100;
+  base.cdda_frame = 1;
+  for (u32 i = 0; i < DISC_SECTOR_SIZE; i++) {
+    base.cdda_sector[i] = (u8)(i * 7u + 3u);
+  }
+  Cdrom frame_player{};
+  mem_copy(&frame_player, &base, (iz)sizeof(Cdrom));
+  Cdrom bulk_player{};
+  mem_copy(&bulk_player, &base, (iz)sizeof(Cdrom));
+  s16 bulk[300 * 2];
+  cdrom_cdda_render(&bulk_player, bulk, 300);
+  bool samples_match = true;
+  for (u32 i = 0; i < 300; i++) {
+    s16 left = 0;
+    s16 right = 0;
+    cdrom_cdda_frame(&frame_player, &left, &right);
+    samples_match = samples_match && bulk[i * 2] == left &&
+                    bulk[i * 2 + 1] == right;
+  }
+  check(samples_match, "cdda render matches per-frame output");
+  check(frame_player.cdda_frame == bulk_player.cdda_frame &&
+            frame_player.position_lba == bulk_player.position_lba,
+        "cdda render advances sector position identically");
+
+  Cdrom xa_base{};
+  xa_base.xa_active = true;
+  xa_base.xa_frames = 400;
+  xa_base.xa_phase = 0;
+  xa_base.xa_step = (u32)((((u64)37800u << 16) + 44100u / 2u) / 44100u);
+  xa_base.atv[0] = 0x80;
+  xa_base.atv[2] = 0x80;
+  for (u32 i = 0; i < CDROM_XA_FRAME_CAPACITY; i++) {
+    xa_base.xa_left[i] = (s16)(i * 97u);
+    xa_base.xa_right[i] = (s16)(-(s32)(i * 53u));
+  }
+  Cdrom xa_frame_player{};
+  mem_copy(&xa_frame_player, &xa_base, (iz)sizeof(Cdrom));
+  Cdrom xa_bulk_player{};
+  mem_copy(&xa_bulk_player, &xa_base, (iz)sizeof(Cdrom));
+  s16 xa_bulk[300 * 2];
+  cdrom_cdda_render(&xa_bulk_player, xa_bulk, 300);
+  bool xa_match = true;
+  for (u32 i = 0; i < 300; i++) {
+    s16 left = 0;
+    s16 right = 0;
+    cdrom_cdda_frame(&xa_frame_player, &left, &right);
+    xa_match = xa_match && xa_bulk[i * 2] == left &&
+               xa_bulk[i * 2 + 1] == right;
+  }
+  check(xa_match, "xa render matches per-frame output");
+  check(xa_frame_player.xa_phase == xa_bulk_player.xa_phase &&
+            xa_frame_player.xa_active == xa_bulk_player.xa_active,
+        "xa render advances phase and active state identically");
+
+  // Ending playback at a sector boundary must take the same path in bulk.
+  Cdrom ended{};
+  ended.playing = true;
+  ended.position_lba = 5;
+  ended.cdda_end_lba = 5;
+  ended.cdda_frame = 0;
+  Cdrom ended_bulk{};
+  mem_copy(&ended_bulk, &ended, (iz)sizeof(Cdrom));
+  s16 ended_left = 0;
+  s16 ended_right = 0;
+  cdrom_cdda_frame(&ended, &ended_left, &ended_right);
+  s16 ended_buffer[2] = {1, 1};
+  cdrom_cdda_render(&ended_bulk, ended_buffer, 1);
+  check(ended_left == ended_buffer[0] && ended_right == ended_buffer[1] &&
+            ended.playing == ended_bulk.playing,
+        "cdda render matches end-of-track transition");
   arena_destroy(arena);
 }
 
@@ -9787,6 +9882,7 @@ int main() {
   test_cdrom_play_report();
   test_spu_cd_audio();
   test_spu_block_differential();
+  test_cdrom_cdda_render();
   test_raster_arithmetic();
   test_raster_differential();
   test_file_map();

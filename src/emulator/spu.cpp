@@ -815,6 +815,7 @@ static void spu_process_frames(Spu* spu, u32 frames) {
       spu->control_enable != 0 && spu->control_unmute != 0;
   s32 const main_left = (s16)(spu->regs[SPU_OFFSET_MVOLL >> 1] << 1);
   s32 const main_right = (s16)(spu->regs[SPU_OFFSET_MVOLR >> 1] << 1);
+  bool const cd_block = spu->cd_source.frame_block != nullptr;
   bool const cd_frame = spu->cd_source.frame != nullptr;
   bool const cd_enabled = spu->control_i2sa_input != 0;
   s32 const cd_vol_left = (s16)spu->regs[SPU_OFFSET_AVOLL >> 1];
@@ -827,88 +828,102 @@ static void spu_process_frames(Spu* spu, u32 frames) {
 
   s16* const stage = spu->stage;
   u32 stage_frames = spu->stage_frames;
-  for (u32 frame = 0; frame < frames; frame++) {
-    if (noise_on) {
-      noise_counter++;
-      if (noise_counter >= noise_divisor) {
-        noise_counter = 0;
-        u32 bit = ((noise_lfsr >> 15) ^ (noise_lfsr >> 12) ^
-                   (noise_lfsr >> 11) ^ (noise_lfsr >> 10) ^ 1u) &
-                  1u;
-        noise_lfsr = ((noise_lfsr << 1) | (u64)bit) & 0xFFFFu;
-        noise_sample = (s16)noise_lfsr;
-      }
+  s16 cd_buf[64 * 2];
+  u32 remaining = frames;
+  bool first_sample = true;
+  while (remaining > 0) {
+    u32 const chunk = remaining < 64 ? remaining : 64;
+    if (cd_block) {
+      spu->cd_source.frame_block(spu->cd_source.ctx, cd_buf, chunk);
     }
-    if (frame == 0) {
-      spu_process_pending(spu);
-    }
-
-    s64 mix_left = 0;
-    s64 mix_right = 0;
-    u32 active = spu->active_mask;
-    if (plain) {
-      while (active != 0) {
-        u32 i = (u32)std::countr_zero(active);
-        active &= active - 1u;
-        SpuVoice* voice = &spu->voice[i];
-        DCHECK(voice->playing);
-        s16 sample = voice_tick_plain(spu, voice, i);
-        voice->out = sample;
-        s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
-        if (voice->volume_right == voice->volume_left) {
-          mix_left += left;
-          mix_right += left;
-        } else {
-          mix_left += left;
-          mix_right += ((s32)sample * (s32)voice->volume_right) >> 15;
+    for (u32 frame = 0; frame < chunk; frame++) {
+      if (noise_on) {
+        noise_counter++;
+        if (noise_counter >= noise_divisor) {
+          noise_counter = 0;
+          u32 bit = ((noise_lfsr >> 15) ^ (noise_lfsr >> 12) ^
+                     (noise_lfsr >> 11) ^ (noise_lfsr >> 10) ^ 1u) &
+                    1u;
+          noise_lfsr = ((noise_lfsr << 1) | (u64)bit) & 0xFFFFu;
+          noise_sample = (s16)noise_lfsr;
         }
       }
-    } else {
-      while (active != 0) {
-        u32 i = (u32)std::countr_zero(active);
-        active &= active - 1u;
-        SpuVoice* voice = &spu->voice[i];
-        DCHECK(voice->playing);
-        bool noise = ((spu->noise_mask >> i) & 1u) != 0;
-        s16 sample = voice_tick(spu, voice, i, noise, noise_sample);
-        voice->out = sample;
-        s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
-        if (voice->volume_right == voice->volume_left) {
-          mix_left += left;
-          mix_right += left;
-        } else {
-          mix_left += left;
-          mix_right += ((s32)sample * (s32)voice->volume_right) >> 15;
+      if (first_sample) {
+        spu_process_pending(spu);
+        first_sample = false;
+      }
+
+      s64 mix_left = 0;
+      s64 mix_right = 0;
+      u32 active = spu->active_mask;
+      if (plain) {
+        while (active != 0) {
+          u32 i = (u32)std::countr_zero(active);
+          active &= active - 1u;
+          SpuVoice* voice = &spu->voice[i];
+          DCHECK(voice->playing);
+          s16 sample = voice_tick_plain(spu, voice, i);
+          voice->out = sample;
+          s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
+          if (voice->volume_right == voice->volume_left) {
+            mix_left += left;
+            mix_right += left;
+          } else {
+            mix_left += left;
+            mix_right += ((s32)sample * (s32)voice->volume_right) >> 15;
+          }
+        }
+      } else {
+        while (active != 0) {
+          u32 i = (u32)std::countr_zero(active);
+          active &= active - 1u;
+          SpuVoice* voice = &spu->voice[i];
+          DCHECK(voice->playing);
+          bool noise = ((spu->noise_mask >> i) & 1u) != 0;
+          s16 sample = voice_tick(spu, voice, i, noise, noise_sample);
+          voice->out = sample;
+          s32 left = ((s32)sample * (s32)voice->volume_left) >> 15;
+          if (voice->volume_right == voice->volume_left) {
+            mix_left += left;
+            mix_right += left;
+          } else {
+            mix_left += left;
+            mix_right += ((s32)sample * (s32)voice->volume_right) >> 15;
+          }
         }
       }
-    }
 
-    if (!voices_on) {
-      mix_left = 0;
-      mix_right = 0;
-    } else {
-      mix_left = (mix_left * main_left) >> 15;
-      mix_right = (mix_right * main_right) >> 15;
-    }
+      if (!voices_on) {
+        mix_left = 0;
+        mix_right = 0;
+      } else {
+        mix_left = (mix_left * main_left) >> 15;
+        mix_right = (mix_right * main_right) >> 15;
+      }
 
-    s16 cd_left = 0;
-    s16 cd_right = 0;
-    if (cd_frame) {
-      spu->cd_source.frame(spu->cd_source.ctx, &cd_left, &cd_right);
-    }
-    if (cd_enabled) {
-      mix_left += ((s32)cd_left * cd_vol_left) >> 15;
-      mix_right += ((s32)cd_right * cd_vol_right) >> 15;
-    }
+      s16 cd_left = 0;
+      s16 cd_right = 0;
+      if (cd_block) {
+        cd_left = cd_buf[frame * 2];
+        cd_right = cd_buf[frame * 2 + 1];
+      } else if (cd_frame) {
+        spu->cd_source.frame(spu->cd_source.ctx, &cd_left, &cd_right);
+      }
+      if (cd_enabled) {
+        mix_left += ((s32)cd_left * cd_vol_left) >> 15;
+        mix_right += ((s32)cd_right * cd_vol_right) >> 15;
+      }
 
-    stage[stage_frames * 2] = clamp_mix(mix_left);
-    stage[stage_frames * 2 + 1] = clamp_mix(mix_right);
-    stage_frames++;
-    if (stage_frames >= SPU_STAGE_FRAMES) {
-      spu->stage_frames = stage_frames;
-      spu_flush(spu);
-      stage_frames = 0;
+      stage[stage_frames * 2] = clamp_mix(mix_left);
+      stage[stage_frames * 2 + 1] = clamp_mix(mix_right);
+      stage_frames++;
+      if (stage_frames >= SPU_STAGE_FRAMES) {
+        spu->stage_frames = stage_frames;
+        spu_flush(spu);
+        stage_frames = 0;
+      }
     }
+    remaining -= chunk;
   }
   spu->stage_frames = stage_frames;
   if (noise_on) {
@@ -917,7 +932,6 @@ static void spu_process_frames(Spu* spu, u32 frames) {
     spu->noise_counter = noise_counter;
   }
 }
-
 bool spu_sample_idle(Spu const* spu) {
   DCHECK(spu);
   if (spu->active_mask != 0 || spu->pending_mask != 0 ||
@@ -930,7 +944,8 @@ bool spu_sample_idle(Spu const* spu) {
   if (spu->irq && spu->control_irq_enable != 0) {
     return false;
   }
-  if (spu->cd_source.frame != nullptr &&
+  if ((spu->cd_source.frame != nullptr ||
+       spu->cd_source.frame_block != nullptr) &&
       (spu->cd_source.active == nullptr ||
        spu->cd_source.active(spu->cd_source.ctx))) {
     return false;

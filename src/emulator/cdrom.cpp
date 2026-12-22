@@ -1161,7 +1161,8 @@ static void cdrom_xa_decode(Cdrom* cdrom, DiscSector const* sector) {
   cdrom->xa_active = true;
 }
 
-static void cdrom_xa_frame(Cdrom* cdrom, s16* left, s16* right) {
+static SLOP_FORCEINLINE void cdrom_xa_frame(Cdrom* cdrom, s16* left,
+                                            s16* right) {
   if (cdrom->xa_prime > 0) {
     cdrom->xa_prime--;
     return;
@@ -1324,7 +1325,8 @@ static void cdrom_push_play_report(Cdrom* cdrom) {
   cdrom_push_drive_cause(cdrom, CDROM_CAUSE_DATA, report, 8);
 }
 
-void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right) {
+static SLOP_FORCEINLINE void cdrom_cdda_step(Cdrom* cdrom, s16* left,
+                                             s16* right) {
   DCHECK(cdrom);
   *left = 0;
   *right = 0;
@@ -1368,6 +1370,22 @@ void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right) {
   if (cdrom->cdda_frame >= 588) {
     cdrom->cdda_frame = 0;
     cdrom->position_lba++;
+  }
+}
+
+void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right) {
+  cdrom_cdda_step(cdrom, left, right);
+}
+
+void cdrom_cdda_render(Cdrom* cdrom, s16* interleaved, u32 frames) {
+  DCHECK(cdrom);
+  DCHECK(interleaved);
+  for (u32 i = 0; i < frames; i++) {
+    s16 left = 0;
+    s16 right = 0;
+    cdrom_cdda_step(cdrom, &left, &right);
+    interleaved[i * 2] = left;
+    interleaved[i * 2 + 1] = right;
   }
 }
 

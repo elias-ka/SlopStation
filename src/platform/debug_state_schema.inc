@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x6004C2BF;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x8D53A78D;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -23,6 +23,17 @@ static DebugFieldDesc const debug_fields_Machine[] = {
     {"mdec", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, mdec), sizeof(((Machine *)0)->mdec), 1, 0, {0, 0}, nullptr, DebugSubsystem::Mdec},
     {"spu_clock", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, spu_clock), sizeof(((Machine *)0)->spu_clock), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"timer_irq_levels", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, timer_irq_levels), sizeof(((Machine *)0)->timer_irq_levels), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_dirty", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_dirty), sizeof(((Machine *)0)->deadline_dirty), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"irq_dirty", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, irq_dirty), sizeof(((Machine *)0)->irq_dirty), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_gpu", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_gpu), sizeof(((Machine *)0)->deadline_gpu), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_timers", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_timers), sizeof(((Machine *)0)->deadline_timers), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_sio0", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_sio0), sizeof(((Machine *)0)->deadline_sio0), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_cdrom", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_cdrom), sizeof(((Machine *)0)->deadline_cdrom), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_dma", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_dma), sizeof(((Machine *)0)->deadline_dma), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_spu", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_spu), sizeof(((Machine *)0)->deadline_spu), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_mdec", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_mdec), sizeof(((Machine *)0)->deadline_mdec), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"deadline_trace", DebugValueType::U64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, deadline_trace), sizeof(((Machine *)0)->deadline_trace), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"scheduler_validate", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, scheduler_validate), sizeof(((Machine *)0)->scheduler_validate), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"device_cycles", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, device_cycles), sizeof(((Machine *)0)->device_cycles), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"device_hblank_ticks", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, device_hblank_ticks), sizeof(((Machine *)0)->device_hblank_ticks), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"device_vblank_ticks", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, device_vblank_ticks), sizeof(((Machine *)0)->device_vblank_ticks), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
@@ -54,6 +65,7 @@ static DebugFieldDesc const debug_fields_Region[] = {
     {"write", DebugValueType::Struct, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host callback", offsetof(Region, write), sizeof(((Region *)0)->write), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"ctx", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Region, ctx), sizeof(((Region *)0)->ctx), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"kind", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Region, kind), sizeof(((Region *)0)->kind), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"immediate_write", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Region, immediate_write), sizeof(((Region *)0)->immediate_write), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_Region = {"Region", DebugSubsystem::Count, debug_fields_Region, (u32)countof(debug_fields_Region), sizeof(Region)};
 
@@ -213,6 +225,7 @@ static DebugFieldDesc const debug_fields_RasterState[] = {
     {"field_bit", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(RasterState, field_bit), sizeof(((RasterState *)0)->field_bit), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"tags", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(RasterState, tags), sizeof(((RasterState *)0)->tags), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"tag", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(RasterState, tag), sizeof(((RasterState *)0)->tag), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"scalar_reference", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(RasterState, scalar_reference), sizeof(((RasterState *)0)->scalar_reference), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_RasterState = {"RasterState", DebugSubsystem::Count, debug_fields_RasterState, (u32)countof(debug_fields_RasterState), sizeof(RasterState)};
 

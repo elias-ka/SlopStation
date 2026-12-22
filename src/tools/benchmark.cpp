@@ -1427,6 +1427,15 @@ static void spu_bench_cd_frame(void* ctx, s16* left, s16* right) {
   *right = (s16)((n * 1664525u + 1013904223u) >> 16);
 }
 
+static void spu_bench_cd_block(void* ctx, s16* interleaved, u32 frames) {
+  SpuBenchCd* cd = (SpuBenchCd*)ctx;
+  for (u32 i = 0; i < frames; i++) {
+    u32 n = cd->index++;
+    interleaved[i * 2] = (s16)((n * 1103515245u + 12345u) >> 16);
+    interleaved[i * 2 + 1] = (s16)((n * 1664525u + 1013904223u) >> 16);
+  }
+}
+
 static bool run_spu() {
   Arena* arena = arena_create(8 << 20);
   DCHECK(arena);
@@ -1511,6 +1520,7 @@ static bool run_spu() {
       static SpuBenchCd cd{};
       cd.index = 0;
       spu->cd_source.frame = spu_bench_cd_frame;
+      spu->cd_source.frame_block = spu_bench_cd_block;
       spu->cd_source.ctx = &cd;
     }
 

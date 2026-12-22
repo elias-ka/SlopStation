@@ -25,6 +25,9 @@ namespace {
 
 namespace x86 = asmjit::x86;
 
+static_assert(offsetof(Cpu, exception_taken) == offsetof(Cpu, delay_next) + 1,
+              "Cpu delay/exception bool layout changed");
+
 asmjit::JitRuntime& jit_runtime() {
   // Keep a writable alias for the fastmem change's patch slots.
   static asmjit::JitAllocator::CreateParams params = [] {
@@ -2267,29 +2270,50 @@ static void emit_shared_return(JitEncoder& a) {
   a.ret();
 }
 
+// Cold boundary publication for the deferred block-end state. Deferred blocks
+// leave the next target in `pc`; this restores the full architectural
+// pc/next_pc/current_pc/delay state before returning to the runner or entering
+// the C chain resolver.
+static void emit_chain_publish_cold(JitEncoder& a) {
+  a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
+  a.add(x86::eax, asmjit::imm(4));
+  a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::eax);
+  a.mov(x86::ecx, x86::dword_ptr(x86::r14, offsetof(CachedBlock, pc)));
+  a.movzx(x86::edx,
+          x86::byte_ptr(x86::r14, offsetof(CachedBlock, count)));
+  a.shl(x86::edx, asmjit::imm(2));
+  a.add(x86::ecx, x86::edx);
+  a.sub(x86::ecx, asmjit::imm(4));
+  a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, current_pc)), x86::ecx);
+  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)),
+        asmjit::imm(0));
+  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
+}
+
 static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
   asmjit::Label slow = a.new_label();
+  asmjit::Label cold_return = a.new_label();
   asmjit::Label try_slot0 = a.new_label();
   asmjit::Label try_slot1 = a.new_label();
   a.cmp(JIT_CYCLES_REG, x86::r13);
-  a.jae(return_label);
+  a.jae(cold_return);
   a.cmp(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), asmjit::imm(0));
-  a.jne(return_label);
+  a.jne(cold_return);
 #if defined(_WIN32)
   x86::Gp const cache_reg = x86::r15;
   a.test(cache_reg, cache_reg);
-  a.jz(return_label);
+  a.jz(cold_return);
   a.cmp(x86::byte_ptr(cache_reg, offsetof(CodeCache, no_chain)),
         asmjit::imm(0));
-  a.jne(return_label);
+  a.jne(cold_return);
 #else
   x86::Gp const cache_reg = x86::r10;
   a.mov(cache_reg, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
   a.test(cache_reg, cache_reg);
-  a.jz(return_label);
+  a.jz(cold_return);
   a.cmp(x86::byte_ptr(cache_reg, offsetof(CodeCache, no_chain)),
         asmjit::imm(0));
-  a.jne(return_label);
+  a.jne(cold_return);
 #endif
 
   auto validate_candidate = [&](x86::Gp block, asmjit::Label fail) {
@@ -2364,6 +2388,7 @@ static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
   a.jmp(x86::rax);
 
   a.bind(slow);
+  emit_chain_publish_cold(a);
 #if defined(_WIN32)
   a.mov(x86::rcx, x86::rbx);
   a.mov(x86::rdx, x86::rbp);
@@ -2380,6 +2405,10 @@ static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
   a.test(x86::rax, x86::rax);
   a.jz(return_label);
   a.jmp(x86::rax);
+
+  a.bind(cold_return);
+  emit_chain_publish_cold(a);
+  a.jmp(return_label);
 }
 
 static JitSharedStubs const* jit_shared_stubs() {
@@ -2501,8 +2530,12 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   a.bind(chain_entry);
   emit->chain_offset = (u32)a.offset();
   a.mov(x86::r14, asmjit::imm((uint64_t)(uintptr_t)block));
-  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, exception_taken)),
-        asmjit::imm(0));
+  // Chained blocks keep the next fetch address current and clear the
+  // previous block's transient delay/exception flags in one 16-bit store. A
+  // root entry runs here too, where next_pc already has the same value.
+  a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
+        asmjit::imm(block->pc + 4));
+  a.mov(x86::word_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
 
   for (u32 i = 0; i < block->count; i++) {
     CachedOp const* op = &ops[i];
@@ -2578,31 +2611,45 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   // architectural pc/count state is published.
   cache_flush(a, &emit->cache);
 
-  // Restore the architectural pc state once per block. The interpreter's
-  // `pc` is the address after the last executed op; a branch and its delay
-  // slot leave the branch target in `next_pc`, and a helper delay slot has
-  // already folded it.
-  a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)), asmjit::imm(0));
-  a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, current_pc)),
-        asmjit::imm(block->pc + 4 * (u32)(block->count - 1)));
+  // Restore the architectural state. Blocks that can change execution mode
+  // (WRITES_SR) return straight to the runner, so they publish the full state
+  // here. Ordinary blocks leave a deferred target in `pc`; the shared chain
+  // dispatch publishes next_pc/current_pc/delay state on cold exits and the
+  // successor chain entry initializes next_pc after a successful hot jump.
   bool const has_control = block->slot_index != BLOCK_NO_SLOT;
   bool const last_is_slot = (u32)block->slot_index + 1u == (u32)block->count;
   bool const last_inlined = emit->inlined[block->count - 1];
-  if (has_control && last_is_slot && !last_inlined) {
-    // The helper advanced pc/next_pc itself.
+  if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)),
+          asmjit::imm(0));
+    a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, current_pc)),
+          asmjit::imm(block->pc + 4 * (u32)(block->count - 1)));
+    if (has_control && last_is_slot && !last_inlined) {
+      // The helper advanced pc/next_pc itself.
+    } else if (has_control) {
+      a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)), x86::eax);
+      a.add(x86::eax, 4);
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::eax);
+    } else {
+      u32 next = block->pc + 4u * (u32)block->count;
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)), asmjit::imm(next));
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
+            asmjit::imm(next + 4));
+    }
+    if (!op_is_control((BlockOp)ops[block->count - 1].id)) {
+      a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)),
+            asmjit::imm(0));
+    }
+  } else if (has_control && last_is_slot && !last_inlined) {
+    // A helper delay slot already left the branch target in `pc`.
   } else if (has_control) {
+    // The inlined branch left its target in `next_pc`.
     a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)), x86::eax);
-    a.add(x86::eax, 4);
-    a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::eax);
   } else {
     u32 next = block->pc + 4u * (u32)block->count;
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)), asmjit::imm(next));
-    a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
-          asmjit::imm(next + 4));
-  }
-  if (!op_is_control((BlockOp)ops[block->count - 1].id)) {
-    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
   }
 
   // A resumed slow access or scratch stub reaches the tail without re-running

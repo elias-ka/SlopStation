@@ -373,35 +373,44 @@ void spu_flush(Spu* spu) {
 // --- Playback ---------------------------------------------------------------
 
 #if defined(_M_X64) || defined(__SSE2__)
+static SLOP_FORCEINLINE __m128i filter0_scale(__m128i nibbles, u32 shift,
+                                              __m128i scale) {
+  __m128i signed_nib = _mm_srai_epi16(_mm_slli_epi16(nibbles, 12), 12);
+  if (shift <= 12u) {
+    return _mm_mullo_epi16(signed_nib, scale);
+  }
+  return _mm_sra_epi16(_mm_slli_epi16(signed_nib, 12),
+                       _mm_cvtsi32_si128((s32)shift));
+}
+
 // Filter 0 has no adaptive state, so every sample is just the signed 4-bit
-// nibble scaled by 2^12 >> shift. For shift <= 12 that scaling is an exact
-// 16-bit multiply, letting SSE2 decode all 28 samples without the scalar
-// clamp/filter chain.
+// nibble scaled by 2^12 >> shift. Shifts up to 12 use an exact 16-bit multiply;
+// larger shifts use a signed arithmetic shift of the reconstructed word.
 static SLOP_FORCEINLINE void voice_decode_filter0(SpuVoice* voice, u32 shift) {
   __m128i const zero = _mm_setzero_si128();
   __m128i const mask = _mm_set1_epi16(0x000F);
-  __m128i const scale = _mm_set1_epi16((s16)(4096u >> shift));
+  __m128i const scale = _mm_set1_epi16((s16)(4096u >> (shift <= 12u ? shift : 0u)));
   __m128i block = _mm_loadu_si128((__m128i const*)voice->block);
   __m128i bytes = _mm_srli_si128(block, 2);
 
   __m128i b0 = _mm_unpacklo_epi8(bytes, zero);
   __m128i l0 = _mm_and_si128(b0, mask);
   __m128i h0 = _mm_and_si128(_mm_srli_epi16(b0, 4), mask);
-  l0 = _mm_srai_epi16(_mm_slli_epi16(l0, 12), 12);
-  h0 = _mm_srai_epi16(_mm_slli_epi16(h0, 12), 12);
+  l0 = filter0_scale(l0, shift, scale);
+  h0 = filter0_scale(h0, shift, scale);
   _mm_storeu_si128((__m128i*)(voice->decoded + 0),
-                   _mm_mullo_epi16(_mm_unpacklo_epi16(l0, h0), scale));
+                   _mm_unpacklo_epi16(l0, h0));
   _mm_storeu_si128((__m128i*)(voice->decoded + 8),
-                   _mm_mullo_epi16(_mm_unpackhi_epi16(l0, h0), scale));
+                   _mm_unpackhi_epi16(l0, h0));
 
   __m128i b1 = _mm_unpackhi_epi8(bytes, zero);
   __m128i l1 = _mm_and_si128(b1, mask);
   __m128i h1 = _mm_and_si128(_mm_srli_epi16(b1, 4), mask);
-  l1 = _mm_srai_epi16(_mm_slli_epi16(l1, 12), 12);
-  h1 = _mm_srai_epi16(_mm_slli_epi16(h1, 12), 12);
+  l1 = filter0_scale(l1, shift, scale);
+  h1 = filter0_scale(h1, shift, scale);
   _mm_storeu_si128((__m128i*)(voice->decoded + 16),
-                   _mm_mullo_epi16(_mm_unpacklo_epi16(l1, h1), scale));
-  __m128i tail = _mm_mullo_epi16(_mm_unpackhi_epi16(l1, h1), scale);
+                   _mm_unpacklo_epi16(l1, h1));
+  __m128i tail = _mm_unpackhi_epi16(l1, h1);
   _mm_storel_epi64((__m128i*)(voice->decoded + 24), tail);
 
   voice->adpcm_older = voice->decoded[26];
@@ -440,7 +449,7 @@ static void voice_fetch_block(Spu* spu, SpuVoice* voice) {
   }
 
 #if defined(_M_X64) || defined(__SSE2__)
-  if (filter == 0 && shift <= 12u) {
+  if (filter == 0) {
     voice_decode_filter0(voice, shift);
   } else
 #endif
@@ -581,11 +590,18 @@ static SLOP_FORCEINLINE s16 voice_output(Spu* spu, SpuVoice* voice, u32 step) {
   u32 advance = voice->counter >> 12;
   voice->counter &= 0x0FFFu;
 
-  for (u32 i = 0; i < advance; i++) {
+  if (advance == 1) {
     voice->history[0] = voice->history[1];
     voice->history[1] = voice->history[2];
     voice->history[2] = voice->history[3];
     voice->history[3] = voice_next_sample(spu, voice);
+  } else if (advance != 0) {
+    for (u32 i = 0; i < advance; i++) {
+      voice->history[0] = voice->history[1];
+      voice->history[1] = voice->history[2];
+      voice->history[2] = voice->history[3];
+      voice->history[3] = voice_next_sample(spu, voice);
+    }
   }
 
   s32 sample = gauss_interpolate(voice->history, (voice->counter >> 4) & 0xFFu);

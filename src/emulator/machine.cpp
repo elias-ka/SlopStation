@@ -129,6 +129,14 @@ static void machine_sync_spu(Machine* machine);
 static void sync_sio_irqs(Machine* machine);
 static bool machine_watch_append(Machine* machine, u32 pc);
 
+static inline void machine_mark_deadlines(Machine* machine, u32 devices) {
+  machine->deadline_dirty |= devices;
+}
+
+static inline void machine_mark_irq(Machine* machine, u32 sources) {
+  machine->irq_dirty |= sources;
+}
+
 static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
   u32 p = offset & 0xFFFu;
@@ -137,6 +145,8 @@ static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
     if (machine->cdrom.disc.present) {
       machine_sync_cdrom(machine);
       value = cdrom_read(&machine->cdrom, p - CDROM_IO_OFFSET, width);
+      machine_mark_deadlines(machine, MACHINE_DEVICE_CDROM | MACHINE_DEVICE_SPU);
+      machine_mark_irq(machine, MACHINE_IRQ_CDROM);
     }
     machine_trace_access(machine, "cd", p - CDROM_IO_OFFSET, false, value);
     return value;
@@ -144,6 +154,8 @@ static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
   if (p >= SIO0_IO_OFFSET && p < SIO0_IO_OFFSET + SIO0_SIZE) {
     machine_sync_sio0(machine);
     u32 value = sio0_read(&machine->sio0, p - SIO0_IO_OFFSET, width);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_SIO0);
+    machine_mark_irq(machine, MACHINE_IRQ_SIO0);
     machine_trace_access(machine, "sio", p - SIO0_IO_OFFSET, false, value);
     return value;
   }
@@ -155,6 +167,7 @@ static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
   if (p >= 0x100 && p < 0x100 + TIMERS_SIZE) {
     machine_sync_gpu_timers(machine);
     u32 value = timers_read(&machine->timers, p - 0x100, width);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_TIMERS | MACHINE_DEVICE_GPU);
     machine_trace_access(machine, "timer", p - 0x100, false, value);
     return value;
   }
@@ -186,6 +199,8 @@ static void machine_io_write(void* ctx, u32 offset, u32 value, u32 width) {
     if (machine->cdrom.disc.present) {
       machine_sync_cdrom(machine);
       cdrom_write(&machine->cdrom, p - CDROM_IO_OFFSET, value, width);
+      machine_mark_deadlines(machine, MACHINE_DEVICE_CDROM | MACHINE_DEVICE_SPU);
+      machine_mark_irq(machine, MACHINE_IRQ_CDROM);
     }
     return;
   }
@@ -193,17 +208,21 @@ static void machine_io_write(void* ctx, u32 offset, u32 value, u32 width) {
     machine_sync_sio0(machine);
     machine_trace_access(machine, "sio", p - SIO0_IO_OFFSET, true, value);
     sio0_write(&machine->sio0, p - SIO0_IO_OFFSET, value, width);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_SIO0);
+    machine_mark_irq(machine, MACHINE_IRQ_SIO0);
     return;
   }
   if (p >= SIO1_IO_OFFSET && p < SIO1_IO_OFFSET + SIO1_SIZE) {
     machine_trace_access(machine, "sio1", p - SIO1_IO_OFFSET, true, value);
     sio1_write(&machine->sio1, p - SIO1_IO_OFFSET, value, width);
+    machine_mark_irq(machine, MACHINE_IRQ_SIO1);
     return;
   }
   if (p >= 0x100 && p < 0x100 + TIMERS_SIZE) {
     machine_sync_gpu_timers(machine);
     machine_trace_access(machine, "timer", p - 0x100, true, value);
     timers_write(&machine->timers, p - 0x100, value, width);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_TIMERS | MACHINE_DEVICE_GPU);
     return;
   }
   // COM_DELAY selects the slower BIOS ROM access timing once the CD-ROM
@@ -248,6 +267,7 @@ static u32 machine_gpu_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
   machine_sync_gpu_timers(machine);
   u32 value = gpu_read(&machine->gpu, offset, width);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_GPU | MACHINE_DEVICE_TIMERS);
   machine_trace_access(machine, "gpu", offset, false, value);
   return value;
 }
@@ -260,6 +280,8 @@ static void machine_gpu_write(void* ctx, u32 offset, u32 value, u32 width) {
   // addressed byte lane, so decode against the aligned GP0/GP1 register.
   u32 const status_before = machine->interrupts.status;
   gpu_write(&machine->gpu, offset & ~3u, value, width);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_GPU | MACHINE_DEVICE_TIMERS);
+  machine_mark_irq(machine, MACHINE_IRQ_GPU);
   // GPU writes normally complete the block without a scheduler round trip, so
   // latching GP0(1Fh) must update I_STAT and the CPU interrupt line here.
   sync_gpu_irq(machine);
@@ -320,6 +342,8 @@ static u32 machine_spu_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
   machine_sync_spu(machine);
   u32 value = spu_read(&machine->spu, offset, width);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
+  machine_mark_irq(machine, MACHINE_IRQ_SPU);
   machine_trace_access(machine, "spu", offset, false, value);
   return value;
 }
@@ -329,10 +353,24 @@ static void machine_spu_write(void* ctx, u32 offset, u32 value, u32 width) {
   machine_sync_spu(machine);
   machine_trace_access(machine, "spu", offset, true, value);
   spu_write(&machine->spu, offset, value, width);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
+  machine_mark_irq(machine, MACHINE_IRQ_SPU);
 }
 
 static void machine_cd_audio(void* ctx, s16* left, s16* right) {
-  cdrom_cdda_frame((Cdrom*)ctx, left, right);
+  Machine* machine = (Machine*)ctx;
+  bool const was_active = machine->cdrom.playing || machine->cdrom.xa_active;
+  cdrom_cdda_frame(&machine->cdrom, left, right);
+  // CD-DA/XA consumption advances playback position and can queue play
+  // reports or end-of-playback causes, which may arm CD-ROM deadlines.
+  if (was_active) {
+    machine->deadline_dirty |= MACHINE_DEVICE_CDROM;
+  }
+}
+
+static bool machine_cd_audio_active(void* ctx) {
+  Machine const* machine = (Machine const*)ctx;
+  return machine->cdrom.playing || machine->cdrom.xa_active;
 }
 
 static u32 machine_mdec_read(void* ctx, u32 offset, u32 width) {
@@ -345,6 +383,7 @@ static u32 machine_mdec_read(void* ctx, u32 offset, u32 width) {
     u32 mask = (1u << (width * 8u)) - 1u;
     result = (value >> shift) & mask;
   }
+  machine_mark_deadlines(machine, MACHINE_DEVICE_MDEC);
   machine_trace_access(machine, "mdec", offset, false, result);
   return result;
 }
@@ -355,6 +394,7 @@ static void machine_mdec_write(void* ctx, u32 offset, u32 value, u32 width) {
   machine_trace_access(machine, "mdec", offset, true, value);
   if (width == 4) {
     mdec_write(&machine->mdec, offset, value);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_MDEC);
   }
 }
 
@@ -362,6 +402,7 @@ static u32 machine_dma_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
   machine_sync_dma(machine);
   u32 value = dma_read(&machine->dma, offset, width);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_DMA);
   machine_trace_access(machine, "dma", offset, false, value);
   return value;
 }
@@ -373,6 +414,7 @@ static void machine_dma_write(void* ctx, u32 offset, u32 value, u32 width) {
   if (dma_write(&machine->dma, offset, value, width)) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_DMA);
   }
+  machine_mark_deadlines(machine, MACHINE_DEVICE_DMA);
 }
 
 #if SLOP_ENABLE_FASTMEM
@@ -552,12 +594,15 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   spu_init(&machine->spu, spu_ram, config.audio_sink);
   if (config.disc && config.disc->present) {
     machine->spu.cd_source.frame = machine_cd_audio;
-    machine->spu.cd_source.ctx = &machine->cdrom;
+    machine->spu.cd_source.active = machine_cd_audio_active;
+    machine->spu.cd_source.ctx = machine;
   }
   machine->spu_clock = SpuClock::Cycle;
   mdec_init(&machine->mdec, mdec_input, mdec_output);
   machine_seed_io_regs(machine);
   cpu_reset(&machine->cpu);
+  machine->deadline_dirty = MACHINE_DEVICE_ALL;
+  machine->irq_dirty = MACHINE_IRQ_ALL;
   CHECK(machine_watch_append(machine, MACHINE_SIDELOAD_HOOK));
   // The TTY poller matches physical offsets A0h/B0h, so every fetch alias of
   // those offsets is observed, not just the KSEG1 BIOS address.
@@ -661,6 +706,8 @@ void machine_reset(Machine* machine) {
   machine->mdec_last_cycle = 0;
   machine->trace_last_cycle = 0;
   machine->scheduler_started = false;
+  machine->deadline_dirty = MACHINE_DEVICE_ALL;
+  machine->irq_dirty = MACHINE_IRQ_ALL;
   machine->watch_ack = false;
   machine->bus.immediate = false;
   mem_zero(machine->bus.ram, BUS_RAM_SIZE);
@@ -675,6 +722,7 @@ void machine_set_spu_clock(Machine* machine, SpuClock clock) {
   machine->spu_clock = clock;
   machine->spu.cycle_accum = 0;
   machine->spu_last_cycle = machine->cpu.cycles_total;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
 }
 
 void machine_audio_sync(Machine* machine, u32 frames) {
@@ -682,6 +730,7 @@ void machine_audio_sync(Machine* machine, u32 frames) {
   DCHECK(machine->spu_clock == SpuClock::Host);
   spu_advance_frames(&machine->spu, frames);
   machine->spu_last_cycle = machine->cpu.cycles_total;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
 }
 
 // Timer sources are level lines; raise the CPU interrupt on a 0->1 transition.
@@ -764,6 +813,10 @@ static void machine_advance_gpu(Machine* machine, u32 cycles, u32* hblank_ticks,
   u32 const vblank_before = machine->gpu.vblank_count;
   if (gpu_step(&machine->gpu, cycles)) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_VBLANK);
+    // Deliver all silent audio owed to the completed field before the flush.
+    if (machine->spu_clock == SpuClock::Cycle) {
+      machine_sync_spu(machine);
+    }
     spu_flush(&machine->spu);
   }
   if (hblank_ticks) {
@@ -823,6 +876,7 @@ static void machine_sync_gpu_timers(Machine* machine) {
   }
   machine->gpu_last_cycle = now;
   machine->timers_last_cycle = now;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_GPU | MACHINE_DEVICE_TIMERS);
 }
 
 static void machine_sync_sio0(Machine* machine) {
@@ -838,6 +892,8 @@ static void machine_sync_sio0(Machine* machine) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_CONTROLLER);
   }
   machine->sio0_last_cycle = now;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SIO0);
+  machine_mark_irq(machine, MACHINE_IRQ_SIO0);
 }
 
 static void machine_sync_cdrom(Machine* machine) {
@@ -845,6 +901,11 @@ static void machine_sync_cdrom(Machine* machine) {
     return;
   }
   u64 const now = machine->cpu.cycles_total;
+  // Materialize the SPU before CD state can start or stop a CD audio source,
+  // so silent idle-batched intervals do not replay as audible CD frames.
+  if (machine->spu_clock == SpuClock::Cycle) {
+    machine_sync_spu(machine);
+  }
   u64 remaining =
       now > machine->cdrom_last_cycle ? now - machine->cdrom_last_cycle : 0;
   do {
@@ -854,6 +915,8 @@ static void machine_sync_cdrom(Machine* machine) {
   } while (remaining > 0);
   machine->cdrom_last_cycle = now;
   sync_cdrom_irq(machine);
+  machine_mark_deadlines(machine, MACHINE_DEVICE_CDROM | MACHINE_DEVICE_SPU);
+  machine_mark_irq(machine, MACHINE_IRQ_CDROM);
 }
 
 static void machine_sync_dma(Machine* machine) {
@@ -870,6 +933,7 @@ static void machine_sync_dma(Machine* machine) {
     dma_tick(machine, delta);
   }
   machine->dma_last_cycle = now;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_DMA);
 }
 
 static void machine_sync_mdec(Machine* machine) {
@@ -885,6 +949,7 @@ static void machine_sync_mdec(Machine* machine) {
     mdec_step(&machine->mdec, delta);
   }
   machine->mdec_last_cycle = now;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_MDEC);
 }
 
 static void machine_sync_spu(Machine* machine) {
@@ -901,6 +966,8 @@ static void machine_sync_spu(Machine* machine) {
     sync_spu_irq(machine);
   }
   machine->spu_last_cycle = now;
+  machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
+  machine_mark_irq(machine, MACHINE_IRQ_SPU);
 }
 
 #if defined(_MSC_VER)
@@ -1110,54 +1177,122 @@ static u64 device_deadline(u64 last_cycle, u32 delta) {
 
 // Deadlines are absolute and anchored to each device's cursor, so a block that
 // overshoots one is serviced with the true elapsed delta and cannot drift.
+static u64 machine_raw_deadline_gpu(Machine const* machine) {
+  bool const need_hblank = timers_needs_hblank(&machine->timers);
+  return machine->gpu_last_cycle +
+         (u64)gpu_next_deadline_cycles(&machine->gpu, need_hblank);
+}
+
+static u64 machine_raw_deadline_timers(Machine const* machine) {
+  return device_deadline(machine->timers_last_cycle,
+                         timers_next_event_cycles(&machine->timers));
+}
+
+static u64 machine_raw_deadline_sio0(Machine const* machine) {
+  return device_deadline(machine->sio0_last_cycle,
+                         sio0_next_event_cycles(&machine->sio0));
+}
+
+static u64 machine_raw_deadline_cdrom(Machine const* machine) {
+  return device_deadline(machine->cdrom_last_cycle,
+                         cdrom_next_event_cycles(&machine->cdrom));
+}
+
+static u64 machine_raw_deadline_dma(Machine const* machine) {
+  return device_deadline(machine->dma_last_cycle,
+                         dma_next_event_cycles(&machine->dma));
+}
+
+static u64 machine_raw_deadline_spu(Machine const* machine) {
+  if (machine->spu_clock != SpuClock::Cycle) {
+    return MACHINE_NO_DEADLINE;
+  }
+  return device_deadline(machine->spu_last_cycle,
+                         spu_next_observable_cycles(&machine->spu));
+}
+
+static u64 machine_raw_deadline_mdec(Machine const* machine) {
+  return device_deadline(machine->mdec_last_cycle,
+                         mdec_next_event_cycles(&machine->mdec));
+}
+
+static u64 machine_raw_deadline_trace(Machine const* machine) {
+  return machine->trace_dev
+             ? machine->trace_last_cycle + MACHINE_DEVICE_BATCH_CYCLES
+             : MACHINE_NO_DEADLINE;
+}
+
+static MachineDeadlines machine_deadlines_full(Machine const* machine) {
+  return {
+      machine_raw_deadline_gpu(machine),
+      machine_raw_deadline_timers(machine),
+      machine_raw_deadline_sio0(machine),
+      machine_raw_deadline_cdrom(machine),
+      machine_raw_deadline_dma(machine),
+      machine_raw_deadline_spu(machine),
+      machine_raw_deadline_mdec(machine),
+      machine_raw_deadline_trace(machine),
+  };
+}
+
+static u64 clamp_deadline(u64 deadline, u64 now) {
+  return deadline < now ? now : deadline;
+}
+
+// Recompute only device deadlines whose inputs changed since the last call.
+// Service functions, device accesses, and mode changes set the dirty bits.
 static MachineDeadlines machine_deadlines(Machine* machine) {
   u64 const now = machine->cpu.cycles_total;
-  bool const need_hblank = timers_needs_hblank(&machine->timers);
-  u64 gpu = machine->gpu_last_cycle +
-            (u64)gpu_next_deadline_cycles(&machine->gpu, need_hblank);
-  u64 timers = device_deadline(machine->timers_last_cycle,
-                               timers_next_event_cycles(&machine->timers));
-  u64 sio0 = device_deadline(machine->sio0_last_cycle,
-                             sio0_next_event_cycles(&machine->sio0));
-  u64 cdrom = device_deadline(machine->cdrom_last_cycle,
-                              cdrom_next_event_cycles(&machine->cdrom));
-  u64 dma = device_deadline(machine->dma_last_cycle,
-                            dma_next_event_cycles(&machine->dma));
-  u64 spu = machine->spu_clock == SpuClock::Cycle
-                ? device_deadline(machine->spu_last_cycle,
-                                  spu_next_sample_cycles(&machine->spu))
-                : MACHINE_NO_DEADLINE;
-  u64 mdec = device_deadline(machine->mdec_last_cycle,
-                             mdec_next_event_cycles(&machine->mdec));
-  u64 trace = machine->trace_dev
-                  ? machine->trace_last_cycle + MACHINE_DEVICE_BATCH_CYCLES
-                  : MACHINE_NO_DEADLINE;
+  u32 const dirty = machine->deadline_dirty;
+  if ((dirty & MACHINE_DEVICE_GPU) != 0) {
+    machine->deadline_gpu = machine_raw_deadline_gpu(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_TIMERS) != 0) {
+    machine->deadline_timers = machine_raw_deadline_timers(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_SIO0) != 0) {
+    machine->deadline_sio0 = machine_raw_deadline_sio0(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_CDROM) != 0) {
+    machine->deadline_cdrom = machine_raw_deadline_cdrom(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_DMA) != 0) {
+    machine->deadline_dma = machine_raw_deadline_dma(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_SPU) != 0) {
+    machine->deadline_spu = machine_raw_deadline_spu(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_MDEC) != 0) {
+    machine->deadline_mdec = machine_raw_deadline_mdec(machine);
+  }
+  if ((dirty & MACHINE_DEVICE_TRACE) != 0) {
+    machine->deadline_trace = machine_raw_deadline_trace(machine);
+  }
+  machine->deadline_dirty = 0;
 
-  if (gpu < now) {
-    gpu = now;
+  MachineDeadlines const cached{
+      machine->deadline_gpu,    machine->deadline_timers,
+      machine->deadline_sio0,   machine->deadline_cdrom,
+      machine->deadline_dma,    machine->deadline_spu,
+      machine->deadline_mdec,   machine->deadline_trace,
+  };
+  if (machine->scheduler_validate) {
+    MachineDeadlines const full = machine_deadlines_full(machine);
+    CHECK(cached.gpu == full.gpu && cached.timers == full.timers &&
+          cached.sio0 == full.sio0 && cached.cdrom == full.cdrom &&
+          cached.dma == full.dma && cached.spu == full.spu &&
+          cached.mdec == full.mdec && cached.trace == full.trace);
   }
-  if (timers < now) {
-    timers = now;
-  }
-  if (sio0 < now) {
-    sio0 = now;
-  }
-  if (cdrom < now) {
-    cdrom = now;
-  }
-  if (spu < now) {
-    spu = now;
-  }
-  if (dma < now) {
-    dma = now;
-  }
-  if (mdec < now) {
-    mdec = now;
-  }
-  if (trace < now) {
-    trace = now;
-  }
-  return {gpu, timers, sio0, cdrom, dma, spu, mdec, trace};
+  return {
+      clamp_deadline(cached.gpu, now),
+      clamp_deadline(cached.timers, now),
+      clamp_deadline(cached.sio0, now),
+      clamp_deadline(cached.cdrom, now),
+      clamp_deadline(cached.dma, now),
+      clamp_deadline(cached.spu, now),
+      clamp_deadline(cached.mdec, now),
+      clamp_deadline(cached.trace, now),
+  };
 }
 
 static void machine_service_immediate(Machine* machine) {
@@ -1166,17 +1301,28 @@ static void machine_service_immediate(Machine* machine) {
   machine_sync_dma(machine);
   dma_run_pending(machine);
   machine->dma_last_cycle = machine->cpu.cycles_total;
+  // DMA channels move data through GPU, SPU, MDEC, and CD-ROM state.
+  machine_mark_deadlines(machine, MACHINE_DEVICE_DMA | MACHINE_DEVICE_GPU |
+                                      MACHINE_DEVICE_SPU | MACHINE_DEVICE_MDEC |
+                                      MACHINE_DEVICE_CDROM);
 
   // A device register write can make queued CD-ROM work runnable immediately
   // (for example clearing a visible cause); process zero-time transitions.
   machine_sync_cdrom(machine);
 
+  // Device writes can change levels immediately; refresh every source and the
+  // CPU interrupt line before returning to the scheduled loop.
   sync_gpu_irq(machine);
   sync_cdrom_irq(machine);
   sync_spu_irq(machine);
   sync_sio_irqs(machine);
+  machine->irq_dirty = 0;
   machine->bus.immediate = false;
+  u32 const line_before = machine->interrupts.cpu_line;
   interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+  if (machine->interrupts.cpu_line != line_before) {
+    cpu_refresh_irq_pending(&machine->cpu);
+  }
 }
 
 static void machine_service_due(Machine* machine, MachineDeadlines deadlines) {
@@ -1185,22 +1331,47 @@ static void machine_service_due(Machine* machine, MachineDeadlines deadlines) {
   if (profile) {
     profile->services++;
   }
-  if (deadlines.gpu <= now || deadlines.timers <= now) {
+  u32 const status_before = machine->interrupts.status;
+  u32 const cpu_line_before = machine->interrupts.cpu_line;
+
+  bool const gpu_due = deadlines.gpu <= now;
+  bool const timers_due = deadlines.timers <= now;
+  bool const gpu_service_due = gpu_due || timers_due;
+  bool const sio0_due = deadlines.sio0 <= now;
+  bool const cdrom_due = deadlines.cdrom <= now;
+  bool const dma_due = deadlines.dma <= now;
+  bool const spu_due = deadlines.spu <= now;
+  bool const mdec_due = deadlines.mdec <= now;
+
+  if (gpu_service_due) {
+    if (profile) {
+      if (gpu_due) {
+        profile->service_gpu++;
+      }
+      if (timers_due) {
+        profile->service_timers++;
+      }
+    }
     u64 const t0 = profile ? machine_profile_now_ns() : 0;
     machine_sync_gpu_timers(machine);
     if (profile) {
       profile->gpu_ns += machine_profile_now_ns() - t0;
     }
   }
-  if (deadlines.sio0 <= now) {
+  if (sio0_due) {
+    if (profile) {
+      profile->service_sio0++;
+    }
     u64 const t0 = profile ? machine_profile_now_ns() : 0;
     machine_sync_sio0(machine);
     if (profile) {
       profile->slow_sio_ns += machine_profile_now_ns() - t0;
     }
   }
-  sync_sio_irqs(machine);
-  if (deadlines.cdrom <= now) {
+  if (cdrom_due) {
+    if (profile) {
+      profile->service_cdrom++;
+    }
     u64 const t0 = profile ? machine_profile_now_ns() : 0;
     machine_sync_cdrom(machine);
     if (profile) {
@@ -1208,35 +1379,86 @@ static void machine_service_due(Machine* machine, MachineDeadlines deadlines) {
     }
   }
   // MDEC before DMA so a DMA deadline at the same cycle sees fresh output.
-  if (deadlines.mdec <= now) {
+  if (mdec_due) {
+    if (profile) {
+      profile->service_mdec++;
+    }
     machine_sync_mdec(machine);
   }
-  if (deadlines.dma <= now) {
+  if (dma_due) {
+    if (profile) {
+      profile->service_dma++;
+    }
     u64 const t0 = profile ? machine_profile_now_ns() : 0;
     machine_sync_dma(machine);
     if (profile) {
       profile->dma_ns += machine_profile_now_ns() - t0;
     }
   }
-  if (deadlines.spu <= now) {
+  if (spu_due) {
+    if (profile) {
+      profile->service_spu++;
+    }
     u64 const t0 = profile ? machine_profile_now_ns() : 0;
     machine_sync_spu(machine);
     if (profile) {
       profile->spu_ns += machine_profile_now_ns() - t0;
     }
   }
-  u64 t_sync = profile ? machine_profile_now_ns() : 0;
-  sync_gpu_irq(machine);
-  u64 t_cd = profile ? machine_profile_now_ns() : 0;
-  sync_cdrom_irq(machine);
-  u64 t_spu = profile ? machine_profile_now_ns() : 0;
-  sync_spu_irq(machine);
-  u64 t_irq = profile ? machine_profile_now_ns() : 0;
-  interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+  if (deadlines.trace <= now && profile) {
+    profile->service_trace++;
+  }
+
+  // Only re-evaluate interrupt sources whose device was serviced or whose
+  // register/state handler marked them dirty.
+  u32 const irq_dirty = machine->irq_dirty;
+  if (gpu_service_due || (irq_dirty & MACHINE_IRQ_GPU) != 0) {
+    u64 const t0 = profile ? machine_profile_now_ns() : 0;
+    sync_gpu_irq(machine);
+    if (profile) {
+      profile->sync_gpu_ns += machine_profile_now_ns() - t0;
+    }
+  }
+  if (cdrom_due || (irq_dirty & MACHINE_IRQ_CDROM) != 0) {
+    u64 const t0 = profile ? machine_profile_now_ns() : 0;
+    sync_cdrom_irq(machine);
+    if (profile) {
+      profile->sync_cd_ns += machine_profile_now_ns() - t0;
+    }
+  }
+  if (spu_due || (irq_dirty & MACHINE_IRQ_SPU) != 0) {
+    u64 const t0 = profile ? machine_profile_now_ns() : 0;
+    sync_spu_irq(machine);
+    if (profile) {
+      profile->sync_spu_ns += machine_profile_now_ns() - t0;
+    }
+  }
+  if (sio0_due || (irq_dirty & (MACHINE_IRQ_SIO0 | MACHINE_IRQ_SIO1)) != 0) {
+    u64 const t0 = profile ? machine_profile_now_ns() : 0;
+    sync_sio_irqs(machine);
+    if (profile) {
+      profile->sync_irq_ns += machine_profile_now_ns() - t0;
+    }
+  }
+  if (machine->scheduler_validate) {
+    sync_gpu_irq(machine);
+    sync_cdrom_irq(machine);
+    sync_spu_irq(machine);
+    sync_sio_irqs(machine);
+  }
+  machine->irq_dirty = 0;
+
+  u64 const t_irq = profile ? machine_profile_now_ns() : 0;
+  bool const status_changed = machine->interrupts.status != status_before;
+  bool const level = (machine->interrupts.status & machine->interrupts.mask) != 0;
+  bool const line = machine->interrupts.cpu_line != 0;
+  if (status_changed || level != line) {
+    interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+    if (machine->interrupts.cpu_line != cpu_line_before) {
+      cpu_refresh_irq_pending(&machine->cpu);
+    }
+  }
   if (profile) {
-    profile->sync_gpu_ns += t_cd - t_sync;
-    profile->sync_cd_ns += t_spu - t_cd;
-    profile->sync_spu_ns += t_irq - t_spu;
     profile->sync_irq_ns += machine_profile_now_ns() - t_irq;
   }
 }
@@ -1266,6 +1488,8 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
     machine->spu_last_cycle = now;
     machine->mdec_last_cycle = now;
     machine->trace_last_cycle = now;
+    machine->deadline_dirty = MACHINE_DEVICE_ALL;
+    machine->irq_dirty = MACHINE_IRQ_ALL;
     machine->scheduler_started = true;
   }
 
@@ -1273,11 +1497,17 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
   u64 end = start + cycle_limit;
   CpuWatch watch{machine->watch_pc, machine->watch_count, &machine->watch_ack,
                  machine->watch_hash};
+  bool session_active = false;
 
   for (;;) {
     u64 now = machine->cpu.cycles_total;
     if (now >= end) {
       break;
+    }
+    if (!session_active) {
+      cpu_run_session_begin(&machine->cpu, &machine->bus, &machine->cache,
+                            watch);
+      session_active = true;
     }
 
     // Sampled once per device deadline (at most every
@@ -1293,6 +1523,7 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
         trace_dev_sample(trace, field, machine->cpu.pc);
       }
       machine->trace_last_cycle = now;
+      machine_mark_deadlines(machine, MACHINE_DEVICE_TRACE);
     }
 
     MachineDeadlines deadlines = machine_deadlines(machine);
@@ -1323,9 +1554,16 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
     }
 
     u64 cpu_start_ns = machine->profile ? machine_profile_now_ns() : 0;
-    CpuRunStop stop = cpu_run_until(&machine->cpu, &machine->bus,
-                                    &machine->cache, target, watch);
+    CpuRunStop stop = cpu_run_prepared(&machine->cpu, &machine->bus,
+                                       &machine->cache, target, watch);
     u64 cpu_end_ns = machine->profile ? machine_profile_now_ns() : 0;
+    if (stop == CpuRunStop::CacheInvalidated) {
+      // Mapping/code-generation change: drop this JIT binding and let the next
+      // iteration begin a fresh session with reconciled compiled code.
+      cpu_run_session_end(&machine->cpu, &machine->bus, &machine->cache);
+      session_active = false;
+      continue;
+    }
     if (stop == CpuRunStop::WatchPc) {
       // A watch stop is an observation boundary, not a device boundary.
       // Service any deadline the CPU has already passed so frequent
@@ -1354,6 +1592,24 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
     if (stop_on_frame && machine->gpu.frame_ready) {
       break;
     }
+  }
+  if (session_active) {
+    cpu_run_session_end(&machine->cpu, &machine->bus, &machine->cache);
+  }
+  if (machine->spu_clock == SpuClock::Cycle) {
+    u32 const status_before = machine->interrupts.status;
+    u32 const line_before = machine->interrupts.cpu_line;
+    machine_sync_spu(machine);
+    bool const level =
+        (machine->interrupts.status & machine->interrupts.mask) != 0;
+    bool const line = machine->interrupts.cpu_line != 0;
+    if (machine->interrupts.status != status_before || level != line) {
+      interrupts_update_cpu(&machine->interrupts, &machine->cpu);
+      if (machine->interrupts.cpu_line != line_before) {
+        cpu_refresh_irq_pending(&machine->cpu);
+      }
+    }
+    machine->irq_dirty &= ~MACHINE_IRQ_SPU;
   }
   return machine->cpu.cycles_total - start;
 }

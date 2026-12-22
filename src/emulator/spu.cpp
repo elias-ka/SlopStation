@@ -649,6 +649,22 @@ static void spu_push_frame(Spu* spu, s64 left, s64 right) {
   }
 }
 
+// Idle sample ticks mix only silence. Skip the per-voice/CD path and fill the
+// staging block in one shot while keeping the same push/flush cadence.
+static void spu_push_silence_frames(Spu* spu, u32 frames) {
+  while (frames > 0) {
+    u32 const space = SPU_STAGE_FRAMES - spu->stage_frames;
+    u32 const take = frames < space ? frames : space;
+    mem_zero(&spu->stage[spu->stage_frames * 2],
+             (iz)take * 2 * (iz)sizeof(s16));
+    spu->stage_frames += take;
+    frames -= take;
+    if (spu->stage_frames >= SPU_STAGE_FRAMES) {
+      spu_flush(spu);
+    }
+  }
+}
+
 static void spu_sample_tick(Spu* spu) {
   // The 24-voice sum and the main-volume product exceed s32 on loud
   // passages, so keep the accumulator wide and saturate once at the output.
@@ -765,9 +781,38 @@ static void spu_sample_tick(Spu* spu) {
   spu_push_frame(spu, mix_left, mix_right);
 }
 
+bool spu_sample_idle(Spu const* spu) {
+  DCHECK(spu);
+  if (spu->active_mask != 0 || spu->pending_mask != 0 ||
+      spu->sweep_mask != 0 || spu->noise_mask != 0) {
+    return false;
+  }
+  if (spu->transfer_busy || spu->fifo_count != 0) {
+    return false;
+  }
+  if (spu->irq && spu->control_irq_enable != 0) {
+    return false;
+  }
+  if (spu->cd_source.frame != nullptr &&
+      (spu->cd_source.active == nullptr ||
+       spu->cd_source.active(spu->cd_source.ctx))) {
+    return false;
+  }
+  return true;
+}
+
 void spu_step(Spu* spu, u32 cycles) {
   DCHECK(spu);
   spu->cycle_accum += cycles;
+  if (spu->cycle_accum < SPU_SAMPLE_CYCLES) {
+    return;
+  }
+  if (spu_sample_idle(spu)) {
+    u32 frames = spu->cycle_accum / SPU_SAMPLE_CYCLES;
+    spu->cycle_accum %= SPU_SAMPLE_CYCLES;
+    spu_push_silence_frames(spu, frames);
+    return;
+  }
   while (spu->cycle_accum >= SPU_SAMPLE_CYCLES) {
     spu->cycle_accum -= SPU_SAMPLE_CYCLES;
     spu_sample_tick(spu);
@@ -784,6 +829,16 @@ u32 spu_next_sample_cycles(Spu const* spu) {
   DCHECK(spu);
   u32 remainder = spu->cycle_accum % SPU_SAMPLE_CYCLES;
   return SPU_SAMPLE_CYCLES - remainder;
+}
+
+u32 spu_next_observable_cycles(Spu const* spu) {
+  DCHECK(spu);
+  u32 const next_sample = spu_next_sample_cycles(spu);
+  if (!spu_sample_idle(spu)) {
+    return next_sample;
+  }
+  return next_sample +
+         (SPU_IDLE_BATCH_FRAMES - 1u) * (u32)SPU_SAMPLE_CYCLES;
 }
 
 // --- Register interface -----------------------------------------------------

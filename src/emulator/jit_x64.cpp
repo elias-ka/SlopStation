@@ -76,7 +76,6 @@ struct JitCallsite {
   u32 access_offset;
   u32 slot_offset;
   u32 stub_offset;
-  u32 scratch_stub_offset;
   u32 guest_pc;
   union {
     u32 packed;
@@ -88,7 +87,7 @@ struct JitCallsite {
   };
 };
 
-static_assert(sizeof(JitCallsite) == 24, "JitCallsite packing changed size");
+static_assert(sizeof(JitCallsite) == 20, "JitCallsite packing changed size");
 
 struct JitSpan {
   u8* rx;
@@ -114,8 +113,8 @@ struct JitContext {
   JitCallsite* sites;
   u32 site_capacity;
   u32 site_count;
-  u32* slow_table;
-  u32 slow_table_capacity;
+  u32* slow_pcs;
+  u32 slow_capacity;
   u32 slow_pc_count;
   u32 retired_count;
   bool fault_handler;
@@ -163,6 +162,25 @@ static void jit_grow_sites(JitContext* jit, u32 needed) {
   jit->site_capacity = cap;
 }
 
+static void jit_grow_slow_pcs(JitContext* jit, u32 needed) {
+  if (needed <= jit->slow_capacity) {
+    return;
+  }
+  u32 cap = jit->slow_capacity ? jit->slow_capacity * 2 : JIT_INITIAL_SLOW_PCS;
+  if (cap < needed) {
+    cap = needed;
+  }
+  if (cap > JIT_MAX_SLOW_PCS) {
+    cap = JIT_MAX_SLOW_PCS;
+  }
+  u32* slow_pcs = push_array_no_zero(jit->arena, u32, cap);
+  if (jit->slow_pc_count > 0) {
+    mem_copy(slow_pcs, jit->slow_pcs, (iz)sizeof(u32) * (iz)jit->slow_pc_count);
+  }
+  jit->slow_pcs = slow_pcs;
+  jit->slow_capacity = cap;
+}
+
 // The emulation thread currently running compiled code. The process-wide
 // handler uses it to reject faults from other threads or from an inactive
 // machine. ps1_docs/system/memorymap.md
@@ -178,69 +196,21 @@ thread_local JitFaultState t_fault;
 // Guest PCs that have faulted through the window. A recompiled block emits the
 // checked path for these instead of a fresh direct access, so a flush does not
 // cause a second fault storm. Cleared when the bus mapping changes.
-static bool slow_pc_contains(JitContext const* jit, u32 pc) {
-  u32 const cap = jit->slow_table_capacity;
-  if (jit->slow_table == nullptr || cap == 0) {
-    return false;
-  }
-  u32 slot = (pc * 0x9E3779B1u) & (cap - 1u);
-  for (;;) {
-    u32 entry = jit->slow_table[slot];
-    if (entry == 0) {
-      return false;
-    }
-    if (entry == (pc | 1u)) {
+bool slow_pc_contains(JitContext const* jit, u32 pc) {
+  for (u32 i = 0; i < jit->slow_pc_count; i++) {
+    if (jit->slow_pcs[i] == pc) {
       return true;
     }
-    slot = (slot + 1u) & (cap - 1u);
   }
-}
-
-static void jit_grow_slow_table(JitContext* jit, u32 needed) {
-  u32 const max_capacity = JIT_MAX_SLOW_PCS * 2u;
-  if (jit->slow_table_capacity != 0 &&
-      (u64)(needed + 1u) * 2u <= (u64)jit->slow_table_capacity) {
-    return;
-  }
-  u32 cap = jit->slow_table_capacity ? jit->slow_table_capacity * 2u
-                                     : JIT_INITIAL_SLOW_PCS * 2u;
-  while ((u64)(needed + 1u) * 2u > (u64)cap && cap < max_capacity) {
-    cap *= 2u;
-  }
-  if (cap > max_capacity) {
-    cap = max_capacity;
-  }
-  u32* table = push_array(jit->arena, u32, cap);
-  if (jit->slow_table != nullptr) {
-    for (u32 i = 0; i < jit->slow_table_capacity; i++) {
-      u32 entry = jit->slow_table[i];
-      if (entry == 0) {
-        continue;
-      }
-      u32 slot = ((entry - 1u) * 0x9E3779B1u) & (cap - 1u);
-      while (table[slot] != 0) {
-        slot = (slot + 1u) & (cap - 1u);
-      }
-      table[slot] = entry;
-    }
-  }
-  jit->slow_table = table;
-  jit->slow_table_capacity = cap;
+  return false;
 }
 
 void slow_pc_mark(JitContext* jit, u32 pc) {
-  if (jit->slow_pc_count >= JIT_MAX_SLOW_PCS ||
-      slow_pc_contains(jit, pc)) {
+  if (jit->slow_pc_count >= JIT_MAX_SLOW_PCS || slow_pc_contains(jit, pc)) {
     return;
   }
-  jit_grow_slow_table(jit, jit->slow_pc_count + 1u);
-  u32 cap = jit->slow_table_capacity;
-  u32 slot = (pc * 0x9E3779B1u) & (cap - 1u);
-  while (jit->slow_table[slot] != 0) {
-    slot = (slot + 1u) & (cap - 1u);
-  }
-  jit->slow_table[slot] = pc | 1u;
-  jit->slow_pc_count++;
+  jit_grow_slow_pcs(jit, jit->slow_pc_count + 1);
+  jit->slow_pcs[jit->slow_pc_count++] = pc;
 }
 
 bool can_inline(BlockOp op) {
@@ -318,7 +288,9 @@ void emit_common(JitEncoder& a, CachedOp const* op, u32 pc) {
 // Everything else, including a misaligned access and a BIOS store, goes to the
 // C handler so faults and device side effects keep the interpreter's order.
 // ps1_docs/system/memorymap.md
-static void emit_load_mem(JitEncoder& a, x86::Mem mem, u32 width, bool sign) {
+static void emit_direct_load(JitEncoder& a, u32 width, bool sign,
+                             x86::Gp index) {
+  x86::Mem mem = x86::ptr(x86::r12, index);
   mem.set_size(width);
   if (width <= 2) {
     if (sign) {
@@ -331,34 +303,23 @@ static void emit_load_mem(JitEncoder& a, x86::Mem mem, u32 width, bool sign) {
   }
 }
 
-static void emit_direct_load(JitEncoder& a, u32 width, bool sign,
-                             x86::Gp index) {
-  emit_load_mem(a, x86::ptr(x86::r12, index), width, sign);
-}
-
 struct JitRegCache;
 static void cache_read(JitEncoder& a, JitRegCache* cache, u32 guest,
                        x86::Gp scratch);
 
 static void emit_gte_read_data(JitEncoder& a, u32 reg);
 static void emit_gte_write_data(JitEncoder& a, u32 reg);
-static void emit_gte_read_control(JitEncoder& a, u32 reg);
-static void emit_gte_write_control(JitEncoder& a, u32 reg);
 
-static void emit_store_value(JitEncoder& a, JitRegCache* cache,
-                             CachedOp const* op) {
+static u32 emit_direct_store(JitEncoder& a, JitRegCache* cache,
+                             CachedOp const* op, u32 width, x86::Gp index) {
   if ((BlockOp)op->id == BlockOp::Swc2) {
     emit_gte_read_data(a, op->rt);
     a.mov(x86::ecx, x86::eax);
   } else {
     cache_read(a, cache, op->rt, x86::ecx);
   }
-}
-
-static u32 emit_store_to_mem(JitEncoder& a, JitRegCache* cache,
-                             CachedOp const* op, u32 width, x86::Mem mem) {
-  emit_store_value(a, cache, op);
   u32 offset = (u32)a.offset();
+  x86::Mem mem = x86::ptr(x86::r12, index);
   mem.set_size(width);
   if (width == 1) {
     a.mov(mem, x86::cl);
@@ -410,27 +371,15 @@ static void emit_memory_load_commit(JitEncoder& a, CachedOp const* op,
 
 inline constexpr u32 JIT_GPR_CACHE_SLOTS = 4;
 
-struct JitRegCache {
-  u8 guest[JIT_GPR_CACHE_SLOTS];
-  bool dirty[JIT_GPR_CACHE_SLOTS];
-  u8 last_use[JIT_GPR_CACHE_SLOTS];
-  u8 tick;
-};
-
 struct JitStub {
   asmjit::Label label;
-  asmjit::Label scratch_label;
-  asmjit::Label resume_label;
-  asmjit::Label commit_label;
   CachedOp const* op;
   u32 guest_pc;
   u32 index;
   u32 slot_offset;
   u32 access_offset;
   u32 stub_offset;
-  u32 scratch_stub_offset;
   u32 size_sign;
-  JitRegCache resume_cache;
   u8 cache_guest[JIT_GPR_CACHE_SLOTS];
   u8 cache_dirty[JIT_GPR_CACHE_SLOTS];
   bool is_store;
@@ -441,6 +390,13 @@ struct JitStub {
 // boundary. Values that cross one of those boundaries stay in Cpu::gpr[].
 inline x86::Gp const JIT_GPR_CACHE_HOSTS[JIT_GPR_CACHE_SLOTS] = {
     x86::r8d, x86::r9d, x86::r10d, x86::r11d};
+
+struct JitRegCache {
+  u8 guest[JIT_GPR_CACHE_SLOTS];
+  bool dirty[JIT_GPR_CACHE_SLOTS];
+  u8 last_use[JIT_GPR_CACHE_SLOTS];
+  u8 tick;
+};
 
 static void cache_clear(JitRegCache* cache) {
   for (u32 i = 0; i < JIT_GPR_CACHE_SLOTS; i++) {
@@ -558,8 +514,6 @@ struct JitEmitState {
   bool inlined[BLOCK_MAX_OPS];
   u32 future_reads[BLOCK_MAX_OPS];
   JitRegCache cache;
-  asmjit::Label block_tail;
-  u32 total_ops;
   u32 count;
   u32 cold_count;
   u32 side_exit_count;
@@ -589,36 +543,12 @@ void emit_helper_call(JitEncoder& a, u32 index, JitRegCache* cache);
 static void emit_cop2_cold_check(JitEncoder& a, CachedOp const* op, u32 pc,
                                  u32 index, JitEmitState* emit);
 
-static void emit_reload_cache(JitEncoder& a, JitRegCache const* cache) {
-  for (u32 slot = 0; slot < JIT_GPR_CACHE_SLOTS; slot++) {
-    u32 guest = cache->guest[slot];
-    if (guest == 0xFF) {
-      continue;
-    }
-    a.mov(JIT_GPR_CACHE_HOSTS[slot],
-          x86::dword_ptr(x86::rbx, guest * 4u));
-  }
-}
-
-// Valid scratchpad data bytes are the first 1 KiB of KUSEG 1F800000h and its
-// KSEG0 mirror 9F800000h. Bit 31 distinguishes the two aliases and bits 10-30
-// must be zero in the relative offset; the KSEG1 alias and the shared-page tail
-// remain invalid and route through the checked bus path.
-// ps1_docs/system/memorymap.md
-static bool scratchpad_offset(u32 addr, u32* out_offset) {
-  if ((addr & 0x7FFFFC00u) != 0x1F800000u) {
-    return false;
-  }
-  *out_offset = addr & 0x3FFu;
-  return true;
-}
-
-// A checked memory access that cannot use the direct fastmem path. The helper
-// already charges the fetch+data cycles, so take back the fetch cycles that
-// emit_common already added before calling it. Returns after emitting the
-// helper call; callers branch away on a nonzero status.
-static void emit_slow_memory_call(JitEncoder& a, CachedOp const* op, u32 pc,
-                                  u32 index, JitEmitState* emit) {
+// A memory access that cannot take the direct path is executed by the shared
+// cached-op helper and ends the block. The JIT already charged the fetch cost
+// through emit_common, so take it back before the helper charges the op again.
+static void emit_slow_memory(JitEncoder& a, CachedOp const* op, u32 pc,
+                             u32 index, asmjit::Label return_block,
+                             JitEmitState* emit) {
   if (op->fetch_cycles != 0) {
     a.sub(JIT_CYCLES_REG, asmjit::imm((u64)op->fetch_cycles));
   }
@@ -627,86 +557,10 @@ static void emit_slow_memory_call(JitEncoder& a, CachedOp const* op, u32 pc,
   if ((op->flags & BLOCK_OP_DELAY_SLOT) == 0) {
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
           asmjit::imm(pc + 4));
-    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)),
-          asmjit::imm(0));
+    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
   }
   emit_helper_call(a, index, &emit->cache);
-  a.test(x86::al, x86::al);
-}
-
-// Inline checked-memory path used when no fault-patch slot is available.
-// A completed access falls through (the compile-time cache is empty after the
-// helper call) or jumps to the block tail when this was the final op; only an
-// exception or an immediate device boundary returns to the scheduler.
-static void emit_slow_memory_inline(JitEncoder& a, CachedOp const* op, u32 pc,
-                                    u32 index, asmjit::Label return_block,
-                                    JitEmitState* emit) {
-  emit_slow_memory_call(a, op, pc, index, emit);
-  a.jnz(return_block);
-  if (index + 1u == emit->total_ops) {
-    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)),
-          asmjit::imm(0));
-    a.jmp(emit->block_tail);
-  }
-}
-
-// Out-of-line fault-handler stub for one dynamic access. A completed access
-// reloads the post-op register cache and resumes the block; an exception or
-// immediate boundary still returns to the scheduler.
-static void emit_slow_memory_stub(JitEncoder& a, JitStub const& stub,
-                                  asmjit::Label return_block,
-                                  JitEmitState* emit) {
-  emit_slow_memory_call(a, stub.op, stub.guest_pc, stub.index, emit);
-  a.jnz(return_block);
-  if (stub.index + 1u == emit->total_ops) {
-    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)),
-          asmjit::imm(0));
-    a.jmp(emit->block_tail);
-    return;
-  }
-  emit_reload_cache(a, &stub.resume_cache);
-  a.jmp(stub.resume_label);
-}
-
-static void emit_scratch_stub(JitEncoder& a, JitStub const& stub,
-                              asmjit::Label commit_label, u32 width, bool sign,
-                              JitEmitState* emit) {
-  (void)emit;
-  a.bind(stub.scratch_label);
-  // Re-check the range because the same instruction can later run with a
-  // different base value; invalid addresses fall back to the checked slow
-  // stub, which raises the documented bus fault.
-  a.mov(x86::ecx, x86::edx);
-  a.sub(x86::ecx, asmjit::imm(0x1F800000u));
-  a.test(x86::ecx, asmjit::imm(0x7FFFFC00u));
-  a.jnz(stub.label);
-  a.and_(x86::edx, asmjit::imm(0x3FFu));
-  if (stub.is_store) {
-    JitRegCache cache{};
-    cache_clear(&cache);
-    for (u32 slot = 0; slot < JIT_GPR_CACHE_SLOTS; slot++) {
-      cache.guest[slot] = stub.cache_guest[slot];
-      cache.dirty[slot] = stub.cache_dirty[slot] != 0;
-    }
-    emit_store_value(a, &cache, stub.op);
-    a.mov(x86::rax,
-          x86::qword_ptr(x86::rbp, (u32)offsetof(Bus, scratch)));
-    x86::Mem mem = x86::ptr(x86::rax, x86::rdx);
-    mem.set_size(width);
-    if (width == 1) {
-      a.mov(mem, x86::cl);
-    } else if (width == 2) {
-      a.mov(mem, x86::cx);
-    } else {
-      a.mov(mem, x86::ecx);
-    }
-    a.jmp(stub.resume_label);
-    return;
-  }
-  a.mov(x86::rcx,
-        x86::qword_ptr(x86::rbp, (u32)offsetof(Bus, scratch)));
-  emit_load_mem(a, x86::ptr(x86::rcx, x86::rdx), width, sign);
-  a.jmp(commit_label);
+  a.jmp(return_block);
 }
 
 void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
@@ -765,41 +619,10 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   // test, and anything else takes the checked path directly.
   if (fastmem && op->rs == 0) {
     u32 addr = (u32)op->aux;
-    u32 scratch_offset = 0;
-    // The scratchpad is served from the arena-backed Bus::scratch pointer:
-    // its 1 KiB range shares a 4 KiB host page with the I/O block and the
-    // invalid tail, so only the valid offset window is ever direct.
-    if (!slow_pc && (addr & (width - 1u)) == 0 &&
-        scratchpad_offset(addr, &scratch_offset)) {
-      if (is_store) {
-        emit_store_value(a, &emit->cache, op);
-        a.mov(x86::rax,
-              x86::qword_ptr(x86::rbp, (u32)offsetof(Bus, scratch)));
-        x86::Mem mem = x86::ptr(x86::rax, (s64)scratch_offset);
-        mem.set_size(width);
-        if (width == 1) {
-          a.mov(mem, x86::cl);
-        } else if (width == 2) {
-          a.mov(mem, x86::cx);
-        } else {
-          a.mov(mem, x86::ecx);
-        }
-      } else {
-        a.mov(x86::rcx,
-              x86::qword_ptr(x86::rbp, (u32)offsetof(Bus, scratch)));
-        emit_load_mem(a, x86::ptr(x86::rcx, (s64)scratch_offset), width,
-                      sign);
-        // Scratchpad data costs one cycle, already covered by the fetch
-        // cost emitted for this op.
-        emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
-      }
-      return;
-    }
     if (!slow_pc && bus_can_fastmem(bus, addr, width, is_store)) {
       a.mov(x86::edx, asmjit::imm(addr));
       if (is_store) {
-        (void)emit_store_to_mem(a, &emit->cache, op, width,
-                                x86::ptr(x86::r12, x86::rdx));
+        (void)emit_direct_store(a, &emit->cache, op, width, x86::rdx);
       } else {
         emit_direct_load(a, width, sign, x86::rdx);
         if ((addr & 0x1F000000u) != 0) {
@@ -812,28 +635,23 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       }
       return;
     }
-    emit_slow_memory_inline(a, op, pc, index, epilogue, emit);
+    emit_slow_memory(a, op, pc, index, epilogue, emit);
     return;
   }
 
   if (fastmem) {
     if (!patch || slow_pc) {
-      emit_slow_memory_inline(a, op, pc, index, epilogue, emit);
+      emit_slow_memory(a, op, pc, index, epilogue, emit);
       return;
     }
 
     // One out-of-line slow path serves both the alignment/misalignment branch
-    // and the fault handler's patched jump slot. Valid scratchpad addresses
-    // fault once and are patched to the direct host-pointer stub, preserving
-    // the 1 KiB range and the tail bus error without a per-access check on
-    // ordinary RAM/BIOS accesses.
+    // and the fault handler's patched jump slot.
     asmjit::Label slow = a.new_label();
     asmjit::Label commit;
     if (!is_store) {
       commit = a.new_label();
     }
-    asmjit::Label scratch = a.new_label();
-    asmjit::Label resume = a.new_label();
 
     cache_read(a, &emit->cache, op->rs, x86::eax);
     a.add(x86::eax, asmjit::imm(op->aux));
@@ -852,8 +670,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     }
     u32 access_offset;
     if (is_store) {
-      access_offset = emit_store_to_mem(a, &emit->cache, op, width,
-                                        x86::ptr(x86::r12, x86::rdx));
+      access_offset = emit_direct_store(a, &emit->cache, op, width, x86::rdx);
     } else {
       access_offset = (u32)a.offset();
       emit_direct_load(a, width, sign, x86::rdx);
@@ -865,11 +682,6 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     JitStub& stub = emit->stubs[emit->count++];
     stub = {};
     stub.label = slow;
-    stub.scratch_label = scratch;
-    stub.resume_label = resume;
-    if (!is_store) {
-      stub.commit_label = commit;
-    }
     stub.op = op;
     stub.guest_pc = pc;
     stub.index = index;
@@ -894,15 +706,12 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       a.bind(commit);
       emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
     }
-    stub.resume_cache = emit->cache;
-    a.bind(resume);
     return;
   }
 
   // No-window fallback: keep the software RAM fast path.
   asmjit::Label slow = a.new_label();
-  asmjit::Label resume = a.new_label();
-  asmjit::Label after_slow = a.new_label();
+  asmjit::Label done = a.new_label();
   asmjit::Label commit;
   if (!is_store) {
     commit = a.new_label();
@@ -939,7 +748,12 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
 
     a.and_(x86::edx, asmjit::imm(BUS_RAM_SIZE - 1));
     if (is_store) {
-      emit_store_value(a, &emit->cache, op);
+      if ((BlockOp)op->id == BlockOp::Swc2) {
+        emit_gte_read_data(a, op->rt);
+        a.mov(x86::ecx, x86::eax);
+      } else {
+        cache_read(a, &emit->cache, op->rt, x86::ecx);
+      }
       if (width == 1) {
         a.mov(x86::byte_ptr(x86::r12, x86::rdx), x86::cl);
       } else if (width == 2) {
@@ -947,7 +761,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       } else {
         a.mov(x86::dword_ptr(x86::r12, x86::rdx), x86::ecx);
       }
-      // Fall through to the resume point.
+      a.jmp(done);
     } else {
       if (width == 1) {
         if (sign) {
@@ -970,31 +784,15 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     }
   }
 
-  JitRegCache pre_cache = emit->cache;
+  JitRegCache saved = emit->cache;
+  a.bind(slow);
+  emit_slow_memory(a, op, pc, index, epilogue, emit);
+  emit->cache = saved;
   if (!is_store) {
     a.bind(commit);
     emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
   }
-  a.bind(resume);
-  JitRegCache post_cache = emit->cache;
-  a.jmp(after_slow);
-
-  JitRegCache saved = emit->cache;
-  emit->cache = pre_cache;
-  a.bind(slow);
-  emit_slow_memory_call(a, op, pc, index, emit);
-  a.jnz(epilogue);
-  if (index + 1u == emit->total_ops) {
-    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, in_delay_slot)),
-          asmjit::imm(0));
-    a.jmp(emit->block_tail);
-  } else {
-    emit_reload_cache(a, &post_cache);
-    a.jmp(resume);
-  }
-  emit->cache = saved;
-  a.bind(after_slow);
-  emit->cache = post_cache;
+  a.bind(done);
 }
 
 enum class CachedAlu : u8 {
@@ -2005,8 +1803,6 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   emit->side_exit_count = 0;
   emit->chain_offset = 0;
   emit->return_offset = 0;
-  emit->total_ops = block->count;
-  emit->block_tail = a.new_label();
   u32 future = 0;
   for (u32 i = block->count; i-- > 0;) {
     emit->future_reads[i] = future;
@@ -2140,11 +1936,6 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
     a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
   }
 
-  // A resumed slow access or scratch stub reaches the tail without re-running
-  // the inline block-end pc normalization above; the helper already advanced
-  // the architectural pc state.
-  a.bind(emit->block_tail);
-
   // Normal block end. Exception, device-store, delay-slot, and non-linear
   // exits already jump to the return path at their op; the block-end
   // normalization above establishes the architectural pc state. A block that
@@ -2183,11 +1974,9 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
     emit->cache = saved;
   }
 
-  // Out-of-line slow and scratch stubs. A fault handler patches the matching
-  // slot to jump to the slow stub; a valid scratchpad fault patches to the
-  // direct host-pointer stub, which re-checks the range and falls back to the
-  // slow stub otherwise. Both resume the block when the access completes and
-  // only return to the scheduler on an exception or immediate device boundary.
+  // Out-of-line slow stubs. A fault handler patches the matching slot to
+  // jump here; the stub completes the access through the shared helper and
+  // returns to the scheduler.
   for (u32 i = 0; i < emit->count; i++) {
     JitStub& stub = emit->stubs[i];
     a.bind(stub.label);
@@ -2198,13 +1987,8 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
       emit->cache.guest[slot] = stub.cache_guest[slot];
       emit->cache.dirty[slot] = stub.cache_dirty[slot] != 0;
     }
-    emit_slow_memory_stub(a, stub, return_block, emit);
+    emit_slow_memory(a, stub.op, stub.guest_pc, stub.index, return_block, emit);
     emit->cache = saved;
-    u32 const stub_width = stub.size_sign & 7u;
-    bool const stub_sign = (stub.size_sign & 8u) != 0;
-    stub.scratch_stub_offset = (u32)a.offset();
-    emit_scratch_stub(a, stub, stub.commit_label, stub_width, stub_sign,
-                      emit);
   }
 
   // Cold exits for CU2-disabled COP2 operations. The hot path checks CU2 and
@@ -2243,12 +2027,7 @@ static JitCallsite* find_callsite(JitContext* jit, u8* host_pc,
 // Turns the callsite's slot into `jmp rel32` to its checked stub. The slot is
 // written through the dual-mapped writable alias, so the handler never changes
 // page protection. Returns the slot address to resume at.
-static bool is_scratchpad_guest_va(u32 guest_va) {
-  return (guest_va & 0x7FFFFC00u) == 0x1F800000u;
-}
-
-static u8* patch_callsite(JitContext* jit, JitSpan* span, JitCallsite* site,
-                          u32 stub_offset) {
+static u8* patch_callsite(JitContext* jit, JitSpan* span, JitCallsite* site) {
   u8* slot = span->rw + site->slot_offset;
   if (slot == nullptr) {
     return nullptr;
@@ -2256,7 +2035,7 @@ static u8* patch_callsite(JitContext* jit, JitSpan* span, JitCallsite* site,
   if (slot[0] == 0xE9) {
     return span->rx + site->slot_offset;
   }
-  u8* stub = span->rx + stub_offset;
+  u8* stub = span->rx + site->stub_offset;
   int32_t rel = (int32_t)(stub - (span->rx + site->slot_offset + 5));
   slot[0] = 0xE9;
   slot[1] = (u8)rel;
@@ -2283,13 +2062,9 @@ static u8* handle_fault(u8* host_pc, u8* fault_addr, bool write) {
   if (site == nullptr || (site->is_write != 0) != write) {
     return nullptr;
   }
-  u32 const guest_va = (u32)(fault_addr - state.base);
-  bool const scratchpad = is_scratchpad_guest_va(guest_va);
   state.in_handler = true;
-  u8* resume = patch_callsite(
-      state.jit, span, site,
-      scratchpad ? site->scratch_stub_offset : site->stub_offset);
-  if (resume != nullptr && !scratchpad) {
+  u8* resume = patch_callsite(state.jit, span, site);
+  if (resume != nullptr) {
     slow_pc_mark(state.jit, site->guest_pc);
   }
   state.in_handler = false;
@@ -2384,12 +2159,7 @@ static void jit_unbind(void* ctx) {
 
 static void jit_clear_slow(void* ctx) {
   if (ctx != nullptr) {
-    JitContext* jit = (JitContext*)ctx;
-    if (jit->slow_table != nullptr && jit->slow_table_capacity != 0) {
-      mem_zero(jit->slow_table,
-               (iz)sizeof(u32) * (iz)jit->slow_table_capacity);
-    }
-    jit->slow_pc_count = 0;
+    ((JitContext*)ctx)->slow_pc_count = 0;
   }
 }
 
@@ -2471,7 +2241,6 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
     site.access_offset = stub.access_offset;
     site.slot_offset = stub.slot_offset;
     site.stub_offset = stub.stub_offset;
-    site.scratch_stub_offset = stub.scratch_stub_offset;
     site.guest_pc = stub.guest_pc;
     site.width = (u16)(stub.size_sign & 7u);
     site.sign = (stub.size_sign & 8u) != 0;
@@ -2577,8 +2346,8 @@ JitBackend* jit_create(Arena* arena) {
   ctx->sites = nullptr;
   ctx->site_capacity = 0;
   ctx->site_count = 0;
-  ctx->slow_table = nullptr;
-  ctx->slow_table_capacity = 0;
+  ctx->slow_pcs = nullptr;
+  ctx->slow_capacity = 0;
   ctx->slow_pc_count = 0;
   ctx->retired_count = 0;
   ctx->fault_handler = install_fault_handler();

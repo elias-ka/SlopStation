@@ -242,8 +242,6 @@ static u32 machine_dummy_read(void*, u32, u32 width) {
 
 static void machine_dummy_write(void*, u32, u32, u32) {}
 
-static void sync_gpu_irq(Machine* machine);
-
 static u32 machine_gpu_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
   machine_sync_gpu_timers(machine);
@@ -258,22 +256,7 @@ static void machine_gpu_write(void* ctx, u32 offset, u32 value, u32 width) {
   machine_trace_access(machine, "gpu", offset, true, value);
   // On-die stores latch the full word: the source is already shifted into the
   // addressed byte lane, so decode against the aligned GP0/GP1 register.
-  u32 const status_before = machine->interrupts.status;
   gpu_write(&machine->gpu, offset & ~3u, value, width);
-  // GPU writes normally complete the block without a scheduler round trip, so
-  // latching GP0(1Fh) must update I_STAT and the CPU interrupt line here.
-  sync_gpu_irq(machine);
-  u32 const line_before = machine->interrupts.cpu_line;
-  interrupts_update_cpu(&machine->interrupts, &machine->cpu);
-  if (machine->interrupts.cpu_line != line_before) {
-    cpu_refresh_irq_pending(&machine->cpu);
-  }
-  // A new IRQ status edge keeps the scheduler boundary timing; trace hooks and
-  // debug tracers retain the old stop-after-write behavior.
-  if (machine->interrupts.status != status_before ||
-      machine->debug_trace != nullptr || machine->trace_dev != nullptr) {
-    machine->bus.immediate = true;
-  }
 }
 
 static u32 machine_interrupts_read(void* ctx, u32 offset, u32 width) {
@@ -379,10 +362,7 @@ static void machine_dma_write(void* ctx, u32 offset, u32 value, u32 width) {
 namespace {
 // The window is indexed by guest virtual address (4 GiB). RAM and BIOS mirrors
 // are mapped at their KUSEG/KSEG0/KSEG1 aliases; everything else stays unmapped
-// so direct accesses fault into the checked path. The valid 1 KiB scratchpad
-// ranges are served by a JIT fault stub against Bus::scratch because their
-// 4 KiB host page also contains the I/O block and invalid tail.
-// ps1_docs/system/memorymap.md
+// so direct accesses fault into the checked path. ps1_docs/system/memorymap.md
 constexpr iz GUEST_WINDOW_RESERVE = (iz)4 << 30;
 constexpr iz GUEST_BACKING_BIOS = BUS_RAM_SIZE;
 constexpr iz GUEST_BACKING_SIZE = BUS_RAM_SIZE + BUS_BIOS_SIZE;
@@ -487,7 +467,7 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   code_cache_init(&machine->cache, persistent);
   gpu_init(&machine->gpu, vram);
   CHECK(bus_register(&machine->bus, 0x1F801810, 0x8, machine_gpu_read,
-                     machine_gpu_write, machine, RegionKind::OnDie, false));
+                     machine_gpu_write, machine, RegionKind::OnDie));
   CHECK(bus_register(&machine->bus, INTERRUPTS_BASE, INTERRUPTS_SIZE,
                      machine_interrupts_read, machine_interrupts_write, machine,
                      RegionKind::OnDie));

@@ -228,8 +228,7 @@ void bus_reset(Bus* bus) {
 }
 
 bool bus_register(Bus* bus, u32 base, u32 size, BusReadFn read,
-                  BusWriteFn write, void* ctx, RegionKind kind,
-                  bool immediate_write) {
+                  BusWriteFn write, void* ctx, RegionKind kind) {
   CHECK(bus);
   CHECK(read);
   CHECK(write);
@@ -244,7 +243,6 @@ bool bus_register(Bus* bus, u32 base, u32 size, BusReadFn read,
   region->write = write;
   region->ctx = ctx;
   region->kind = kind;
-  region->immediate_write = immediate_write;
   return true;
 }
 
@@ -452,13 +450,10 @@ static void bus_write_slow(Bus* bus, u32 addr, u32 value) {
 
   Region* region = find_region(bus, paddr);
   if (region) {
-    // Most devices can change state the next instruction polls, so their
-    // writes stop the block for the scheduler service pass. The GPU handler
-    // updates its own latched IRQ state and leaves immediate clear unless a
-    // new interrupt line or an active trace requires the boundary.
-    if (region->immediate_write) {
-      bus->immediate = true;
-    }
+    // Device registers are outside RAM and the scratchpad, so a write can
+    // change a device state the next instruction may poll. Let the block
+    // runner stop after this store.
+    bus->immediate = true;
     dispatch_write(region, paddr, value, Width);
     return;
   }

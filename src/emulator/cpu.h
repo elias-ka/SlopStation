@@ -162,23 +162,10 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 // the differential test; the scheduled path calls it internally.
 u32 cpu_run_block(Cpu* cpu, Bus* bus, CachedBlock const* block);
 
-// Result of executing one pre-decoded op through the shared helper entry.
-// Zero means the access completed and compiled code may continue; nonzero
-// tells the block runner to leave the block so the scheduler can take an
-// exception or service an immediate device boundary.
-enum class JitStepResult : u32 {
-  Continue = 0,
-  Immediate = 1,
-  Exception = 2,
-};
-
 // Cold-path helpers for the JIT. They keep the interpreter's exception, bus,
 // and cycle semantics in one place; generated code calls them only for
 // ineligible or faulting accesses.
-u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
-// Recomputes the cached block-entry interrupt predicate after a device handler
-// changes the live interrupt line outside the normal scheduler service pass.
-void cpu_refresh_irq_pending(Cpu* cpu);
+bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
 // `size_sign` packs the access width in the low three bits and the sign
 // extension flag in bit 3. This keeps the generated-code call within four
 // register arguments on x64.

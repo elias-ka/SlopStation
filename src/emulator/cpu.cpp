@@ -20,11 +20,6 @@ static inline void refresh_irq_pending(Cpu* cpu) {
   cpu->irq_pending = irq_pending_from_cpu(cpu);
 }
 
-void cpu_refresh_irq_pending(Cpu* cpu) {
-  DCHECK(cpu);
-  refresh_irq_pending(cpu);
-}
-
 bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   DCHECK(slots);
   if (count > (iz)(CPU_WATCH_HASH_SLOTS / 2)) {
@@ -1510,11 +1505,9 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
 }
 
 // One op's architectural bookkeeping, shared by the block interpreter and the
-// phase-1 JIT backend. Returns Continue when the op completed, Immediate when
-// the scheduler must service a device boundary, or Exception when an exception
-// was raised.
-static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
-                                    CachedBlock const* block, u32 index) {
+// phase-1 JIT backend. Returns true when the block must stop after the op.
+static bool step_cached_op(Cpu* cpu, Bus* bus, CachedBlock const* block,
+                           u32 index) {
   CachedOp const* op = &block->ops[index];
   cpu->current_pc = block->pc + 4u * index;
   cpu->exception_taken = false;
@@ -1549,21 +1542,15 @@ static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
 
   set_gpr(cpu, 0, 0);
   cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
-  if (cpu->exception_taken) {
-    return JitStepResult::Exception;
-  }
-  if (bus->immediate) {
-    return JitStepResult::Immediate;
-  }
-  return JitStepResult::Continue;
+  return cpu->exception_taken || bus->immediate;
 }
 
-u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index) {
+bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index) {
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(block);
   DCHECK(index < block->count);
-  return (u32)step_cached_op(cpu, bus, block, index);
+  return step_cached_op(cpu, bus, block, index);
 }
 
 // The local non-memory ops cannot take an exception or queue a load, so the
@@ -1740,7 +1727,7 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
       // The existing handler switch performs its own per-op bookkeeping
       // and must see the state left by the previous local op.
       block_state_store(cpu, state);
-      if (step_cached_op(cpu, bus, block, i) != JitStepResult::Continue) {
+      if (step_cached_op(cpu, bus, block, i)) {
         block_state_load(state, cpu);
         stopped = true;
         cold_stop = true;

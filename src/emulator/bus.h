@@ -47,10 +47,6 @@ struct Region {
   BusWriteFn write;
   void* ctx;
   RegionKind kind;
-  // True when a write must stop the block and run the scheduler service pass
-  // before the next guest instruction; GPU registers update their own IRQ
-  // state and can keep executing.
-  bool immediate_write;
 };
 
 struct Bus {
@@ -101,8 +97,7 @@ void bus_init(Bus* bus, Arena* arena, u8* ram, u8* bios, u8* scratch,
 void bus_reset(Bus* bus);
 
 bool bus_register(Bus* bus, u32 base, u32 size, BusReadFn read,
-                  BusWriteFn write, void* ctx, RegionKind kind,
-                  bool immediate_write = true);
+                  BusWriteFn write, void* ctx, RegionKind kind);
 void bus_set_ram_mirror(Bus* bus, bool enabled);
 // Selects the size of the RAM mirror window. ps1_docs/system/memorycontrol.md,
 // DRAM_CTRL bits 8-11.

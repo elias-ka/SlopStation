@@ -1176,31 +1176,6 @@ static void emit_gte_call(JitEncoder& a, u32 command, u32 pc) {
   a.mov(JIT_CYCLES_REG, x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)));
 }
 
-static void emit_muldiv_call(JitEncoder& a, u32 kind) {
-  a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)), JIT_CYCLES_REG);
-  a.push(x86::r8);
-  a.push(x86::r9);
-  a.push(x86::r10);
-  a.push(x86::r11);
-#if defined(_WIN32)
-  a.mov(x86::r8d, x86::ecx);
-  a.mov(x86::edx, x86::eax);
-  a.mov(x86::rcx, x86::rbx);
-  a.mov(x86::r9d, asmjit::imm(kind));
-#else
-  a.mov(x86::rdi, x86::rbx);
-  a.mov(x86::esi, x86::eax);
-  a.mov(x86::edx, x86::ecx);
-  a.mov(x86::ecx, asmjit::imm(kind));
-#endif
-  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_muldiv));
-  a.call(x86::rax);
-  a.pop(x86::r11);
-  a.pop(x86::r10);
-  a.pop(x86::r9);
-  a.pop(x86::r8);
-}
-
 static bool block_op_uses_gpr_cache(BlockOp id) {
   switch (id) {
   case BlockOp::Nop:
@@ -1642,13 +1617,87 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   case BlockOp::Multu:
   case BlockOp::Div:
   case BlockOp::Divu: {
+    BlockOp const id = (BlockOp)op->id;
+    bool const is_div = id == BlockOp::Div || id == BlockOp::Divu;
+    bool const is_signed = id == BlockOp::Mult || id == BlockOp::Div;
     cache_read(a, &emit->cache, op->rs, x86::eax);
     cache_read(a, &emit->cache, op->rt, x86::ecx);
-    u32 kind = (BlockOp)op->id == BlockOp::Mult    ? 0u
-               : (BlockOp)op->id == BlockOp::Multu ? 1u
-               : (BlockOp)op->id == BlockOp::Div   ? 2u
-                                                   : 3u;
-    emit_muldiv_call(a, kind);
+    if (!is_div) {
+      if (is_signed) {
+        a.imul(x86::ecx);
+      } else {
+        a.mul(x86::ecx);
+      }
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, lo)), x86::eax);
+      a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, hi)), x86::edx);
+      // Magnitude thresholds for the documented 6/9/13-cycle rules.
+      // ps1_docs/cpu/cpuspecifications.md
+      cache_read(a, &emit->cache, op->rs, x86::eax);
+      if (is_signed) {
+        a.mov(x86::edx, x86::eax);
+        a.sar(x86::edx, asmjit::imm(31));
+        a.xor_(x86::eax, x86::edx);
+        a.sub(x86::eax, x86::edx);
+      }
+      a.mov(x86::ecx, asmjit::imm(9));
+      a.mov(x86::edx, asmjit::imm(6));
+      a.cmp(x86::eax, asmjit::imm(0x7FF));
+      a.cmovbe(x86::ecx, x86::edx);
+      a.mov(x86::edx, asmjit::imm(13));
+      a.cmp(x86::eax, asmjit::imm(0xFFFFF));
+      a.cmova(x86::ecx, x86::edx);
+      a.mov(x86::rdx, JIT_CYCLES_REG);
+      a.add(x86::rdx, x86::rcx);
+      a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, muldiv_ready)), x86::rdx);
+      break;
+    }
+    if (!is_signed) {
+      asmjit::Label zero = a.new_label();
+      asmjit::Label done = a.new_label();
+      a.test(x86::ecx, x86::ecx);
+      a.jz(zero);
+      a.xor_(x86::edx, x86::edx);
+      a.div(x86::ecx);
+      a.jmp(done);
+      a.bind(zero);
+      a.mov(x86::edx, x86::eax);
+      a.mov(x86::eax, asmjit::imm(0xFFFFFFFFu));
+      a.bind(done);
+    } else {
+      asmjit::Label zero = a.new_label();
+      asmjit::Label normal = a.new_label();
+      asmjit::Label ovf = a.new_label();
+      asmjit::Label neg = a.new_label();
+      asmjit::Label done = a.new_label();
+      a.test(x86::ecx, x86::ecx);
+      a.jz(zero);
+      a.cmp(x86::eax, asmjit::imm(0x80000000u));
+      a.jne(normal);
+      a.cmp(x86::ecx, asmjit::imm(0xFFFFFFFFu));
+      a.je(ovf);
+      a.bind(normal);
+      a.cdq();
+      a.idiv(x86::ecx);
+      a.jmp(done);
+      a.bind(zero);
+      a.mov(x86::edx, x86::eax);
+      a.test(x86::eax, x86::eax);
+      a.js(neg);
+      a.mov(x86::eax, asmjit::imm(0xFFFFFFFFu));
+      a.jmp(done);
+      a.bind(neg);
+      a.mov(x86::eax, asmjit::imm(1));
+      a.jmp(done);
+      a.bind(ovf);
+      a.mov(x86::eax, asmjit::imm(0x80000000u));
+      a.xor_(x86::edx, x86::edx);
+      a.bind(done);
+    }
+    a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, lo)), x86::eax);
+    a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, hi)), x86::edx);
+    a.mov(x86::rdx, JIT_CYCLES_REG);
+    a.add(x86::rdx, asmjit::imm(36));
+    a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, muldiv_ready)), x86::rdx);
     break;
   }
   case BlockOp::Mfhi:

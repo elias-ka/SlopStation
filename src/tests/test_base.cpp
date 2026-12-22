@@ -3981,6 +3981,136 @@ static void test_jit_muldiv_differential() {
   check_jit_block(machine, block, pc, "jit muldiv block matches");
   check(machine->cpu.lo == 10000u, "jit muldiv lo value");
 
+  // Thresholds, signed magnitudes, divide-by-zero, and INT_MIN/-1 must match
+  // both the interpreter and the documented helper behavior.
+  u32 case_index = 0;
+  auto run_case = [&](u32 kind, u32 rs, u32 rt) {
+    u32 case_pc = 0x00170000u + case_index * 0x40u;
+    u32 label_index = case_index;
+    case_index++;
+    u32 pos = case_pc;
+    emit_test_load_imm(bus, &pos, 8, rs);
+    emit_test_load_imm(bus, &pos, 9, rt);
+    u32 inst = 0;
+    switch (kind) {
+    case 0:
+      inst = encode_r(8, 9, 0, 0, 0x18); // mult
+      break;
+    case 1:
+      inst = encode_r(8, 9, 0, 0, 0x19); // multu
+      break;
+    case 2:
+      inst = encode_r(8, 9, 0, 0, 0x1A); // div
+      break;
+    case 3:
+      inst = encode_r(8, 9, 0, 0, 0x1B); // divu
+      break;
+    default:
+      NOTREACHED();
+      break;
+    }
+    bus_write32(bus, pos, inst);
+    pos += 4;
+    bus_write32(bus, pos, 0x08000000u | ((case_pc >> 2) & 0x03FFFFFFu));
+    pos += 4;
+    bus_write32(bus, pos, 0);
+    CachedBlock* case_block =
+        code_cache_lookup(cache, bus, case_pc, nullptr, 0);
+    check(case_block != nullptr, "muldiv matrix block built");
+    char label[64];
+    std::snprintf(label, sizeof(label), "muldiv matrix %u", label_index);
+    check_jit_block(machine, case_block, case_pc, label);
+    // The block tail's jump and delay-slot nop each add one fetch cycle after
+    // the multiply/divide's ready time is stamped.
+    u64 const ready_base = machine->cpu.cycles_total - 2u;
+    u32 expected_lo = 0;
+    u32 expected_hi = 0;
+    if (kind == 0) {
+      s64 const value = (s64)(s32)rs * (s64)(s32)rt;
+      expected_lo = (u32)(u64)value;
+      expected_hi = (u32)((u64)value >> 32);
+      u32 const magnitude = (s32)rs < 0 ? (u32)(-(s64)(s32)rs) : rs;
+      u32 const latency = magnitude <= 0x7FFu      ? 6u
+                          : magnitude <= 0xFFFFFu ? 9u
+                                                  : 13u;
+      check(machine->cpu.muldiv_ready == ready_base + latency,
+            "mult latency boundary");
+    } else if (kind == 1) {
+      u64 const value = (u64)rs * (u64)rt;
+      expected_lo = (u32)value;
+      expected_hi = (u32)(value >> 32);
+      u32 const latency = rs <= 0x7FFu      ? 6u
+                          : rs <= 0xFFFFFu ? 9u
+                                           : 13u;
+      check(machine->cpu.muldiv_ready == ready_base + latency,
+            "multu latency boundary");
+    } else if (kind == 2) {
+      s32 const numerator = (s32)rs;
+      s32 const denominator = (s32)rt;
+      if (denominator == 0) {
+        expected_lo = numerator < 0 ? 1u : 0xFFFFFFFFu;
+        expected_hi = (u32)numerator;
+      } else if (numerator == (s32)0x80000000 && denominator == -1) {
+        expected_lo = 0x80000000u;
+        expected_hi = 0;
+      } else {
+        expected_lo = (u32)(numerator / denominator);
+        expected_hi = (u32)(numerator % denominator);
+      }
+      check(machine->cpu.muldiv_ready == ready_base + 36u,
+            "div latency boundary");
+    } else {
+      if (rt == 0) {
+        expected_lo = 0xFFFFFFFFu;
+        expected_hi = rs;
+      } else {
+        expected_lo = rs / rt;
+        expected_hi = rs % rt;
+      }
+      check(machine->cpu.muldiv_ready == ready_base + 36u,
+            "divu latency boundary");
+    }
+    check(machine->cpu.lo == expected_lo &&
+              machine->cpu.hi == expected_hi,
+          "muldiv result matches reference");
+  };
+
+  u32 const mult_mags[] = {
+      0u,          1u,          2u,          0x7FFu,      0x800u,
+      0xFFFFFu,    0x100000u,   0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu,
+      0xFFFFF001u, 0x00000400u,
+  };
+  for (u32 i = 0; i < countof(mult_mags); i++) {
+    u32 const rs = mult_mags[i];
+    u32 const rt = (i & 1u) == 0 ? 0x12345u : 0xFFFF0001u;
+    run_case(0, rs, rt);
+    run_case(1, rs, rt);
+  }
+  struct Pair {
+    u32 rs;
+    u32 rt;
+  };
+  Pair const div_pairs[] = {
+      {0u, 0u},          {5u, 0u},          {0xFFFFFFFBu, 0u},
+      {0u, 1u},          {7u, 3u},          {0xFFFFFFF9u, 3u},
+      {7u, 0xFFFFFFFDu}, {0xFFFFFFF9u, 0xFFFFFFFDu},
+      {0x80000000u, 0xFFFFFFFFu}, {0x80000000u, 1u},
+      {0x7FFFFFFFu, 0xFFFFFFFFu}, {0x80000001u, 0xFFFFFFFFu},
+      {0xFFFFFFFFu, 2u}, {1u, 0xFFFFFFFEu},
+  };
+  for (u32 i = 0; i < countof(div_pairs); i++) {
+    run_case(2, div_pairs[i].rs, div_pairs[i].rt);
+    run_case(3, div_pairs[i].rs, div_pairs[i].rt);
+  }
+  for (u32 i = 0; i < 16; i++) {
+    u32 const rs = 0x9E3779B9u * (i + 1u);
+    u32 const rt = (i & 3u) == 0 ? 0u : 0x85EBCA6Bu * (i + 3u);
+    run_case(0, rs, rt);
+    run_case(1, rs, rt);
+    run_case(2, rs, rt);
+    run_case(3, rs, rt);
+  }
+
   arena_destroy(arena);
 }
 

@@ -466,6 +466,20 @@ public:
     modrm(3, 2, (u8)dst.id());
   }
 
+  // --- multiply/divide ---
+  void group3(u8 group, Gp src) {
+    u32 size = src.size();
+    prefix_size(size);
+    emit_rex(size == 8, 0, 0, src.id());
+    put8(0xF7);
+    modrm(3, group, (u8)src.id());
+  }
+  void mul(Gp src) { group3(4, src); }
+  void imul(Gp src) { group3(5, src); }
+  void div(Gp src) { group3(6, src); }
+  void idiv(Gp src) { group3(7, src); }
+  void cdq() { put8(0x99); }
+
   // --- stack, calls, returns, labels ---
   void push(Gp reg) {
     emit_rex(false, 0, 0, reg.id());
@@ -515,6 +529,8 @@ public:
   void jbe(asmjit::Label l) { jcc(6, l); }
   void jo(asmjit::Label l) { jcc(0, l); }
   void jno(asmjit::Label l) { jcc(1, l); }
+  void js(asmjit::Label l) { jcc(8, l); }
+  void jns(asmjit::Label l) { jcc(9, l); }
   void jl(asmjit::Label l) { jcc(12, l); }
   void jge(asmjit::Label l) { jcc(13, l); }
   void jle(asmjit::Label l) { jcc(14, l); }

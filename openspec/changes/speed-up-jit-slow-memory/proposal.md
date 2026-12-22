@@ -19,13 +19,12 @@ to scratchpad/MMIO-heavy workloads.
 
 ## What Changes
 
-- Add a fault-driven JIT scratchpad fast path for the valid 1 KiB KUSEG and
-  KSEG0 ranges (`1F800000h..1F8003FFh` and `9F800000h..9F8003FFh`). The first
-  access at a call site faults through the window guard, patches its slot to a
-  small host-pointer stub that reads/writes `Bus::scratch`, and resumes the
-  block; the stub re-checks the range so KSEG1, the shared-page tail, and
-  ordinary checked addresses still use the checked bus path and documented
-  faults. Ordinary RAM/BIOS accesses pay no per-access check.
+- Map the two architecturally valid scratchpad views (`1F800000h` and
+  `9F800000h`, KUSEG/KSEG0) into the 4 GiB guest window with a dedicated 64 KiB
+  backing page. Keep the first 4 KiB read-write and protect the rest of the
+  64 KiB page, including the I/O block at `1F801000h` and the KSEG1 alias
+  `BF800000h`, as non-accessible guards. The checked bus path remains the
+  fallback when the window or page protection is unavailable.
 - Add slow-memory continuation stubs: an ordinary slow load or store (scratchpad
   fallback, MMIO read, unaligned or faulting access) executes the checked bus
   helper and resumes the current block instead of forcing a root-frame return.
@@ -69,12 +68,13 @@ cache mode).
 
 ## Impact
 
-- `src/emulator/jit_x64.cpp`, `src/emulator/jit_encoder.h`: scratchpad fault
-  stub, continuation stubs, JIT-visible slow-path status, device-store
-  classification, slow-PC set.
-- `src/emulator/bus.cpp`, `src/emulator/bus.h`: immediate-write region policy.
-- `src/emulator/cpu.cpp`, `src/emulator/cpu.h`: helper result status and
-  interrupt-line refresh entry.
-- `src/emulator/machine.cpp`: GPU write IRQ update and immediate classification.
-- `src/tests/test_base.cpp`, `src/tools/benchmark.cpp`: scratchpad, MMIO,
-  continuation, and direct-GP0 JIT coverage.
+- `src/emulator/machine.cpp`: scratchpad window views, failed-window fallback.
+- `src/core/guest_window.h`, `src/core/win32_base.cpp`, `src/core/posix_base.cpp`:
+  view mapping and sub-page protection support.
+- `src/emulator/bus.cpp`, `src/emulator/bus.h`: data access fast path for
+  scratchpad views while keeping fetch rejection and checked fallback.
+- `src/emulator/jit_x64.cpp`, `src/emulator/jit_encoder.h`: continuation stubs,
+  JIT-visible slow-path status, device-store classification, slow-PC set.
+- `src/emulator/cpu.cpp`, `src/emulator/machine.cpp`: helper entry contract and
+  immediate-device boundary handling.
+- `src/tools/benchmark.cpp` / tests: scratchpad and MMIO differential coverage.

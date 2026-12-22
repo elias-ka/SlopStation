@@ -2309,9 +2309,8 @@ static void test_jit_fastmem_faults() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "fastmem faults JIT created");
 
-  // The first valid scratchpad access faults through the window guard,
-  // patches once to the direct host-pointer stub, and still matches the
-  // interpreter's architectural state and cycles.
+  // First scratchpad access faults through the guard view, patches once, and
+  // returns the arena-backed scratchpad value.
   u32 scratch_pc = 0x00100E00;
   bus_write32(bus, 0x1F800000, 0x11223344u);
   bus_write32(bus, scratch_pc + 0, 0x3C081F80); // lui t0, 0x1F80
@@ -2326,7 +2325,7 @@ static void test_jit_fastmem_faults() {
   run_jit_entry_once(machine, entry, scratch_pc, &jit_cycles);
   Cpu jit_cpu = machine->cpu;
   check(jit_patch_count(cache->jit) == patches + 1,
-        "first scratchpad access patches once");
+        "first scratchpad fault patches once");
   check(jit_cpu.gpr[9] == 0x11223344u, "scratchpad value loaded");
   check_jit_matches_block_prefix(machine, block, &jit_cpu, jit_cycles,
                                  scratch_pc,
@@ -2736,7 +2735,7 @@ static void test_jit_memory_differential() {
   check(block != nullptr, "jit hole store block built");
   check_jit_block(machine, block, hole_store, "jit hole store matches");
 
-  // BIOS and scratchpad reads use the JIT fastmem/scratch paths.
+  // BIOS and scratchpad reads use the checked path.
   u32 bios = 0x001009C0;
   bus_write32(bus, bios + 0, 0x3C081FC0); // lui t0, 0x1FC0
   bus_write32(bus, bios + 4, 0x8D090000); // lw t1, 0(t0)
@@ -3062,7 +3061,6 @@ static void test_jit_chain_differential() {
 
   arena_destroy(arena);
 }
-
 #endif
 
 static void test_jit_helper_chain_differential() {

@@ -23,8 +23,12 @@ can do so without changing the default boot behavior.
   - The SCE logo animation, license screen, and shell GUI do not execute.
   - The shell's license/region check is skipped; console region selection
     (`--region`, then disc, then BIOS) is unchanged.
-  - If the BIOS does not contain the expected shell-launch pattern, log the
-    reason and fall back to the full boot; never patch an unrecognized BIOS.
+  - Identify the 512 KiB PS1 BIOS by MD5 against a built-in table of known
+    PS1 BIOS models, versions, hashes, regions, and Type 1 fast-boot entries.
+  - Patch the shell-copy routine when its pattern is present; otherwise use
+    the shell-entry fallback at ROM offset `0x18000` for a known Type 1 BIOS.
+  - If the BIOS hash is unknown, log the reason and fall back to the full
+    boot; never patch an unrecognized BIOS.
 - Fast boot applies only to disc boots without a host PS-EXE. BIOS-only boots
   and host PS-EXE sideloads are unchanged. With fast boot off, the existing
   full BIOS shell boot is unchanged.
@@ -39,7 +43,7 @@ can do so without changing the default boot behavior.
   the shell check when the user enables it.
 - Presentation fast-forwarding, frame skipping, or removing the existing
   requirement to present completed fields while booting.
-- Boot menu behavior, non-PS1/audio discs, and 4 MiB PS2 BIOS images.
+- Boot menu behavior, non-PS1/audio discs, and non-512 KiB PS2 BIOS images.
 
 ## Capabilities
 

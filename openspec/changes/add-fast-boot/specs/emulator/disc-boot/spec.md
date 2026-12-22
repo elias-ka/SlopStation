@@ -98,16 +98,29 @@ license, and BIOS version SHALL remain unchanged.
 - **WHEN** fast boot is disabled
 - **THEN** the BIOS shell runs and preserves its own license and region behavior
 
-### Requirement: Unsupported BIOSes fall back to the full boot
+### Requirement: Fast boot identifies known PS1 BIOS images
 
-When fast boot is enabled but the BIOS image does not contain the expected
-shell-launch pattern, the emulator SHALL NOT patch the image and SHALL fall
-back to the full boot path, reporting the fallback.
+When fast boot is enabled for a 512 KiB PS1 BIOS, the emulator SHALL identify
+the image by MD5 against a built-in table of known PS1 BIOS entries before
+patching. A known Type 1 BIOS SHALL be patched with the display-enable and
+return stub: at the shell-copy routine when its pattern is present, otherwise
+at the shell entry at ROM offset `0x18000`. Unknown BIOS images SHALL NOT be
+patched and SHALL fall back to full boot, reporting the fallback.
+
+#### Scenario: Known BIOS patches the shell-copy routine
+
+- **WHEN** a known Type 1 BIOS with the shell-copy routine pattern boots a disc with fast boot enabled
+- **THEN** the stub is applied at the routine offset and the shell is skipped
+
+#### Scenario: Known BIOS uses the shell-entry fallback
+
+- **WHEN** a known Type 1 BIOS without the shell-copy routine pattern boots a disc with fast boot enabled
+- **THEN** the stub is applied at ROM offset `0x18000` and the shell is skipped
 
 #### Scenario: Unknown BIOS runs full boot
 
-- **WHEN** fast boot is enabled with a BIOS image that lacks the shell-launch pattern
-- **THEN** the emulator logs the fallback and runs the full shell boot normally
+- **WHEN** fast boot is enabled with a BIOS image whose MD5 is not in the known PS1 table
+- **THEN** the emulator does not patch the image, logs the fallback, and runs the full shell boot normally
 
 ### Requirement: Fast boot leaves other boot paths unchanged
 

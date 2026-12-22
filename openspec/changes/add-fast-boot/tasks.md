@@ -66,6 +66,25 @@
   and the GPU manifest suite if present. Check which ROM suites were
   registered and report any skipped due to missing BIOS/submodules.
 
+## 4. Known PS1 BIOS identification and Type 1A fallback
+
+- [x] 4.1 Add a foundation MD5 helper (`src/core/md5.h` / `md5.cpp`) with
+  standard hash vectors in `src/tests/test_base.cpp`; verify with
+  `cmake --build --preset x64-windows-rel` and
+  `ctest --test-dir out/build/x64-windows -R slopstation_base --output-on-failure`.
+- [x] 4.2 Add the built-in known 512 KiB PS1 BIOS table in
+  `src/emulator/bios_info.h` / `bios_info.cpp` with MD5 identity,
+  model/version description, region, region-check flag, and fast-boot type
+  (known PS1 entries are Type 1; PS2 images are out of scope), plus lookup by
+  BIOS image. Verify local `roms/SCPH1001.BIN` and `roms/SCPH-102B.BIN` are
+  identified and an unknown/corrupt image is rejected.
+- [x] 4.3 Update fast-boot patching and launch wiring to require a known BIOS
+  hash: patch the shell-copy routine when its pattern matches, otherwise apply
+  the same stub at ROM offset `0x18000` for a known Type 1 BIOS; unknown BIOS
+  hashes log the fallback and run full boot. Verify fast boot still boots
+  Rayman (`SCPH-102B.BIN`) and SotN (`SCPH1001.BIN`), and that an unknown BIOS
+  falls back without patching.
+
 ## Workflow follow-up
 
 - Archive the change after implementation and verification are complete.

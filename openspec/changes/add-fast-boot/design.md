@@ -71,9 +71,17 @@ Locate the routine by exact byte-pattern search on the ROM image rather than a
 fixed file offset alone. Both local reference BIOS images (`SCPH1001.BIN` and
 `SCPH-102B.BIN`) contain the same shell-launch pattern at ROM offset `0x6FF0`;
 the pattern binds the stack frame, the `BFC18000h`/length immediates, and the
-copy call (`ps1_docs/kernelbios/memory-map.md`). If the pattern is absent, do
-not patch; log the fallback and boot the full shell normally. This is safer
-than blind-patching the shell entry at `0x18000` without a known-BIOS table.
+copy call (`ps1_docs/kernelbios/memory-map.md`).
+
+Before patching, identify the 512 KiB image by MD5 against a built-in table of
+known PS1 BIOS entries (model/version description, version, region, region-check
+flag, fast-boot type, MD5). Every supported PS1 entry is Type 1. For a known
+Type 1 BIOS, patch the shell-copy routine when the pattern is present; if the
+pattern is absent, patch the shell image entry at ROM offset `0x18000` (the
+image copied to `80030000h` before the `jalr`). This fallback is only
+applied to a hash-identified Type 1 BIOS. An unknown hash is never patched and
+falls back to the full boot with a log message. Non-512 KiB images are already
+rejected by `load_bios` and are not in the table.
 
 Alternative considered: intercept `pc == 80030000h` in `session_run`, pop `ra`,
 and enable the display from the host. Rejected because it depends on watch
@@ -104,6 +112,9 @@ policy:
 Data layout and lifetime:
 
 - Original BIOS: persistent launch arena, existing lifetime.
+- Known BIOS table: immutable static data in `src/emulator/bios_info.cpp`;
+  MD5 lookup allocates nothing and returns a pointer to a static entry.
+- MD5 helper: small foundation routine in `src/core/md5.*`, no allocation.
 - Patched copy: 512 KiB in the same persistent launch arena, allocated only
   when fast boot succeeds; freed when `launch_finish` destroys the arena.
 - `machine_create` copies the selected image into `bios_ram` as before; no new
@@ -145,9 +156,12 @@ that requires BIOS capability metadata and is a separate product decision.
 
 ## Risks / Trade-offs
 
-- **Pattern match fails on some PS1 BIOS revisions** → Scan by exact pattern;
-  on failure log and run the full shell boot. Both local reference BIOSes
-  match; add more images only when evidence is available.
+- **Pattern match fails on some known PS1 BIOS revisions** → Known Type 1
+  BIOSes use the `0x18000` shell-entry fallback; unknown hashes still fall back
+  to the full shell boot and are never patched.
+- **Built-in BIOS table completeness** → The table covers the known 512 KiB PS1
+  BIOS model/version set; a hash outside the table is treated as unknown and
+  falls back to full boot.
 - **Skipping the shell omits shell-initialized state** → The shell normally
   initializes some device state (for example SPU reverb buffers and display
   setup). Test representative PAL/NTSC discs and only add documented device

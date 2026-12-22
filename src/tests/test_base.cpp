@@ -1,7 +1,9 @@
 #include "agent_protocol.h"
 #include "base.h"
+#include "bios_info.h"
 #include "bios_scan.h"
 #include "bit_field.h"
+#include "md5.h"
 #include "debug_server.h"
 #include "debug_state.h"
 #include "disc.h"
@@ -494,6 +496,70 @@ static void test_settings_fast_boot() {
   check(warnings.len > 0, "damaged fast boot value warns");
 
   std::remove(str_to_cstr(arena, path));
+  arena_destroy(arena);
+}
+
+static void test_md5() {
+  struct Vector {
+    char const* input;
+    char const* expected;
+  };
+  static constexpr Vector vectors[] = {
+      {"", "d41d8cd98f00b204e9800998ecf8427e"},
+      {"abc", "900150983cd24fb0d6963f7d28e17f72"},
+      {"message digest", "f96b697d7cb7938d525a2f31aaf161d0"},
+      {"abcdefghijklmnopqrstuvwxyz",
+       "c3fcd3d76192e4007dfb496cca67e13b"},
+  };
+  for (Vector const& vector : vectors) {
+    char hex[33];
+    md5_hex(md5_hash((u8 const*)vector.input,
+                     (iz)std::strlen(vector.input)),
+            hex);
+    check(std::strcmp(hex, vector.expected) == 0,
+          "MD5 matches standard test vector");
+  }
+}
+
+static bool is_lower_hex_32(char const* text) {
+  if (!text || std::strlen(text) != 32) {
+    return false;
+  }
+  for (int i = 0; i < 32; i++) {
+    char c = text[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void test_known_bios_table() {
+  u32 count = 0;
+  KnownBios const* table = bios_known_table(&count);
+  check(table != nullptr && count >= 20, "known PS1 BIOS table populated");
+  for (u32 i = 0; i < count; i++) {
+    KnownBios const& entry = table[i];
+    check(entry.description && entry.version,
+          "known BIOS entry has model and version");
+    check(is_lower_hex_32(entry.md5), "known BIOS MD5 is 32 hex digits");
+    check(entry.fast_boot == BiosFastBootType::Type1,
+          "known PS1 BIOS uses fast boot type 1");
+    for (u32 j = 0; j < i; j++) {
+      check(std::strcmp(entry.md5, table[j].md5) != 0,
+            "known BIOS hashes are unique");
+    }
+  }
+
+  Arena* arena = arena_create(1 << 20);
+  u8* zero = push_array(arena, u8, BUS_BIOS_SIZE);
+  mem_zero(zero, BUS_BIOS_SIZE);
+  check(bios_identify(zero, BUS_BIOS_SIZE) == nullptr,
+        "unknown 512 KiB BIOS is not identified");
+  check(bios_identify(zero, BUS_BIOS_SIZE - 1) == nullptr,
+        "short image is not identified");
+  check(bios_identify(nullptr, BUS_BIOS_SIZE) == nullptr,
+        "missing image is not identified");
   arena_destroy(arena);
 }
 
@@ -9448,6 +9514,8 @@ int main() {
   test_sideload_mirror_window();
   test_settings_vsync();
   test_settings_fast_boot();
+  test_md5();
+  test_known_bios_table();
   test_bios_scan_directory();
   test_fast_boot_options();
   test_machine_lifetime();

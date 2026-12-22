@@ -1,5 +1,6 @@
 #include "launch.h"
 
+#include "bios_info.h"
 #include "debug_server.h"
 #include "fast_boot.h"
 #include "gpu.h"
@@ -99,19 +100,36 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   bool fast_boot_patched = false;
   if (options.fast_boot && launch->disc.present && options.exe.len == 0 &&
       bios_data.len > 0) {
-    iz patch_offset = 0;
-    if (fast_boot_find_shell_routine((u8 const*)bios_data.data, bios_data.len,
-                                     &patch_offset)) {
-      u8* patched = push_array(persistent, u8, bios_data.len);
-      mem_copy(patched, bios_data.data, bios_data.len);
-      fast_boot_patch_shell_routine(patched, bios_data.len, patch_offset);
-      machine_bios = patched;
-      fast_boot_patched = true;
-      LOG_INFO(Host, "fast boot: patched BIOS shell launch at {:05x}",
-               patch_offset);
+    KnownBios const* known =
+        bios_identify((u8 const*)bios_data.data, bios_data.len);
+    if (!known) {
+      LOG_WARNING(Host,
+                  "fast boot unavailable: unknown BIOS; using full boot");
+    } else if (known->fast_boot == BiosFastBootType::None) {
+      LOG_WARNING(Host, "fast boot unavailable for {}; using full boot",
+                  known->description);
     } else {
-      LOG_WARNING(Host, "fast boot unavailable: BIOS shell launch pattern not "
-                        "found; using full boot");
+      iz patch_offset = 0;
+      char const* patch_kind = "shell routine";
+      bool const routine_found = fast_boot_find_shell_routine(
+          (u8 const*)bios_data.data, bios_data.len, &patch_offset);
+      if (!routine_found) {
+        patch_offset = FAST_BOOT_SHELL_ENTRY_OFFSET;
+        patch_kind = "shell entry";
+      }
+      if (patch_offset + FAST_BOOT_STUB_SIZE > bios_data.len) {
+        LOG_WARNING(Host, "fast boot unavailable for {}: patch out of range; "
+                          "using full boot",
+                    known->description);
+      } else {
+        u8* patched = push_array(persistent, u8, bios_data.len);
+        mem_copy(patched, bios_data.data, bios_data.len);
+        fast_boot_patch_stub(patched, bios_data.len, patch_offset);
+        machine_bios = patched;
+        fast_boot_patched = true;
+        LOG_INFO(Host, "fast boot: {} type 1, patched {} at {:05x}",
+                 known->description, patch_kind, patch_offset);
+      }
     }
   }
 

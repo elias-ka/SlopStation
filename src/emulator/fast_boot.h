@@ -19,6 +19,13 @@
 // Returns false when the expected pattern is not present.
 bool fast_boot_find_shell_routine(u8 const* bios, iz len, iz* offset);
 
-// Replaces the shell-launch routine at `offset` with the fast-boot stub.
-// `offset` must come from fast_boot_find_shell_routine for the same image.
-void fast_boot_patch_shell_routine(u8* bios, iz len, iz offset);
+// ROM file offset of the shell image entry copied to 80030000h. Used as the
+// Type 1 fallback for a known PS1 BIOS when the shell-copy routine pattern is
+// absent.
+inline constexpr iz FAST_BOOT_SHELL_ENTRY_OFFSET = 0x18000;
+
+inline constexpr iz FAST_BOOT_STUB_SIZE = 20;
+
+// Replaces the code at `offset` with the fast-boot display-enable/return stub.
+// `offset` must be a validated patch location in the same image.
+void fast_boot_patch_stub(u8* bios, iz len, iz offset);

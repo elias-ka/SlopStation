@@ -23,7 +23,7 @@ static constexpr u8 SHELL_LAUNCH_MASK[32] = {
 
 // lui at, 0x1F80; lui t2, 0x0300; sw t2, 0x1814(at) (GP1(03h)=0 display
 // enable); jr ra; nop.
-static constexpr u8 SHELL_RETURN_STUB[20] = {
+static constexpr u8 SHELL_RETURN_STUB[FAST_BOOT_STUB_SIZE] = {
     0x80, 0x1F, 0x01, 0x3C, 0x00, 0x03, 0x0A, 0x3C,
     0x14, 0x18, 0x2A, 0xAC, 0x08, 0x00, 0xE0, 0x03,
     0x00, 0x00, 0x00, 0x00,
@@ -55,7 +55,7 @@ bool fast_boot_find_shell_routine(u8 const* bios, iz len, iz* offset) {
   return false;
 }
 
-void fast_boot_patch_shell_routine(u8* bios, iz len, iz offset) {
+void fast_boot_patch_stub(u8* bios, iz len, iz offset) {
   CHECK(bios);
   CHECK(offset >= 0);
   CHECK(offset + (iz)sizeof(SHELL_RETURN_STUB) <= len);

@@ -365,7 +365,6 @@ static void machine_cd_audio(void* ctx, s16* left, s16* right) {
   // reports or end-of-playback causes, which may arm CD-ROM deadlines.
   if (was_active) {
     machine->deadline_dirty |= MACHINE_DEVICE_CDROM;
-    machine->irq_dirty |= MACHINE_IRQ_CDROM;
   }
 }
 
@@ -732,10 +731,6 @@ void machine_audio_sync(Machine* machine, u32 frames) {
   spu_advance_frames(&machine->spu, frames);
   machine->spu_last_cycle = machine->cpu.cycles_total;
   machine_mark_deadlines(machine, MACHINE_DEVICE_SPU);
-  // Host-clock sample ticks can latch the SPU IRQ address reach; let the next
-  // scheduler service sync that level into I_STAT/CAUSE just like cycle-clock
-  // SPU services do.
-  machine_mark_irq(machine, MACHINE_IRQ_SPU);
 }
 
 // Timer sources are level lines; raise the CPU interrupt on a 0->1 transition.

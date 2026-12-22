@@ -151,21 +151,48 @@ enum class CpuRunStop : u8 {
   Budget,
   WatchPc,
   Immediate,
+  // A guest mapping or code-generation change needs the enclosing run session
+  // to reconcile the JIT before prepared execution can continue.
+  CacheInvalidated,
 };
 
-// Runs the CPU until `deadline` (an absolute `cycles_total` value), returning
-// early before an observation PC or after a device-register store.
+// Public one-call entry used by tests and tools: prepares a session, runs the
+// CPU until `deadline`, and tears the session down.
 CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
                          CpuWatch watch);
+
+// Scheduled-run session entries. `machine_run` prepares once around its
+// deadline loop so per-deadline execution does not reclaim/bind/unbind the JIT
+// or refresh the cached interrupt predicate. The prepared entry returns
+// CacheInvalidated if a mapping/code-generation change requires the caller to
+// end and begin a fresh session before continuing.
+void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
+                           CpuWatch watch);
+void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache);
+CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
+                            u64 deadline, CpuWatch watch);
 
 // Executes one pre-decoded block and reports its consumed cycles. Exposed for
 // the differential test; the scheduled path calls it internally.
 u32 cpu_run_block(Cpu* cpu, Bus* bus, CachedBlock const* block);
 
+// Result of executing one pre-decoded op through the shared helper entry.
+// Zero means the access completed and compiled code may continue; nonzero
+// tells the block runner to leave the block so the scheduler can take an
+// exception or service an immediate device boundary.
+enum class JitStepResult : u32 {
+  Continue = 0,
+  Immediate = 1,
+  Exception = 2,
+};
+
 // Cold-path helpers for the JIT. They keep the interpreter's exception, bus,
 // and cycle semantics in one place; generated code calls them only for
 // ineligible or faulting accesses.
-bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
+u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
+// Recomputes the cached block-entry interrupt predicate after a device handler
+// changes the live interrupt line outside the normal scheduler service pass.
+void cpu_refresh_irq_pending(Cpu* cpu);
 // `size_sign` packs the access width in the low three bits and the sign
 // extension flag in bit 3. This keeps the generated-code call within four
 // register arguments on x64.

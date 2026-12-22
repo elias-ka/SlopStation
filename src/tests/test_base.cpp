@@ -948,8 +948,15 @@ static void test_bus_generation() {
   bus->immediate = false;
   bus_write32(bus, 0x1F801810, 0);
   check(bus->code_generation == generation,
+        "GPU write keeps code generation");
+  check(!bus->immediate, "GPU write keeps block running");
+
+  generation = bus->code_generation;
+  bus->immediate = false;
+  bus_write32(bus, 0x1F801100, 0);
+  check(bus->code_generation == generation,
         "device write keeps code generation");
-  check(bus->immediate, "device write sets immediate");
+  check(bus->immediate, "non-GPU device write sets immediate");
 
   generation = bus->code_generation;
   bus->immediate = false;
@@ -1200,6 +1207,259 @@ static void test_machine_host_clock() {
   check(machine->spu.cycle_accum == 0, "host clock leaves no cycle remainder");
 
   arena_destroy(arena);
+}
+
+static void test_spu_idle_observable_events() {
+  Arena* arena = arena_create(64 << 20);
+  AudioFrameCounter counter{};
+  SpuAudioSink sink{
+      .push = count_audio_frames,
+      .ctx = &counter,
+  };
+  Machine* machine = machine_create(arena, MachineConfig{.audio_sink = &sink});
+  setup_nop_loop(machine, 0x00100000);
+
+  check(spu_sample_idle(&machine->spu), "fresh SPU is idle");
+  check(spu_next_observable_cycles(&machine->spu) ==
+            SPU_SAMPLE_CYCLES +
+                (SPU_IDLE_BATCH_FRAMES - 1u) * (u32)SPU_SAMPLE_CYCLES,
+        "idle deadline spans one silent batch");
+
+  MachineProfile profile{};
+  machine->profile = &profile;
+  u64 cycles = machine_run(machine, 3u * SPU_SAMPLE_CYCLES, false);
+  spu_flush(&machine->spu);
+  check(profile.service_spu == 0,
+        "idle cycle clock skips per-sample scheduler services");
+  check(counter.frames == (u32)(cycles / SPU_SAMPLE_CYCLES),
+        "idle batching emits one silent frame per sample boundary");
+  check(machine->spu.cycle_accum == (u32)(cycles % SPU_SAMPLE_CYCLES),
+        "idle batching preserves the sample remainder");
+  machine->profile = nullptr;
+
+  // Any observable source keeps the exact 768-cycle deadline.
+  spu_write(&machine->spu, SPU_OFFSET_NON0, 1, 2);
+  check(!spu_sample_idle(&machine->spu), "noise mask disables idle batching");
+  check(spu_next_observable_cycles(&machine->spu) ==
+            spu_next_sample_cycles(&machine->spu),
+        "noise keeps the exact sample deadline");
+  spu_write(&machine->spu, SPU_OFFSET_NON0, 0, 2);
+
+  machine->spu.transfer_busy = true;
+  check(!spu_sample_idle(&machine->spu), "busy transfer disables batching");
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_BUSY) != 0,
+        "SPUSTAT reports a busy transfer");
+  machine->spu.transfer_busy = false;
+
+  spu_write(&machine->spu, SPU_OFFSET_FIFO, 0x1234, 2);
+  check(!spu_sample_idle(&machine->spu), "queued FIFO data disables batching");
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_BUSY) != 0,
+        "SPUSTAT reports queued FIFO data busy");
+  machine->spu.fifo_count = 0;
+
+  machine->spu.control = 0;
+  machine->spu.control_irq_enable = 1;
+  machine->spu.irq = true;
+  check(!spu_sample_idle(&machine->spu),
+        "observable latched SPU IRQ disables batching");
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & (1u << 6)) != 0,
+        "SPUSTAT reports the latched SPU IRQ");
+  machine->spu.irq = false;
+  machine->spu.control = 0;
+
+  // Key-on becomes pending, then active with an IRQ address hit. Key-off is
+  // pending until the next sample; loop-end without repeat clears active and
+  // leaves ENDX/ENVX readable before the SPU becomes idle again.
+  machine->spu.ram[0x100] = 0;
+  machine->spu.ram[0x101] = (u8)SPU_ADPCM_LOOP_END;
+  for (u32 i = 2; i < 16; i++) {
+    machine->spu.ram[0x100 + i] = 0x11;
+  }
+  spu_write(&machine->spu, 0, 0x3FFF, 2);      // VOLL
+  spu_write(&machine->spu, 2, 0x3FFF, 2);      // VOLR
+  spu_write(&machine->spu, 4, 0x3FFF, 2);      // PITCH
+  spu_write(&machine->spu, 6, 0x100 / 8, 2);   // SSA
+  spu_write(&machine->spu, 8, 0x000F, 2);      // ADSR1: fast attack, full sustain
+  spu_write(&machine->spu, 10, 0x001F, 2);     // ADSR2: release never steps
+  spu_write(&machine->spu, 0x180, 0x3FFF, 2);  // MVOLL
+  spu_write(&machine->spu, 0x182, 0x3FFF, 2);  // MVOLR
+  spu_write(&machine->spu, SPU_OFFSET_IRQA, 0x100 / 8, 2);
+  spu_write(&machine->spu, SPU_OFFSET_SPUCNT, 0xC040, 2); // enable/unmute/IRQ
+  spu_write(&machine->spu, SPU_OFFSET_KON0, 1, 2);
+
+  check(!spu_sample_idle(&machine->spu), "pending key-on disables batching");
+  check((machine->spu.pending_mask & 1u) != 0, "key-on is pending");
+  check(spu_next_observable_cycles(&machine->spu) ==
+            spu_next_sample_cycles(&machine->spu),
+        "key-on keeps the exact sample deadline");
+
+  spu_step(&machine->spu, SPU_SAMPLE_CYCLES);
+  check((machine->spu.pending_mask & 1u) == 0 &&
+            (machine->spu.active_mask & 1u) != 0,
+        "key-on activates the voice");
+  check(machine->spu.irq, "IRQA reach latches the SPU IRQ");
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & (1u << 6)) != 0,
+        "SPUSTAT shows the IRQA-reached IRQ");
+  check(spu_read(&machine->spu, 12, 2) ==
+            machine->spu.voice[0].env_level,
+        "ENVX reads the current voice envelope");
+
+  spu_write(&machine->spu, SPU_OFFSET_KOF0, 1, 2);
+  check((machine->spu.pending_mask & 1u) != 0, "key-off is pending");
+  check(!spu_sample_idle(&machine->spu), "pending key-off disables batching");
+
+  u32 guard = 0;
+  while ((machine->spu.active_mask & 1u) != 0 && guard++ < 32) {
+    spu_step(&machine->spu, SPU_SAMPLE_CYCLES);
+  }
+  check((machine->spu.active_mask & 1u) == 0,
+        "loop-end without repeat ends the voice");
+  check((spu_read(&machine->spu, SPU_OFFSET_ENDX0, 2) & 1u) != 0,
+        "ENDX reports the ended voice");
+
+  spu_write(&machine->spu, SPU_OFFSET_SPUCNT, 0xC000, 2);
+  check(spu_sample_idle(&machine->spu),
+        "SPU returns to idle after voice end and IRQ clear");
+
+  arena_destroy(arena);
+
+  // The machine's CD source predicate disables batching only while CD-DA or
+  // XA actually has a frame source advancing.
+  Arena* cd_arena = arena_create(64 << 20);
+  Disc disc{};
+  disc.present = true;
+  Machine* cd_machine =
+      machine_create(cd_arena, MachineConfig{.disc = &disc});
+  check(spu_sample_idle(&cd_machine->spu),
+        "mounted but silent disc keeps the SPU idle");
+  cd_machine->cdrom.playing = true;
+  check(!spu_sample_idle(&cd_machine->spu),
+        "CD-DA playback keeps exact SPU samples");
+  cd_machine->cdrom.playing = false;
+  cd_machine->cdrom.xa_active = true;
+  check(!spu_sample_idle(&cd_machine->spu),
+        "XA playback keeps exact SPU samples");
+  cd_machine->cdrom.xa_active = false;
+  check(spu_sample_idle(&cd_machine->spu),
+        "idle disc restores SPU batching");
+  arena_destroy(cd_arena);
+}
+
+struct AudioHash {
+  u64 frames;
+  u64 hash;
+};
+
+static void hash_audio_frame(void* ctx, s16 const* frames, u32 frame_count) {
+  AudioHash* out = (AudioHash*)ctx;
+  for (u32 i = 0; i < frame_count; i++) {
+    out->hash = out->hash * 0x100000001B3ull ^ (u16)frames[i * 2];
+    out->hash = out->hash * 0x100000001B3ull ^ (u16)frames[i * 2 + 1];
+  }
+  out->frames += frame_count;
+}
+
+static void configure_active_voice(Machine* machine) {
+  mem_zero(machine->spu.ram + 0x100, 16);
+  machine->spu.ram[0x101] = (u8)SPU_ADPCM_LOOP_END;
+  for (u32 i = 2; i < 16; i++) {
+    machine->spu.ram[0x100 + i] = 0x11;
+  }
+  setup_nop_loop(machine, 0x00100000);
+  bus_write16(&machine->bus, SPU_BASE + 0, 0x3FFF);
+  bus_write16(&machine->bus, SPU_BASE + 2, 0x3FFF);
+  bus_write16(&machine->bus, SPU_BASE + 4, 0x1000);
+  bus_write16(&machine->bus, SPU_BASE + 6, 0x100 / 8);
+  bus_write16(&machine->bus, SPU_BASE + 8, 0x000F);
+  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_MVOLL, 0x3FFF);
+  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_MVOLR, 0x3FFF);
+  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_IRQA, 0x100 / 8);
+  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_SPUCNT, 0xC040);
+  bus_write16(&machine->bus, SPU_BASE + SPU_OFFSET_KON0, 1);
+  machine->bus.immediate = false;
+}
+
+static void test_machine_host_audio_spu_irq() {
+  Arena* arena = arena_create(64 << 20);
+  AudioFrameCounter counter{};
+  SpuAudioSink sink{
+      .push = count_audio_frames,
+      .ctx = &counter,
+  };
+  Machine* machine = machine_create(arena, MachineConfig{.audio_sink = &sink});
+  configure_active_voice(machine);
+  machine_set_spu_clock(machine, SpuClock::Host);
+  (void)machine_run(machine, 100, false);
+  machine->irq_dirty = 0;
+  machine->bus.immediate = false;
+
+  machine_audio_sync(machine, 1);
+  check(machine->spu.irq, "host-clock sample tick latches the IRQ address");
+  check((machine->irq_dirty & MACHINE_IRQ_SPU) != 0,
+        "host-clock audio sync marks the SPU IRQ source dirty");
+  (void)machine_run(machine, 1, false);
+  check((machine->interrupts.status & (1u << INTERRUPTS_IRQ_SPU)) != 0,
+        "host-clock SPU IRQ reaches interrupt status");
+
+  arena_destroy(arena);
+}
+
+static void test_spu_active_scheduled() {
+  Arena* sched_arena = arena_create(64 << 20);
+  Arena* precise_arena = arena_create(64 << 20);
+  AudioHash sched_audio{};
+  AudioHash precise_audio{};
+  SpuAudioSink sched_sink{.push = hash_audio_frame, .ctx = &sched_audio};
+  SpuAudioSink precise_sink{.push = hash_audio_frame, .ctx = &precise_audio};
+  Machine* sched =
+      machine_create(sched_arena, MachineConfig{.audio_sink = &sched_sink});
+  Machine* precise = machine_create(precise_arena,
+                                    MachineConfig{.audio_sink = &precise_sink});
+  configure_active_voice(sched);
+  configure_active_voice(precise);
+  sched->scheduler_validate = true;
+
+  constexpr u64 BUDGET = 40'000;
+  MachineProfile profile{};
+  sched->profile = &profile;
+  machine_run(sched, BUDGET, false);
+  u64 const target = sched->cpu.cycles_total;
+  u32 guard = 0;
+  while (precise->cpu.cycles_total < target && guard++ < 100'000) {
+    machine_step(precise);
+  }
+  check(precise->cpu.cycles_total == target,
+        "precise active-SPU reference reaches scheduled cycle");
+  spu_flush(&sched->spu);
+  spu_flush(&precise->spu);
+
+  check(profile.service_spu > 0, "active SPU wakes on sample deadlines");
+  check(sched_audio.frames == precise_audio.frames &&
+            sched_audio.frames > 0,
+        "active SPU scheduled frames match precise");
+  check(sched_audio.hash == precise_audio.hash,
+        "active SPU scheduled audio samples match precise");
+  check(sched->spu.cycle_accum == precise->spu.cycle_accum,
+        "active SPU scheduled remainder matches precise");
+  check(sched->spu.active_mask == precise->spu.active_mask &&
+            sched->spu.voice[0].endx == precise->spu.voice[0].endx,
+        "active SPU voice state matches precise");
+  check(sched->spu.voice[0].endx && precise->spu.voice[0].endx,
+        "loop-end voice sets ENDX in both paths");
+  check(spu_read(&sched->spu, SPU_OFFSET_ENDX0, 2) ==
+            spu_read(&precise->spu, SPU_OFFSET_ENDX0, 2),
+        "scheduled ENDX register matches precise");
+  check(spu_read(&sched->spu, 12, 2) ==
+            spu_read(&precise->spu, 12, 2),
+        "scheduled ENVX register matches precise");
+  check(spu_read(&sched->spu, SPU_OFFSET_SPUSTAT, 2) ==
+            spu_read(&precise->spu, SPU_OFFSET_SPUSTAT, 2),
+        "scheduled SPUSTAT matches precise");
+  check(sched->interrupts.status == precise->interrupts.status,
+        "scheduled SPU IRQ status matches precise");
+
+  arena_destroy(sched_arena);
+  arena_destroy(precise_arena);
 }
 
 static void test_machine_run_dma() {
@@ -2155,10 +2415,8 @@ static void test_jit_fastmem_patch() {
 
     reset_cpu_for_program(machine, pc);
     bus->fault = false;
-    CachedBlock partial = *block;
-    partial.count = 3; // the JIT stops after the patched I/O load
     u64 start_cycles = machine->cpu.cycles_total;
-    cpu_run_block(&machine->cpu, bus, &partial);
+    cpu_run_block(&machine->cpu, bus, block);
     check_cpu_same(&first_cpu, &machine->cpu,
                    "patched I/O matches the interpreter");
     check(first_cycles == (u32)(machine->cpu.cycles_total - start_cycles),
@@ -2309,8 +2567,9 @@ static void test_jit_fastmem_faults() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "fastmem faults JIT created");
 
-  // First scratchpad access faults through the guard view, patches once, and
-  // returns the arena-backed scratchpad value.
+  // The first valid scratchpad access faults through the window guard,
+  // patches once to the direct host-pointer stub, and still matches the
+  // interpreter's architectural state and cycles.
   u32 scratch_pc = 0x00100E00;
   bus_write32(bus, 0x1F800000, 0x11223344u);
   bus_write32(bus, scratch_pc + 0, 0x3C081F80); // lui t0, 0x1F80
@@ -2325,7 +2584,7 @@ static void test_jit_fastmem_faults() {
   run_jit_entry_once(machine, entry, scratch_pc, &jit_cycles);
   Cpu jit_cpu = machine->cpu;
   check(jit_patch_count(cache->jit) == patches + 1,
-        "first scratchpad fault patches once");
+        "first scratchpad access patches once");
   check(jit_cpu.gpr[9] == 0x11223344u, "scratchpad value loaded");
   check_jit_matches_block_prefix(machine, block, &jit_cpu, jit_cycles,
                                  scratch_pc,
@@ -2735,7 +2994,7 @@ static void test_jit_memory_differential() {
   check(block != nullptr, "jit hole store block built");
   check_jit_block(machine, block, hole_store, "jit hole store matches");
 
-  // BIOS and scratchpad reads use the checked path.
+  // BIOS and scratchpad reads use the JIT fastmem/scratch paths.
   u32 bios = 0x001009C0;
   bus_write32(bus, bios + 0, 0x3C081FC0); // lui t0, 0x1FC0
   bus_write32(bus, bios + 4, 0x8D090000); // lw t1, 0(t0)
@@ -3059,6 +3318,252 @@ static void test_jit_chain_differential() {
   check_cpu_same(&jit_cpu, &machine->cpu, "chained blocks match single-step");
   check(stored == 100u, "chained loop runs every iteration");
 
+  arena_destroy(arena);
+}
+
+static void test_scratchpad_fastmem() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  if (bus->fastmem_base != nullptr) {
+    cache->jit = jit_create(machine->persistent);
+    check(cache->jit != nullptr, "scratchpad fastmem JIT created");
+
+    u32 const pc = 0x00130000;
+    bus_write32(bus, pc + 0, encode_i(0x0F, 0, 8, 0x1F80));  // lui t0
+    bus_write32(bus, pc + 4, encode_i(0x0F, 0, 9, 0x1122));  // lui t1
+    bus_write32(bus, pc + 8, encode_i(0x0D, 9, 9, 0x3344));  // ori t1
+    bus_write32(bus, pc + 12, encode_i(0x2B, 8, 9, 0x10));   // sw t1,16(t0)
+    bus_write32(bus, pc + 16, encode_i(0x23, 8, 10, 0x10));  // lw t2,16(t0)
+    bus_write32(bus, pc + 20, encode_i(0x24, 8, 11, 0x10));  // lbu t3
+    bus_write32(bus, pc + 24, encode_i(0x21, 8, 12, 0x12));  // lh t4
+    bus_write32(bus, pc + 28, encode_i(0x25, 8, 13, 0x12));  // lhu t5
+    bus_write32(bus, pc + 32, encode_i(0x0F, 0, 14, 0x9F80)); // lui t6
+    bus_write32(bus, pc + 36, encode_i(0x23, 14, 15, 0x10)); // lw t7 KSEG0
+    CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+    check(block != nullptr, "scratchpad block built");
+    u64 const patches_before = jit_patch_count(cache->jit);
+    check_jit_block(machine, block, pc, "scratchpad fast path matches");
+    check(jit_patch_count(cache->jit) > patches_before,
+          "scratchpad first access patches to the direct stub");
+    check(machine->cpu.gpr[10] == 0x11223344u, "scratchpad word load");
+    check(machine->cpu.gpr[11] == 0x44u, "scratchpad unsigned byte load");
+    check(machine->cpu.gpr[12] == 0x1122u, "scratchpad halfword load");
+    check(machine->cpu.gpr[13] == 0x1122u,
+          "scratchpad unsigned halfword load");
+    check(machine->cpu.gpr[15] == 0x11223344u,
+          "KSEG0 scratchpad alias load");
+    check(bus_read32(bus, 0x1F800010u) == 0x11223344u,
+          "scratchpad store reached checked path");
+    check(bus_read32(bus, 0x9F800010u) == 0x11223344u,
+          "scratchpad KSEG0 alias sees same bytes");
+
+    // Store through the KSEG0 alias and observe through KUSEG.
+    u32 const pc2 = 0x00130100;
+    bus_write32(bus, pc2 + 0, encode_i(0x0F, 0, 8, 0x9F80)); // lui t0
+    bus_write32(bus, pc2 + 4, encode_i(0x09, 0, 9, 0x55));   // addiu t1
+    bus_write32(bus, pc2 + 8, encode_i(0x28, 8, 9, 0x20));   // sb t1,32(t0)
+    bus_write32(bus, pc2 + 12, encode_i(0x0F, 0, 10, 0x1F80)); // lui t2
+    bus_write32(bus, pc2 + 16, encode_i(0x24, 10, 11, 0x20)); // lbu t3
+    block = code_cache_lookup(cache, bus, pc2, nullptr, 0);
+    check(block != nullptr, "KSEG0 scratchpad block built");
+    check_jit_block(machine, block, pc2, "KSEG0 scratchpad write matches");
+    check((bus_read32(bus, 0x1F800020u) & 0xFFu) == 0x55u,
+          "KSEG0 scratchpad store visible through KUSEG");
+
+    // The invalid tail and KSEG1 aliases remain bus faults.
+    u32 const tail_pc = 0x00130200;
+    bus_write32(bus, tail_pc + 0, encode_i(0x0F, 0, 8, 0x1F80));
+    bus_write32(bus, tail_pc + 4, encode_i(0x0D, 8, 8, 0x400));
+    bus_write32(bus, tail_pc + 8, encode_i(0x23, 8, 9, 0));
+    block = code_cache_lookup(cache, bus, tail_pc, nullptr, 0);
+    check(block != nullptr, "scratchpad tail block built");
+    check_jit_block(machine, block, tail_pc, "scratchpad tail faults");
+    check((machine->cpu.cop0[COP0_CAUSE] & 0x7Cu) == (EXC_DBE << 2),
+          "scratchpad tail raises DBE");
+
+    u32 const kseg1_pc = 0x00130240;
+    bus_write32(bus, kseg1_pc + 0, encode_i(0x0F, 0, 8, 0xBF80));
+    bus_write32(bus, kseg1_pc + 4, encode_i(0x23, 8, 9, 0));
+    block = code_cache_lookup(cache, bus, kseg1_pc, nullptr, 0);
+    check(block != nullptr, "scratchpad KSEG1 block built");
+    check_jit_block(machine, block, kseg1_pc, "scratchpad KSEG1 faults");
+    check((machine->cpu.cop0[COP0_CAUSE] & 0x7Cu) == (EXC_DBE << 2),
+          "scratchpad KSEG1 raises DBE");
+  }
+
+  // Fastmem off still serves scratchpad through the checked path.
+  Arena* checked_arena = arena_create(64 << 20);
+  Machine* checked = machine_create(checked_arena, MachineConfig{
+      .fastmem = false,
+  });
+  Bus* cbus = &checked->bus;
+  CodeCache* ccache = &checked->cache;
+  check(cbus->fastmem_base == nullptr, "checked scratchpad has no window");
+  ccache->jit = jit_create(checked->persistent);
+  check(ccache->jit != nullptr, "checked scratchpad JIT created");
+  u32 const cpc = 0x00130300;
+  bus_write32(cbus, cpc + 0, encode_i(0x0F, 0, 8, 0x1F80));
+  bus_write32(cbus, cpc + 4, encode_i(0x09, 0, 9, 0x55));
+  bus_write32(cbus, cpc + 8, encode_i(0x28, 8, 9, 0x30));
+  bus_write32(cbus, cpc + 12, encode_i(0x24, 8, 10, 0x30));
+  CachedBlock* cblock = code_cache_lookup(ccache, cbus, cpc, nullptr, 0);
+  check(cblock != nullptr, "checked scratchpad block built");
+  check_jit_block(checked, cblock, cpc, "checked scratchpad fallback matches");
+  check(cbus->scratch[0x30] == 0x55, "checked scratchpad write");
+  arena_destroy(checked_arena);
+  arena_destroy(arena);
+}
+
+static void test_jit_slow_access_continuation() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "slow-access continuation JIT created");
+  bus_write16(bus, 0x1F801074u, 0x0234u); // I_MASK readable slow register
+  bus->immediate = false;
+
+  // Slow MMIO load with a dependent successor (load-delay mode).
+  u32 const pc_delay = 0x00131000;
+  bus_write32(bus, pc_delay + 0, encode_i(0x0F, 0, 8, 0x1F80));
+  bus_write32(bus, pc_delay + 4, encode_i(0x0D, 8, 8, 0x1074));
+  bus_write32(bus, pc_delay + 8, encode_i(0x23, 8, 9, 0));
+  bus_write32(bus, pc_delay + 12, encode_r(9, 9, 10, 0, 0x21)); // addu t2,t1,t1
+  bus_write32(bus, pc_delay + 16, encode_i(0x09, 0, 11, 5));
+  CachedBlock* block =
+      code_cache_lookup(cache, bus, pc_delay, nullptr, 0);
+  check(block != nullptr, "slow MMIO delayed load block built");
+  check_jit_block(machine, block, pc_delay,
+                  "slow MMIO delayed load continues");
+  check(machine->cpu.gpr[9] == 0x234u &&
+            machine->cpu.gpr[10] == 0u &&
+            machine->cpu.gpr[11] == 5u,
+        "slow MMIO delayed load commits after the delay slot");
+
+  // Slow MMIO load whose successor does not read the result (immediate mode),
+  // followed by a later dependent use.
+  u32 const pc_imm = 0x00131040;
+  bus_write32(bus, pc_imm + 0, encode_i(0x0F, 0, 8, 0x1F80));
+  bus_write32(bus, pc_imm + 4, encode_i(0x0D, 8, 8, 0x1074));
+  bus_write32(bus, pc_imm + 8, encode_i(0x23, 8, 9, 0));
+  bus_write32(bus, pc_imm + 12, encode_i(0x09, 0, 11, 7));
+  bus_write32(bus, pc_imm + 16, encode_r(9, 9, 10, 0, 0x21));
+  block = code_cache_lookup(cache, bus, pc_imm, nullptr, 0);
+  check(block != nullptr, "slow MMIO immediate load block built");
+  check_jit_block(machine, block, pc_imm,
+                  "slow MMIO immediate load continues");
+  check(machine->cpu.gpr[9] == 0x234u &&
+            machine->cpu.gpr[10] == 0x468u &&
+            machine->cpu.gpr[11] == 7u,
+        "slow MMIO immediate load cached and reused");
+
+  // A non-immediate GPU store continues into the following instruction.
+  u32 const pc_gpu = 0x00131080;
+  bus_write32(bus, pc_gpu + 0, encode_i(0x0F, 0, 8, 0x1F80));
+  bus_write32(bus, pc_gpu + 4, encode_i(0x0D, 8, 8, 0x1810));
+  bus_write32(bus, pc_gpu + 8, encode_i(0x0F, 0, 9, 0x0400));
+  bus_write32(bus, pc_gpu + 12, encode_i(0x0D, 9, 9, 0x0003));
+  bus_write32(bus, pc_gpu + 16, encode_i(0x2B, 8, 9, 4)); // sw to GP1
+  bus_write32(bus, pc_gpu + 20, encode_i(0x09, 0, 10, 0x77));
+  block = code_cache_lookup(cache, bus, pc_gpu, nullptr, 0);
+  check(block != nullptr, "GPU store continuation block built");
+  check_jit_block(machine, block, pc_gpu, "GPU GP1 write continues block");
+  check(machine->gpu.dma_direction == 3 && machine->cpu.gpr[10] == 0x77 &&
+            !bus->immediate,
+        "GPU GP1 write updated state without immediate boundary");
+
+  // A GPU GP0(1Fh) write raises IRQ1 and keeps the scheduler boundary.
+  u32 const pc_irq = 0x001310C0;
+  bus_write32(bus, pc_irq + 0, encode_i(0x0F, 0, 8, 0x1F80));
+  bus_write32(bus, pc_irq + 4, encode_i(0x0D, 8, 8, 0x1810));
+  bus_write32(bus, pc_irq + 8, encode_i(0x0F, 0, 9, 0x1F00));
+  bus_write32(bus, pc_irq + 12, encode_i(0x2B, 8, 9, 0)); // GP0 1Fh
+  bus_write32(bus, pc_irq + 16, encode_i(0x09, 0, 10, 0x77));
+  block = code_cache_lookup(cache, bus, pc_irq, nullptr, 0);
+  check(block != nullptr, "GPU irq boundary block built");
+  check_jit_block(machine, block, pc_irq,
+                  "GPU GP0(1F) write stops at boundary");
+  check((machine->interrupts.status & (1u << INTERRUPTS_IRQ_GPU)) != 0 &&
+            machine->cpu.gpr[10] == 0,
+        "GPU GP0(1F) latches IRQ1 and exits before next op");
+
+  // A slow BIOS store completes and continues to the following instruction.
+  u32 const pc_bios_store = 0x00131100;
+  bus_write32(bus, pc_bios_store + 0, encode_i(0x0F, 0, 8, 0x1FC0));
+  bus_write32(bus, pc_bios_store + 4, encode_i(0x09, 0, 9, 0x1111));
+  bus_write32(bus, pc_bios_store + 8, encode_i(0x2B, 8, 9, 0));
+  bus_write32(bus, pc_bios_store + 12, encode_i(0x09, 0, 10, 0x77));
+  block = code_cache_lookup(cache, bus, pc_bios_store, nullptr, 0);
+  check(block != nullptr, "BIOS store continuation block built");
+  check_jit_block(machine, block, pc_bios_store,
+                  "BIOS store continuation matches");
+  check(machine->cpu.gpr[10] == 0x77, "BIOS store continues block");
+
+  // A branch delay slot performing a slow load must leave pc at the target
+  // and still match the block interpreter's exit state.
+  u32 const pc_slot = 0x00131140;
+  bus_write32(bus, pc_slot + 0, encode_i(0x0F, 0, 25, 0x1F80)); // lui t9
+  bus_write32(bus, pc_slot + 4, encode_i(0x0D, 25, 25, 0x1074)); // ori t9
+  bus_write32(bus, pc_slot + 8, encode_i(0x09, 0, 24, 1));       // addiu t8
+  bus_write32(bus, pc_slot + 12, encode_i(0x05, 24, 0, 2));      // bne t8,0,+2
+  bus_write32(bus, pc_slot + 16, encode_i(0x23, 25, 9, 0));      // lw t1 delay
+  bus_write32(bus, pc_slot + 20, encode_i(0x09, 0, 10, 99));
+  bus_write32(bus, pc_slot + 24, encode_i(0x09, 0, 11, 7));
+  block = code_cache_lookup(cache, bus, pc_slot, nullptr, 0);
+  check(block != nullptr, "slow delay-slot block built");
+  check_jit_block(machine, block, pc_slot,
+                  "slow delay-slot load matches interpreter");
+  check(machine->cpu.pending_load.valid &&
+            machine->cpu.pending_load.reg == 9 &&
+            machine->cpu.pending_load.value == 0x234u &&
+            machine->cpu.pc == pc_slot + 24,
+        "slow delay-slot load leaves pending value and branch target");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_many_slow_pcs() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "many-slow-pc JIT created");
+  bus_write16(bus, 0x1F801074u, 0x0234u);
+  bus->immediate = false;
+
+  u32 last_pc = 0;
+  for (u32 i = 0; i < 70; i++) {
+    u32 pc = 0x00140000u + i * 0x40u;
+    bus_write32(bus, pc + 0, encode_i(0x0F, 0, 8, 0x1F80));
+    bus_write32(bus, pc + 4, encode_i(0x0D, 8, 8, 0x1074));
+    bus_write32(bus, pc + 8, encode_i(0x23, 8, 9, 0));
+    bus_write32(bus, pc + 12, 0);
+    CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
+    check(block != nullptr, "many-slow-pc block built");
+    void* entry = cache->jit->compile(cache->jit->ctx, bus, block);
+    check(entry != nullptr, "many-slow-pc block compiled");
+    u32 cycles = 0;
+    run_jit_entry_once(machine, entry, pc, &cycles);
+    check(machine->cpu.gpr[9] == 0x234u, "many-slow-pc load value");
+    last_pc = pc;
+  }
+  u64 const patches = jit_patch_count(cache->jit);
+  check(patches >= 70, "many slow PCs patched distinct callsites");
+  // Recompiling after a code-generation change keeps using the slow set
+  // without refaulting.
+  bus->code_generation++;
+  CachedBlock* rebuilt = code_cache_lookup(cache, bus, last_pc, nullptr, 0);
+  check(rebuilt != nullptr, "rebuilt slow-PC block available");
+  void* entry = cache->jit->compile(cache->jit->ctx, bus, rebuilt);
+  check(entry != nullptr, "rebuilt slow-PC block compiled");
+  u32 cycles = 0;
+  run_jit_entry_once(machine, entry, last_pc, &cycles);
+  check(jit_patch_count(cache->jit) == patches,
+        "slow-PC set prevents refault after rebuild");
   arena_destroy(arena);
 }
 #endif
@@ -6262,6 +6767,11 @@ static void test_spu_cd_audio() {
   CdFake fake{0x1000, 0x2000};
   machine->spu.cd_source.frame = cd_fake_frame;
   machine->spu.cd_source.ctx = &fake;
+  check(!spu_sample_idle(&machine->spu),
+        "active CD source keeps the SPU on exact samples");
+  check(spu_next_observable_cycles(&machine->spu) ==
+            spu_next_sample_cycles(&machine->spu),
+        "active CD source keeps the sample deadline");
   machine->spu.regs[SPU_OFFSET_AVOLL >> 1] = 0x7FFF;
   machine->spu.regs[SPU_OFFSET_AVOLR >> 1] = 0x7FFF;
   machine->spu.control = 0;
@@ -8396,6 +8906,7 @@ static void test_machine_scheduled_integration() {
   MachineConfig precise_config{.disc = &disc, .audio_sink = &precise_sink};
   Machine* sched = machine_create(sched_arena, sched_config);
   Machine* precise = machine_create(precise_arena, precise_config);
+  sched->scheduler_validate = true;
   setup_nop_loop(sched, 0x00100000);
   setup_nop_loop(precise, 0x00100000);
   mdec_load_tables(sched);
@@ -8796,6 +9307,9 @@ int main() {
   test_machine_run_budget();
   test_machine_run_spu();
   test_machine_host_clock();
+  test_spu_idle_observable_events();
+  test_spu_active_scheduled();
+  test_machine_host_audio_spu_irq();
   test_machine_run_dma();
   test_machine_run_watch();
   test_machine_run_immediate();
@@ -8821,6 +9335,9 @@ int main() {
   test_jit_span_reclaim_churn();
   test_jit_fastmem_patch();
   test_jit_fastmem_faults();
+  test_scratchpad_fastmem();
+  test_jit_slow_access_continuation();
+  test_jit_many_slow_pcs();
   test_jit_selective_invalidation();
   test_jit_chain_compiles_successor();
   test_jit_chain_interrupt_boundary();

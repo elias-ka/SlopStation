@@ -20,6 +20,11 @@ static inline void refresh_irq_pending(Cpu* cpu) {
   cpu->irq_pending = irq_pending_from_cpu(cpu);
 }
 
+void cpu_refresh_irq_pending(Cpu* cpu) {
+  DCHECK(cpu);
+  refresh_irq_pending(cpu);
+}
+
 bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   DCHECK(slots);
   if (count > (iz)(CPU_WATCH_HASH_SLOTS / 2)) {
@@ -1505,9 +1510,11 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
 }
 
 // One op's architectural bookkeeping, shared by the block interpreter and the
-// phase-1 JIT backend. Returns true when the block must stop after the op.
-static bool step_cached_op(Cpu* cpu, Bus* bus, CachedBlock const* block,
-                           u32 index) {
+// phase-1 JIT backend. Returns Continue when the op completed, Immediate when
+// the scheduler must service a device boundary, or Exception when an exception
+// was raised.
+static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
+                                    CachedBlock const* block, u32 index) {
   CachedOp const* op = &block->ops[index];
   cpu->current_pc = block->pc + 4u * index;
   cpu->exception_taken = false;
@@ -1542,15 +1549,21 @@ static bool step_cached_op(Cpu* cpu, Bus* bus, CachedBlock const* block,
 
   set_gpr(cpu, 0, 0);
   cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
-  return cpu->exception_taken || bus->immediate;
+  if (cpu->exception_taken) {
+    return JitStepResult::Exception;
+  }
+  if (bus->immediate) {
+    return JitStepResult::Immediate;
+  }
+  return JitStepResult::Continue;
 }
 
-bool cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index) {
+u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index) {
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(block);
   DCHECK(index < block->count);
-  return step_cached_op(cpu, bus, block, index);
+  return (u32)step_cached_op(cpu, bus, block, index);
 }
 
 // The local non-memory ops cannot take an exception or queue a load, so the
@@ -1727,7 +1740,7 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
       // The existing handler switch performs its own per-op bookkeeping
       // and must see the state left by the previous local op.
       block_state_store(cpu, state);
-      if (step_cached_op(cpu, bus, block, i)) {
+      if (step_cached_op(cpu, bus, block, i) != JitStepResult::Continue) {
         block_state_load(state, cpu);
         stopped = true;
         cold_stop = true;
@@ -1839,7 +1852,6 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
-  refresh_irq_pending(cpu);
   u32 const code_gen = bus->code_generation;
   u32 const map_gen = bus->map_generation;
   bool const trace = cache->trace;
@@ -1964,8 +1976,123 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   return CpuRunStop::Budget;
 }
 
-CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
-                         CpuWatch watch) {
+static void cpu_run_stats_add_scheduler(CodeCache* cache, u64 start_ns) {
+  ExecutionStats* stats = cache->stats;
+  if (stats == nullptr || stats->now_ticks == nullptr) {
+    return;
+  }
+  u64 const elapsed = stats->now_ticks() - start_ns;
+  stats->total_ticks += elapsed;
+  stats->scheduler_ticks += elapsed;
+}
+
+// Reconcilies compiled code with the current guest generations. Runs only at a
+// safe session boundary where no compiled code is executing.
+static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
+  if (cache->jit == nullptr) {
+    return;
+  }
+  if (cache->jit_generation == bus->code_generation &&
+      cache->jit_map_generation == bus->map_generation) {
+    return;
+  }
+  bool const map_changed = cache->jit_map_generation != bus->map_generation;
+  if (map_changed) {
+    for (u32 i = 0; i < cache->block_count; i++) {
+      CachedBlock* block = &cache->blocks[i];
+      block->jit_entry = nullptr;
+      block->jit_chain_entry = nullptr;
+      block->jit_span_rx = nullptr;
+      block->jit_body_entry = nullptr;
+      block->jit_next_pc = 0;
+      block->jit_next_block = nullptr;
+      block->jit_state = JitState::None;
+      block->hot = 0;
+    }
+    cache->jit->flush(cache->jit->ctx);
+    if (cache->jit->clear_slow != nullptr) {
+      cache->jit->clear_slow(cache->jit->ctx);
+    }
+  } else {
+    bool const can_retire = cache->jit->retire != nullptr;
+    for (u32 i = 0; i < cache->block_count; i++) {
+      CachedBlock* block = &cache->blocks[i];
+      if (block->jit_entry == nullptr) {
+        continue;
+      }
+      if (block->map_generation == bus->map_generation &&
+          code_cache_words_match(block, bus)) {
+        continue;
+      }
+      if (can_retire && block->jit_span_rx != nullptr) {
+        cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
+      }
+      block->jit_entry = nullptr;
+      block->jit_chain_entry = nullptr;
+      block->jit_span_rx = nullptr;
+      block->jit_body_entry = nullptr;
+      block->jit_next_pc = 0;
+      block->jit_next_block = nullptr;
+      block->jit_state = JitState::None;
+      block->hot = 0;
+    }
+  }
+  cache->jit_generation = bus->code_generation;
+  cache->jit_map_generation = bus->map_generation;
+}
+
+void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
+                           CpuWatch watch) {
+  DCHECK(cpu);
+  DCHECK(bus);
+  DCHECK(cache);
+
+  ExecutionStats* stats = cache->stats;
+  if (stats != nullptr && stats->now_ticks == nullptr) {
+    stats = nullptr;
+  }
+  u64 const start_ns = stats ? stats->now_ticks() : 0;
+
+  cpu_run_reconcile_cache(bus, cache);
+  // Safe point for span reclamation: no compiled code is executing on this
+  // thread, so retired spans can be released and registries compacted.
+  if (cache->jit != nullptr && cache->jit->reclaim != nullptr) {
+    cache->jit->reclaim(cache->jit->ctx);
+  }
+  if (cache->jit != nullptr && cache->jit->bind != nullptr) {
+    cache->jit->bind(cache->jit->ctx, bus);
+  }
+  cache->jit_watch_pc = watch.pc;
+  cache->jit_watch_count = watch.count;
+  refresh_irq_pending(cpu);
+  if (stats != nullptr) {
+    cpu_run_stats_add_scheduler(cache, start_ns);
+  }
+}
+
+void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache) {
+  DCHECK(cpu);
+  DCHECK(bus);
+  DCHECK(cache);
+  (void)cpu;
+  (void)bus;
+
+  ExecutionStats* stats = cache->stats;
+  if (stats != nullptr && stats->now_ticks == nullptr) {
+    stats = nullptr;
+  }
+  u64 const start_ns = stats ? stats->now_ticks() : 0;
+  if (cache->jit != nullptr && cache->jit->bind != nullptr &&
+      cache->jit->unbind != nullptr) {
+    cache->jit->unbind(cache->jit->ctx);
+  }
+  if (stats != nullptr) {
+    cpu_run_stats_add_scheduler(cache, start_ns);
+  }
+}
+
+CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
+                            u64 deadline, CpuWatch watch) {
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
@@ -1993,75 +2120,11 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     return cpu_run_chained(cpu, bus, cache, deadline, watch);
   }
 
-  // A guest flush, mapping change, reset, or host load retires compiled code.
-  // On a code-generation change, blocks whose words still match keep their
-  // compiled code and patched callsites; only changed blocks are retired. A
-  // mapping change invalidates everything because direct accesses were built
-  // under the old mapping.
   if (cache->jit != nullptr &&
       (cache->jit_generation != bus->code_generation ||
        cache->jit_map_generation != bus->map_generation)) {
-    bool const map_changed = cache->jit_map_generation != bus->map_generation;
-    if (map_changed) {
-      for (u32 i = 0; i < cache->block_count; i++) {
-        CachedBlock* block = &cache->blocks[i];
-        block->jit_entry = nullptr;
-        block->jit_chain_entry = nullptr;
-        block->jit_span_rx = nullptr;
-        block->jit_body_entry = nullptr;
-        block->jit_next_pc = 0;
-        block->jit_next_block = nullptr;
-        block->jit_state = JitState::None;
-        block->hot = 0;
-      }
-      cache->jit->flush(cache->jit->ctx);
-      if (cache->jit->clear_slow != nullptr) {
-        cache->jit->clear_slow(cache->jit->ctx);
-      }
-    } else {
-      bool const can_retire = cache->jit->retire != nullptr;
-      for (u32 i = 0; i < cache->block_count; i++) {
-        CachedBlock* block = &cache->blocks[i];
-        if (block->jit_entry == nullptr) {
-          continue;
-        }
-        if (block->map_generation == bus->map_generation &&
-            code_cache_words_match(block, bus)) {
-          continue;
-        }
-        if (can_retire && block->jit_span_rx != nullptr) {
-          cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
-        }
-        block->jit_entry = nullptr;
-        block->jit_chain_entry = nullptr;
-        block->jit_span_rx = nullptr;
-        block->jit_body_entry = nullptr;
-        block->jit_next_pc = 0;
-        block->jit_next_block = nullptr;
-        block->jit_state = JitState::None;
-        block->hot = 0;
-      }
-    }
-    cache->jit_generation = bus->code_generation;
-    cache->jit_map_generation = bus->map_generation;
+    return CpuRunStop::CacheInvalidated;
   }
-  // Safe point for span reclamation: no compiled code is executing on this
-  // thread, so retired spans can be released and registries compacted.
-  if (cache->jit != nullptr && cache->jit->reclaim != nullptr) {
-    cache->jit->reclaim(cache->jit->ctx);
-  }
-  bool const jit_bound = cache->jit != nullptr && cache->jit->bind != nullptr;
-  if (jit_bound) {
-    cache->jit->bind(cache->jit->ctx, bus);
-  }
-  DEFER({
-    if (jit_bound) {
-      cache->jit->unbind(cache->jit->ctx);
-    }
-  });
-  cache->jit_watch_pc = watch.pc;
-  cache->jit_watch_count = watch.count;
-  refresh_irq_pending(cpu);
   bool const chain_blocks = cache->jit == nullptr;
   CachedBlock* previous = nullptr;
 
@@ -2177,4 +2240,11 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     }
   }
   return CpuRunStop::Budget;
+}
+
+CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
+                         CpuWatch watch) {
+  cpu_run_session_begin(cpu, bus, cache, watch);
+  DEFER({ cpu_run_session_end(cpu, bus, cache); });
+  return cpu_run_prepared(cpu, bus, cache, deadline, watch);
 }

@@ -49,6 +49,10 @@ enum : u32 {
   SPU_SAMPLE_CYCLES = 768,
   SPU_VOICE_COUNT = 24,
   SPU_STAGE_FRAMES = 256,
+  // Idle cycle-clock batching: when no sample tick can change observable SPU
+  // or CD-audio state, advance silent output one stage block at a time instead
+  // of waking the scheduler every sample.
+  SPU_IDLE_BATCH_FRAMES = 256,
   SPU_FIFO_HALFWORDS = 32,
 
   SPU_VOICE_REG_SIZE = 0x10,
@@ -237,6 +241,9 @@ struct Spu {
   // CD-DA input, pulled once per output frame. Null when no disc is mounted.
   struct SpuCdSource {
     void (*frame)(void* ctx, s16* left, s16* right) = nullptr;
+    // Optional activity predicate. When absent a mounted frame source is
+    // treated as active so tests and stand-alone callers keep exact timing.
+    bool (*active)(void* ctx) = nullptr;
     void* ctx = nullptr;
   } cd_source;
 
@@ -304,6 +311,14 @@ void spu_advance_frames(Spu* spu, u32 frames);
 
 // CPU cycles until the next sample boundary.
 u32 spu_next_sample_cycles(Spu const* spu);
+
+// True when a sample tick cannot change voice, noise, transfer, IRQ, or active
+// CD-audio state. The predicate is conservative: any doubt keeps exact ticks.
+bool spu_sample_idle(Spu const* spu);
+
+// CPU cycles until the next observable SPU event. Active voices keep the next
+// sample boundary; an idle SPU returns a bounded silent-output batch deadline.
+u32 spu_next_observable_cycles(Spu const* spu);
 
 // Delivers any staged frames to the sink. Called at a field boundary so a
 // partial staging block is not held back.

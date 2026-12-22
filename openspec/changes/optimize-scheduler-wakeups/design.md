@@ -140,3 +140,52 @@ new arena blocks are allocated on the hot path.
 - [Measurements confounded by `--profile` overhead] -> Use service counts and
   unprofiled paired wall/field runs for the performance gate; keep profile
   deltas as supporting evidence.
+
+## Implementation notes
+
+- D1: `spu_sample_idle` checks active/pending/sweep/noise masks, transfer and
+  FIFO state, observable latched IRQ state, and the optional CD source activity
+  predicate. Idle `spu_step` fills zero stage frames in blocks;
+  `spu_next_observable_cycles` returns a 256-frame silent batch deadline while
+  active samples/events retain the 768-cycle deadline. `machine_run` materializes
+  the SPU to the exact end of a run so budget/short runs keep exact silent frame
+  counts, and scheduled VBlank now materializes the SPU before flushing the
+  stage. `machine_sync_cdrom` materializes the SPU before CD state can start or
+  stop CD-DA/XA so idle-batched silent intervals are not replayed as audio.
+- D2: cached raw deadlines live in `Machine` with a per-device dirty mask.
+  Device sync/read/write handlers, DMA side effects, trace sampling, and mode
+  changes mark their device dirty; `--validate-scheduler` recomputes all
+  deadlines and asserts cached/full equality.
+- D3: `machine_service_due` evaluates interrupt-level syncs only for serviced
+  devices or dirty sources, calls `interrupts_update_cpu` only on status/line
+  change, and refreshes `cpu->irq_pending` whenever the live line changes.
+  `machine_service_immediate` remains fully synchronizing.
+- D4: `cpu_run_session_begin`/`end` own generation reconciliation, JIT
+  reclaim/bind/unbind, watch-cache install, and `refresh_irq_pending`;
+  `cpu_run_prepared` is the per-deadline loop. A mapping/code-generation change
+  returns `CacheInvalidated` and `machine_run` starts a fresh session.
+
+## Verification results
+
+- Baseline commit `b0a2d6c`, paired on the same host:
+  - 120-field game workload (`CPUTest/CPU/ADDU`): 89,726 services
+    (747.7/field), ~43.9 ns/sync, profile sync 3.2% (3 ms).
+  - After: 1,516 services (12.6/field; 59.2x fewer), ~24-35 ns/sync, profile
+    sync <0.1% (<1 ms); deadline mix GPU 240, timer 1,036, SPU 240.
+  - Paired 600-field game wall time: baseline median 0.646 s (928 fields/s),
+    new median 0.564 s (1,064 fields/s), ~12.7% lower wall time.
+  - Paired headless `--path all --cycles 20000000 --jit on`: scheduled median
+    0.156 s -> 0.138 s (~11.5% faster), JIT median 0.042 s -> 0.036 s
+    (~14.3% faster), with identical cycles/compiles/patches/state.
+  - Active-SPU game workload (`SPU/PlayADPCMSample`, 300 fields): baseline
+    median 0.194 s vs new 0.197 s (within host noise), active SPU still wakes
+    on its 768-cycle sample deadline.
+- `ctest --test-dir out/build/x64-windows -R slopstation`: 23/23 pass, including
+  both SPU audio clock modes, all CPU/GPU/BIOS ROM suites, and the new idle/active
+  SPU and validation tests.
+- `slopstation_test_spu --bios roms/SCPH1001.BIN --manifest
+  roms/tests/spu_audio_tests.txt --dump-wav ...` produced byte-identical WAV
+  SHA-256 hashes versus baseline for all three tests in both cycle-clock and
+  host-clock modes (after the final VBlank SPU materialization).
+- `--validate-scheduler` passed on `--path game --profile` and
+  `--path all --profile --stats` with no cached/full deadline or IRQ mismatch.

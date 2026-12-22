@@ -669,9 +669,36 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
   return false;
 }
 
+static void compiled_list_remove(CodeCache* cache, CachedBlock* block) {
+  u16 const position = block->compiled_index;
+  if (position == BLOCK_NO_INDEX) {
+    return;
+  }
+  DCHECK(position < cache->compiled_count);
+  u32 const last_position = cache->compiled_count - 1u;
+  u16 const last_block = cache->compiled_blocks[last_position];
+  cache->compiled_count = last_position;
+  if ((u32)position != last_position) {
+    cache->compiled_blocks[position] = last_block;
+    cache->blocks[last_block].compiled_index = position;
+  }
+  block->compiled_index = BLOCK_NO_INDEX;
+}
+
+static void compiled_list_add(CodeCache* cache, CachedBlock* block) {
+  if (block->compiled_index != BLOCK_NO_INDEX) {
+    return;
+  }
+  DCHECK(cache->compiled_count < cache->block_count);
+  u16 const index = block_index(cache, block);
+  block->compiled_index = (u16)cache->compiled_count;
+  cache->compiled_blocks[cache->compiled_count++] = index;
+}
+
 static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
                                      CachedBlock* block, bool resident,
                                      u32 const* watch_pc, iz watch_count) {
+  compiled_list_remove(cache, block);
   if (block->jit_span_rx != nullptr && cache->jit != nullptr &&
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
@@ -691,10 +718,13 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->jit_chain_entry = nullptr;
   block->jit_body_entry = nullptr;
   block->jit_next_pc = 0;
+  block->jit_next_pc2 = 0;
   block->jit_next_block = nullptr;
+  block->jit_next_block2 = nullptr;
   block->chain_block = nullptr;
   block->hot = 0;
   block->jit_state = JitState::None;
+  block->compiled_index = BLOCK_NO_INDEX;
   bool const low_ram = bus_fetch_is_low_ram(bus, pc);
   if (low_ram) {
     block->flags |= BLOCK_FLAG_LOW_RAM;
@@ -811,6 +841,14 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     }
   }
 
+  if (block->slot_index != BLOCK_NO_SLOT && block->slot_index > 0) {
+    BlockOp const branch = (BlockOp)block->ops[block->slot_index - 1].id;
+    if (branch == BlockOp::Jal || branch == BlockOp::Jalr) {
+      block->flags |= BLOCK_FLAG_ENDS_CALL;
+    } else if (branch == BlockOp::Jr) {
+      block->flags |= BLOCK_FLAG_ENDS_RETURN;
+    }
+  }
   block->count = (u8)n;
   if (n == 0) {
     if (!resident) {
@@ -842,11 +880,17 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   mem_zero(cache->block_pages, (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
   cache->ram_code_bits = push_array_no_zero(arena, u8, BUS_RAM_SIZE / 32);
   mem_zero(cache->ram_code_bits, (iz)(BUS_RAM_SIZE / 32));
+  cache->compiled_blocks =
+      push_array_no_zero(arena, u16, BLOCK_CACHE_BLOCKS);
+  cache->compiled_count = 0;
   cache->arena = arena;
   cache->free_chunk = nullptr;
   for (u32 i = 0; i < BLOCK_CACHE_BLOCKS; i++) {
     cache->blocks[i].flags = 0;
     cache->blocks[i].jit_span_rx = nullptr;
+    cache->blocks[i].jit_next_pc2 = 0;
+    cache->blocks[i].jit_next_block2 = nullptr;
+    cache->blocks[i].compiled_index = BLOCK_NO_INDEX;
     cache->blocks[i].page_next =
         i + 1 < BLOCK_CACHE_BLOCKS ? (u16)(i + 1) : (u16)BLOCK_NO_INDEX;
   }
@@ -860,6 +904,9 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   cache->jit_map_generation = 0;
   cache->jit_watch_pc = nullptr;
   cache->jit_watch_count = 0;
+  cache->jit_ras_top = 0;
+  mem_zero(cache->jit_ras_pc, (iz)sizeof(cache->jit_ras_pc));
+  mem_zero(cache->jit_ras_block, (iz)sizeof(cache->jit_ras_block));
   cache->stats = nullptr;
 }
 
@@ -888,6 +935,22 @@ void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address) {
   bus->immediate = true;
 }
 
+void code_cache_note_low_ram_write(CodeCache* cache, Bus* bus, u32 address) {
+  DCHECK(cache);
+  DCHECK(bus);
+  DCHECK(cache->ram_code_bits);
+  u32 const word = (address & (BUS_LOW_RAM_SIZE - 1u)) >> 2;
+  if ((cache->ram_code_bits[word >> 3] & (u8)(1u << (word & 7u))) != 0) {
+    bus->code_generation++;
+  }
+  for (u32 i = 0; i < cache->block_count; i++) {
+    CachedBlock* block = &cache->blocks[i];
+    if ((block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+      block->jit_chain_entry = nullptr;
+    }
+  }
+}
+
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count) {
   DCHECK(cache);
@@ -901,8 +964,12 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
     if (block->map_generation == bus->map_generation && block->count > 0 &&
         trace_match) {
       bool stale = block->generation != bus->code_generation;
-      if (!stale && (pc & 0x1F0000u) == 0 &&
-          (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+      if (!stale && (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+        if (bus->low_ram_protected && !bus->low_ram_dirty) {
+          // Protected low-RAM views fault before any store can change the
+          // cached instruction words, so no per-lookup comparison is needed.
+          return block;
+        }
         // Kernel-patched low RAM can change without a guest cache flush.
         // Compare the cached words directly against the RAM backing; a block
         // never crosses the 64 KiB low-RAM boundary.
@@ -1004,5 +1071,8 @@ bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {
   }
   block->jit_entry = cache->jit->compile(cache->jit->ctx, bus, block);
   block->jit_state = block->jit_entry ? JitState::Compiled : JitState::Rejected;
+  if (block->jit_entry != nullptr) {
+    compiled_list_add(cache, block);
+  }
   return block->jit_entry != nullptr;
 }

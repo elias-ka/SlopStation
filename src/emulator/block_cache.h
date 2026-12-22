@@ -172,7 +172,11 @@ enum : u8 {
   BLOCK_FLAG_LOW_RAM = 1u << 1,   // revalidated from low RAM on every lookup
   BLOCK_FLAG_WRITES_SR = 1u << 2, // can change COP0 SR (mtc0 SR or RFE)
   BLOCK_FLAG_RESIDENT = 1u << 3,  // linked into CodeCache::block_pages
+  BLOCK_FLAG_ENDS_CALL = 1u << 4, // terminal control is Jal/Jalr
+  BLOCK_FLAG_ENDS_RETURN = 1u << 5, // terminal control is Jr
 };
+
+enum : u32 { JIT_RETURN_STACK_SLOTS = 16 };
 
 struct CachedBlock {
   u32 pc;
@@ -204,13 +208,16 @@ struct CachedBlock {
   // backend is attached, so both paths validate the target's PC and
   // generations before entering it.
   u32 jit_next_pc;
+  u32 jit_next_pc2;
   u16 hot;
   JitState jit_state;
+  u16 compiled_index; // index in CodeCache::compiled_blocks, or BLOCK_NO_INDEX
   CachedBlock* jit_next_block;
+  CachedBlock* jit_next_block2;
   CachedBlock* chain_block;
 };
 
-static_assert(sizeof(CachedBlock) == 464, "CachedBlock packing changed size");
+static_assert(sizeof(CachedBlock) == 480, "CachedBlock packing changed size");
 
 // Host-code backend over CachedBlock. The core owns only this table pointer;
 // the JIT library fills it in. A null `CodeCache::jit` means the JIT is off.
@@ -250,6 +257,16 @@ struct CodeCache {
   u32 jit_map_generation;
   u32 const* jit_watch_pc;
   iz jit_watch_count;
+  // Shared return-address stack. `jit_ras_top` is the next push index; a Jr
+  // block validates and pops the newest matching pc/block pair.
+  u32 jit_ras_top;
+  u32 jit_ras_pc[JIT_RETURN_STACK_SLOTS];
+  CachedBlock* jit_ras_block[JIT_RETURN_STACK_SLOTS];
+  // Compact list of block indices currently in JitState::Compiled. Generation
+  // reconciliation and map invalidation iterate this list rather than the full
+  // fixed slot table.
+  u16* compiled_blocks;
+  u32 compiled_count;
 
   // Optional execution-tier attribution. Null on normal runs.
   ExecutionStats* stats;
@@ -280,6 +297,11 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
 // word belonged to an executed cached block, advance the code generation so
 // the block revalidates or rebuilds instead of serving cleared code forever.
 void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address);
+
+// A protected low-RAM store faulted. Chain entries for low-RAM blocks are
+// dropped immediately; when the written word covers cached code, advance the
+// code generation so the next session retires/revalidates affected blocks.
+void code_cache_note_low_ram_write(CodeCache* cache, Bus* bus, u32 address);
 
 // Compiles an eligible block through the attached JIT backend using the
 // first-entry compile path. Returns true when the block has a root entry.

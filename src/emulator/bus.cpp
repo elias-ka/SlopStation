@@ -1,5 +1,6 @@
 #include "bus.h"
 
+#include "block_cache.h"
 #include "guest_window.h"
 
 static bool is_kseg1(u32 addr) { return (addr & 0xE0000000) == 0xA0000000; }
@@ -81,6 +82,137 @@ static void bus_rebuild_costs(Bus* bus) {
   map_costs(bus, 0xFFFE0000u, 0x1000u, 5);
 }
 
+// Applies read-only protection to the first 64 KiB of every active 2 MiB RAM
+// mirror chunk and alias (or restores read-write access). The shared RAM
+// backing makes one protection cover physical low RAM through every slot.
+static bool bus_apply_low_ram_protection(Bus* bus, bool protect) {
+  DCHECK(bus);
+  if (!bus->window || !bus->fastmem_base) {
+    return false;
+  }
+  GuestWindowAccess const access =
+      protect ? GuestWindowAccess::Read : GuestWindowAccess::ReadWrite;
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    u32 const base = SEGMENT_BASES[i];
+    for (u32 chunk = 0; chunk < BUS_RAM_MIRROR_MAX; chunk += BUS_RAM_SIZE) {
+      if (chunk >= bus->ram_mirror_size) {
+        continue;
+      }
+      if (!guest_window_protect(bus->window, base + chunk, BUS_LOW_RAM_SIZE,
+                                access)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static void bus_low_ram_registry_remove(Bus* bus);
+static bool bus_low_ram_registry_add(Bus* bus);
+
+static void bus_low_ram_release_internal(Bus* bus) {
+  if (!bus) {
+    return;
+  }
+  if (bus->low_ram_protected) {
+    (void)bus_apply_low_ram_protection(bus, false);
+  }
+  bus->low_ram_protected = false;
+  bus_low_ram_registry_remove(bus);
+}
+
+enum : u32 { BUS_LOW_RAM_GUARDS = 16 };
+static thread_local Bus* t_low_ram_guards[BUS_LOW_RAM_GUARDS];
+static thread_local u32 t_low_ram_guard_count;
+
+static bool bus_low_ram_registry_add(Bus* bus) {
+  for (u32 i = 0; i < t_low_ram_guard_count; i++) {
+    if (t_low_ram_guards[i] == bus) {
+      return true;
+    }
+  }
+  if (t_low_ram_guard_count >= BUS_LOW_RAM_GUARDS) {
+    return false;
+  }
+  t_low_ram_guards[t_low_ram_guard_count++] = bus;
+  return true;
+}
+
+static void bus_low_ram_registry_remove(Bus* bus) {
+  for (u32 i = 0; i < t_low_ram_guard_count; i++) {
+    if (t_low_ram_guards[i] == bus) {
+      t_low_ram_guards[i] = t_low_ram_guards[--t_low_ram_guard_count];
+      t_low_ram_guards[t_low_ram_guard_count] = nullptr;
+      return;
+    }
+  }
+}
+
+bool bus_low_ram_protect(Bus* bus) {
+  DCHECK(bus);
+  if (!bus->window || !bus->fastmem_base || bus->low_ram_dirty) {
+    return false;
+  }
+  if (bus->low_ram_protected) {
+    return true;
+  }
+  if (!bus_low_ram_registry_add(bus)) {
+    return false;
+  }
+  if (!bus_apply_low_ram_protection(bus, true)) {
+    (void)bus_apply_low_ram_protection(bus, false);
+    bus_low_ram_registry_remove(bus);
+    return false;
+  }
+  bus->low_ram_protected = true;
+  return true;
+}
+
+void bus_low_ram_release(Bus* bus) { bus_low_ram_release_internal(bus); }
+
+void bus_low_ram_forget(Bus* bus) { bus_low_ram_release_internal(bus); }
+
+bool bus_low_ram_handle_fault(u8* fault_address) {
+  if (fault_address == nullptr) {
+    return false;
+  }
+  for (u32 i = 0; i < t_low_ram_guard_count; i++) {
+    Bus* bus = t_low_ram_guards[i];
+    if (bus == nullptr || !bus->low_ram_protected || bus->low_ram_dirty ||
+        bus->window == nullptr || bus->fastmem_base == nullptr) {
+      continue;
+    }
+    GuestWindow* window = bus->window;
+    if (fault_address < window->base ||
+        fault_address >= window->base + window->size) {
+      continue;
+    }
+    uz const guest_offset = (uz)(fault_address - window->base);
+    u32 const segment = (u32)(guest_offset >> 29);
+    if (segment != 0u && segment != 4u && segment != 5u) {
+      continue;
+    }
+    u32 const offset = (u32)guest_offset & 0x1FFFFFFFu;
+    if (offset >= bus->ram_mirror_size) {
+      continue;
+    }
+    u32 const physical = offset & (BUS_RAM_SIZE - 1u);
+    if (physical >= BUS_LOW_RAM_SIZE) {
+      continue;
+    }
+    bus->low_ram_protected = false;
+    bus->low_ram_dirty = true;
+    bus->low_ram_generation++;
+    bus_low_ram_registry_remove(bus);
+    (void)bus_apply_low_ram_protection(bus, false);
+    if (bus->cache != nullptr) {
+      code_cache_note_low_ram_write(bus->cache, bus, physical);
+    }
+    return true;
+  }
+  return false;
+}
+
 // Keep the window's protection in step with the LUT. RAM aliases above the
 // current DRAM_CTRL mirror and the BIOS mirror span when DEV2 is small become
 // guard pages, so a direct access faults instead of seeing retired bytes.
@@ -114,6 +246,14 @@ static void bus_sync_window(Bus* bus) {
                                                     : GuestWindowAccess::None;
       CHECK(guest_window_protect(window, base + BUS_BIOS_BASE + offset,
                                  BUS_BIOS_SIZE, access));
+    }
+  }
+  if (bus->low_ram_protected && !bus->low_ram_dirty) {
+    if (!bus_apply_low_ram_protection(bus, true)) {
+      (void)bus_apply_low_ram_protection(bus, false);
+      bus->low_ram_protected = false;
+      bus->low_ram_dirty = true;
+      bus_low_ram_registry_remove(bus);
     }
   }
   bus->window_ram_span = bus->ram_mirror_size;
@@ -219,6 +359,10 @@ void bus_init(Bus* bus, Arena* arena, u8* ram, u8* bios, u8* scratch,
 
 void bus_reset(Bus* bus) {
   DCHECK(bus);
+  bus_low_ram_release_internal(bus);
+  bus->low_ram_generation = 0;
+  bus->low_ram_protected = false;
+  bus->low_ram_dirty = false;
   bus->fault = false;
   bus->ram_mirror_size = BUS_RAM_MIRROR_SIZE;
   bus->bios_mirror_enabled = false;
@@ -270,6 +414,7 @@ void bus_set_ram_mirror_size(Bus* bus, u32 size) {
   bus->ram_mirror_size = size;
   bus->map_generation++;
   bus->code_generation++;
+  bus->low_ram_dirty = false;
   update_ram_mirror_pages(bus);
   bus_sync_window(bus);
 }
@@ -281,6 +426,7 @@ void bus_set_bios_mirror(Bus* bus, bool enabled) {
   bus->bios_mirror_enabled = enabled;
   bus->map_generation++;
   bus->code_generation++;
+  bus->low_ram_dirty = false;
   update_bios_mirror_pages(bus);
   bus_sync_window(bus);
 }

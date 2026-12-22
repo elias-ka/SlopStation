@@ -488,6 +488,7 @@ void machine_destroy(Machine* machine) {
     machine->cache.jit->flush(machine->cache.jit->ctx);
   }
   if (machine->bus.window) {
+    bus_low_ram_forget(&machine->bus);
     guest_window_destroy(machine->bus.window);
     machine->bus.window = nullptr;
     machine->bus.fastmem_base = nullptr;
@@ -539,6 +540,7 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
 
   bus_init(&machine->bus, persistent, ram, bios_ram, scratch, window);
   code_cache_init(&machine->cache, persistent);
+  machine->bus.cache = &machine->cache;
   gpu_init(&machine->gpu, vram);
   CHECK(bus_register(&machine->bus, 0x1F801810, 0x8, machine_gpu_read,
                      machine_gpu_write, machine, RegionKind::OnDie, false));

@@ -1998,30 +1998,36 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
   }
   bool const map_changed = cache->jit_map_generation != bus->map_generation;
   if (map_changed) {
-    for (u32 i = 0; i < cache->block_count; i++) {
-      CachedBlock* block = &cache->blocks[i];
+    cache->jit_ras_top = 0;
+    mem_zero(cache->jit_ras_pc, (iz)sizeof(cache->jit_ras_pc));
+    mem_zero(cache->jit_ras_block, (iz)sizeof(cache->jit_ras_block));
+    for (u32 i = 0; i < cache->compiled_count; i++) {
+      CachedBlock* block = &cache->blocks[cache->compiled_blocks[i]];
       block->jit_entry = nullptr;
       block->jit_chain_entry = nullptr;
       block->jit_span_rx = nullptr;
       block->jit_body_entry = nullptr;
       block->jit_next_pc = 0;
+      block->jit_next_pc2 = 0;
       block->jit_next_block = nullptr;
+      block->jit_next_block2 = nullptr;
       block->jit_state = JitState::None;
+      block->compiled_index = BLOCK_NO_INDEX;
       block->hot = 0;
     }
+    cache->compiled_count = 0;
     cache->jit->flush(cache->jit->ctx);
     if (cache->jit->clear_slow != nullptr) {
       cache->jit->clear_slow(cache->jit->ctx);
     }
   } else {
     bool const can_retire = cache->jit->retire != nullptr;
-    for (u32 i = 0; i < cache->block_count; i++) {
-      CachedBlock* block = &cache->blocks[i];
-      if (block->jit_entry == nullptr) {
-        continue;
-      }
-      if (block->map_generation == bus->map_generation &&
+    for (u32 position = 0; position < cache->compiled_count;) {
+      CachedBlock* block = &cache->blocks[cache->compiled_blocks[position]];
+      if (block->jit_entry != nullptr &&
+          block->map_generation == bus->map_generation &&
           code_cache_words_match(block, bus)) {
+        position++;
         continue;
       }
       if (can_retire && block->jit_span_rx != nullptr) {
@@ -2032,9 +2038,19 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
       block->jit_span_rx = nullptr;
       block->jit_body_entry = nullptr;
       block->jit_next_pc = 0;
+      block->jit_next_pc2 = 0;
       block->jit_next_block = nullptr;
+      block->jit_next_block2 = nullptr;
       block->jit_state = JitState::None;
       block->hot = 0;
+      u32 const last = cache->compiled_count - 1u;
+      u16 const last_block = cache->compiled_blocks[last];
+      cache->compiled_count = last;
+      if (position != last) {
+        cache->compiled_blocks[position] = last_block;
+        cache->blocks[last_block].compiled_index = (u16)position;
+      }
+      block->compiled_index = BLOCK_NO_INDEX;
     }
   }
   cache->jit_generation = bus->code_generation;

@@ -36,6 +36,7 @@ enum class RegionKind : u8 {
 };
 
 struct GuestWindow;
+struct CodeCache;
 
 using BusReadFn = u32 (*)(void* ctx, u32 offset, u32 width);
 using BusWriteFn = void (*)(void* ctx, u32 offset, u32 value, u32 width);
@@ -93,6 +94,15 @@ struct Bus {
   // before the next block.
   u32 map_generation;
   u32 code_generation;
+  // Low 64 KiB write tracking. While protected, all active low-RAM window
+  // views are read-only and a store faults before bytes change; the fault
+  // handler bumps `low_ram_generation`, drops protection, and marks dirty so
+  // later lookups return to word-comparison revalidation.
+  u32 low_ram_generation;
+  bool low_ram_protected;
+  bool low_ram_dirty;
+  // Set by Machine so low-RAM invalidation can retire compiled chain entries.
+  CodeCache* cache;
   bool immediate;
 };
 
@@ -158,3 +168,14 @@ bool bus_can_fastmem(Bus const* bus, u32 addr, u32 width, bool write);
 // keep the existing LUT, region, and bus->fault behavior.
 u32 bus_read_checked(Bus* bus, u32 addr, u32 width);
 void bus_write_checked(Bus* bus, u32 addr, u32 value, u32 width);
+
+// Low-RAM write tracking for hosts with a protectable guest window. Protect
+// returns true when the protected path is active (or protection is
+// unavailable/dirty, in which case callers keep the checked revalidation
+// path). Release/Forget restore writable views and drop the fault registry.
+bool bus_low_ram_protect(Bus* bus);
+void bus_low_ram_release(Bus* bus);
+void bus_low_ram_forget(Bus* bus);
+// Called from the JIT/OS write-fault path before the access retries. Returns
+// true when the address belongs to a currently protected low-RAM view.
+bool bus_low_ram_handle_fault(u8* fault_address);

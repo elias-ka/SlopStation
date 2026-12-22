@@ -18,13 +18,13 @@
 
 ## 4. Successor prediction and low-RAM chaining
 
-- [ ] 4.1 Add a second successor cache and a shared return-address stack with existing pc/liveness/generation validation; benchmark alternating call sites and verify differential JIT runs cover returns, jumps, map changes, and stale targets
-- [ ] 4.2 Implement adaptive low-RAM write tracking using protected low-RAM views where available, with dirty fallback to existing word-comparison revalidation; verify stable kernel helpers chain and actively written low RAM remains correct under `slopstation_test_cpu --jit on`
-- [ ] 4.3 Add a generated chain benchmark workload for low-RAM calls and verify no false execution from stale low-RAM code after a write
+- [x] 4.1 Add a second successor cache and a shared return-address stack with existing pc/liveness/generation validation; benchmark alternating call sites and verify differential JIT runs cover returns, jumps, map changes, and stale targets
+- [x] 4.2 Implement adaptive low-RAM write tracking using protected low-RAM views where available, with dirty fallback to existing word-comparison revalidation; verify stable kernel helpers chain and actively written low RAM remains correct under `slopstation_test_cpu --jit on`
+- [x] 4.3 Add a generated chain benchmark workload for low-RAM calls and verify no false execution from stale low-RAM code after a write
 
 ## 5. Invalidation list and deferred block-end state
 
-- [ ] 5.1 Add the arena-owned compiled-block list and iterate only compiled blocks on code-generation changes; verify selective retention/recompile behavior with a FlushCache workload and existing JIT tests
+- [x] 5.1 Add the arena-owned compiled-block list and iterate only compiled blocks on code-generation changes; verify selective retention/recompile behavior with a FlushCache workload and existing JIT tests
 - [ ] 5.2 Measure block-end pc/delay serialization; if material, defer publication to cold exits/returns while keeping all helper/watch/exception paths synchronized, then run the full differential and CPU/GPU suites
 - [ ] 5.3 Reject or document any deferred-publication variant that regresses or weakens invariants
 

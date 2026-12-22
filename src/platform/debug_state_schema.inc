@@ -2,7 +2,7 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x8D53A78D;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xC1675A3A;
 
 
 static DebugFieldDesc const debug_fields_Machine[] = {
@@ -90,6 +90,10 @@ static DebugFieldDesc const debug_fields_Bus[] = {
     {"fault", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, fault), sizeof(((Bus *)0)->fault), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"map_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, map_generation), sizeof(((Bus *)0)->map_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"code_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, code_generation), sizeof(((Bus *)0)->code_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"low_ram_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, low_ram_generation), sizeof(((Bus *)0)->low_ram_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"low_ram_protected", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, low_ram_protected), sizeof(((Bus *)0)->low_ram_protected), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"low_ram_dirty", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, low_ram_dirty), sizeof(((Bus *)0)->low_ram_dirty), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"cache", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Bus, cache), sizeof(((Bus *)0)->cache), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"immediate", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Bus, immediate), sizeof(((Bus *)0)->immediate), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_Bus = {"Bus", DebugSubsystem::Bus, debug_fields_Bus, (u32)countof(debug_fields_Bus), sizeof(Bus)};
@@ -105,6 +109,11 @@ static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"jit_map_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_map_generation), sizeof(((CodeCache *)0)->jit_map_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"jit_watch_pc", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, jit_watch_pc), sizeof(((CodeCache *)0)->jit_watch_pc), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"jit_watch_count", DebugValueType::I64, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_watch_count), sizeof(((CodeCache *)0)->jit_watch_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"jit_ras_top", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_ras_top), sizeof(((CodeCache *)0)->jit_ras_top), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"jit_ras_pc", DebugValueType::U32, DebugFieldKind::Array, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, jit_ras_pc), sizeof(((CodeCache *)0)->jit_ras_pc[0]), sizeof(((CodeCache *)0)->jit_ras_pc) / (sizeof(((CodeCache *)0)->jit_ras_pc[0])), 1, {16, 1}, nullptr, DebugSubsystem::Count},
+    {"jit_ras_block", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, jit_ras_block), sizeof(((CodeCache *)0)->jit_ras_block), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"compiled_blocks", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, compiled_blocks), sizeof(((CodeCache *)0)->compiled_blocks), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"compiled_count", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, compiled_count), sizeof(((CodeCache *)0)->compiled_count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"stats", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, stats), sizeof(((CodeCache *)0)->stats), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"block_pages", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, block_pages), sizeof(((CodeCache *)0)->block_pages), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"free_chunk", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, free_chunk), sizeof(((CodeCache *)0)->free_chunk), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},

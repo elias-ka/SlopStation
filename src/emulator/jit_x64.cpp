@@ -2112,6 +2112,14 @@ void emit_helper_call(JitEncoder& a, u32 index, JitRegCache* cache) {
   a.mov(JIT_CYCLES_REG, x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)));
 }
 
+static u32 block_call_return_pc(CachedBlock const* block) {
+  if (block == nullptr || (block->flags & BLOCK_FLAG_ENDS_CALL) == 0 ||
+      block->slot_index == BLOCK_NO_SLOT || block->slot_index == 0) {
+    return 0;
+  }
+  return block->pc + 4u * (u32)(block->slot_index - 1u) + 8u;
+}
+
 // Resolves the next compiled block for the tail jump. The generated code has
 // already checked the device boundary, deadline, and pending interrupt; this
 // path handles the watch list, fetch eligibility, cache lookup, and the hot
@@ -2119,7 +2127,9 @@ void emit_helper_call(JitEncoder& a, u32 index, JitRegCache* cache) {
 static void* chain_fail(CachedBlock* current) {
   if (current != nullptr) {
     current->jit_next_pc = 0;
+    current->jit_next_pc2 = 0;
     current->jit_next_block = nullptr;
+    current->jit_next_block2 = nullptr;
   }
   return nullptr;
 }
@@ -2158,8 +2168,29 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
     return chain_fail(current);
   }
   if (current != nullptr) {
-    current->jit_next_pc = cpu->pc;
-    current->jit_next_block = block;
+    if (current->jit_next_pc != cpu->pc ||
+        current->jit_next_block != block) {
+      current->jit_next_pc2 = current->jit_next_pc;
+      current->jit_next_block2 = current->jit_next_block;
+      current->jit_next_pc = cpu->pc;
+      current->jit_next_block = block;
+    }
+    if ((current->flags & BLOCK_FLAG_ENDS_CALL) != 0) {
+      // The call block's tail already pushed its return PC; retain the
+      // resolved return block beside it for the return fast path.
+      u32 const return_pc = block_call_return_pc(current);
+      u32 const idx =
+          (cache->jit_ras_top + JIT_RETURN_STACK_SLOTS - 1u) &
+          (JIT_RETURN_STACK_SLOTS - 1u);
+      if (cache->jit_ras_pc[idx] == return_pc && return_pc != 0) {
+        CachedBlock* return_block =
+            code_cache_lookup(cache, bus, return_pc, cache->jit_watch_pc,
+                              cache->jit_watch_count);
+        if (return_block != nullptr) {
+          cache->jit_ras_block[idx] = return_block;
+        }
+      }
+    }
   }
   return block->jit_chain_entry;
 }
@@ -2238,40 +2269,98 @@ static void emit_shared_return(JitEncoder& a) {
 
 static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
   asmjit::Label slow = a.new_label();
+  asmjit::Label try_slot0 = a.new_label();
+  asmjit::Label try_slot1 = a.new_label();
   a.cmp(JIT_CYCLES_REG, x86::r13);
   a.jae(return_label);
   a.cmp(x86::dword_ptr(x86::rbx, offsetof(Cpu, irq_pending)), asmjit::imm(0));
   a.jne(return_label);
 #if defined(_WIN32)
-  a.test(x86::r15, x86::r15);
+  x86::Gp const cache_reg = x86::r15;
+  a.test(cache_reg, cache_reg);
   a.jz(return_label);
-  a.cmp(x86::byte_ptr(x86::r15, offsetof(CodeCache, no_chain)), asmjit::imm(0));
+  a.cmp(x86::byte_ptr(cache_reg, offsetof(CodeCache, no_chain)),
+        asmjit::imm(0));
   a.jne(return_label);
 #else
-  a.mov(x86::r10, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
-  a.test(x86::r10, x86::r10);
+  x86::Gp const cache_reg = x86::r10;
+  a.mov(cache_reg, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
+  a.test(cache_reg, cache_reg);
   a.jz(return_label);
-  a.cmp(x86::byte_ptr(x86::r10, offsetof(CodeCache, no_chain)), asmjit::imm(0));
+  a.cmp(x86::byte_ptr(cache_reg, offsetof(CodeCache, no_chain)),
+        asmjit::imm(0));
   a.jne(return_label);
 #endif
-  a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
-  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)), x86::eax);
-  a.jne(slow);
-  a.mov(x86::rcx,
+
+  auto validate_candidate = [&](x86::Gp block, asmjit::Label fail) {
+    a.cmp(x86::dword_ptr(block, offsetof(CachedBlock, pc)), x86::esi);
+    a.jne(fail);
+    // Direct accesses bake mirror/BIOS immediates from compile time.
+    a.mov(x86::ecx,
+          x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
+    a.cmp(x86::dword_ptr(block, offsetof(CachedBlock, map_generation)),
+          x86::ecx);
+    a.jne(fail);
+    a.cmp(x86::byte_ptr(block, offsetof(CachedBlock, count)), asmjit::imm(0));
+    a.je(fail);
+    a.mov(x86::rax,
+          x86::qword_ptr(block, offsetof(CachedBlock, jit_chain_entry)));
+    a.test(x86::rax, x86::rax);
+    a.jz(fail);
+  };
+
+  a.mov(x86::esi, x86::dword_ptr(x86::rbx, offsetof(Cpu, pc)));
+
+  // A return block tries the shared return-address stack before the generic
+  // successor slots. The prediction is only a hint: pc, liveness, mapping and
+  // chain-entry checks still decide whether it may jump.
+  a.movzx(x86::ecx,
+          x86::byte_ptr(x86::r14, offsetof(CachedBlock, flags)));
+  a.test(x86::ecx, asmjit::imm(BLOCK_FLAG_ENDS_RETURN));
+  a.jz(try_slot0);
+  a.mov(x86::edx,
+        x86::dword_ptr(cache_reg, offsetof(CodeCache, jit_ras_top)));
+  a.sub(x86::edx, asmjit::imm(1));
+  a.and_(x86::edx, asmjit::imm(JIT_RETURN_STACK_SLOTS - 1u));
+  a.mov(x86::ecx, x86::edx);
+  a.shl(x86::ecx, asmjit::imm(2));
+  a.mov(x86::r11d,
+        x86::dword_ptr(cache_reg, x86::rcx, 0,
+                       (int32_t)offsetof(CodeCache, jit_ras_pc)));
+  a.cmp(x86::r11d, x86::esi);
+  a.jne(try_slot0);
+  a.mov(x86::ecx, x86::edx);
+  a.shl(x86::ecx, asmjit::imm(3));
+  a.mov(x86::r11,
+        x86::qword_ptr(cache_reg, x86::rcx, 0,
+                       (int32_t)offsetof(CodeCache, jit_ras_block)));
+  a.test(x86::r11, x86::r11);
+  a.jz(try_slot0);
+  validate_candidate(x86::r11, try_slot0);
+  a.mov(x86::dword_ptr(cache_reg, offsetof(CodeCache, jit_ras_top)),
+        x86::edx);
+  a.jmp(x86::rax);
+
+  a.bind(try_slot0);
+  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc)),
+        x86::esi);
+  a.jne(try_slot1);
+  a.mov(x86::r11,
         x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block)));
-  a.test(x86::rcx, x86::rcx);
-  a.jz(slow);
-  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, pc)), x86::eax);
+  a.test(x86::r11, x86::r11);
+  a.jz(try_slot1);
+  validate_candidate(x86::r11, try_slot1);
+  a.jmp(x86::rax);
+
+  a.bind(try_slot1);
+  a.cmp(x86::dword_ptr(x86::r14, offsetof(CachedBlock, jit_next_pc2)),
+        x86::esi);
   a.jne(slow);
-  // Direct accesses bake mirror/BIOS immediates from compile time.
-  a.mov(x86::eax, x86::dword_ptr(x86::rbp, offsetof(Bus, map_generation)));
-  a.cmp(x86::dword_ptr(x86::rcx, offsetof(CachedBlock, map_generation)),
-        x86::eax);
-  a.jne(slow);
-  a.mov(x86::rax,
-        x86::qword_ptr(x86::rcx, offsetof(CachedBlock, jit_chain_entry)));
-  a.test(x86::rax, x86::rax);
+  a.mov(x86::r11,
+        x86::qword_ptr(x86::r14, offsetof(CachedBlock, jit_next_block2)));
+  a.test(x86::r11, x86::r11);
   a.jz(slow);
+  validate_candidate(x86::r11, slow);
   a.jmp(x86::rax);
 
   a.bind(slow);
@@ -2336,6 +2425,40 @@ static JitSharedStubs const* jit_shared_stubs() {
     return &storage;
   }();
   return stubs;
+}
+
+static void emit_ras_push(JitEncoder& a, u32 return_pc) {
+  asmjit::Label skip = a.new_label();
+  asmjit::Label keep = a.new_label();
+#if defined(_WIN32)
+  a.mov(x86::r11, x86::r15);
+#else
+  a.mov(x86::r11, x86::qword_ptr(x86::rsp, JIT_CACHE_STACK_OFFSET));
+#endif
+  a.test(x86::r11, x86::r11);
+  a.jz(skip);
+  a.mov(x86::eax,
+        x86::dword_ptr(x86::r11, offsetof(CodeCache, jit_ras_top)));
+  a.mov(x86::edx, x86::eax);
+  a.shl(x86::edx, asmjit::imm(2));
+  a.mov(x86::ecx,
+        x86::dword_ptr(x86::r11, x86::rdx, 0,
+                       (int32_t)offsetof(CodeCache, jit_ras_pc)));
+  a.cmp(x86::ecx, asmjit::imm(return_pc));
+  a.je(keep);
+  a.mov(x86::dword_ptr(x86::r11, x86::rdx, 0,
+                       (int32_t)offsetof(CodeCache, jit_ras_pc)),
+        asmjit::imm(return_pc));
+  a.mov(x86::edx, x86::eax);
+  a.shl(x86::edx, asmjit::imm(3));
+  a.mov(x86::qword_ptr(x86::r11, x86::rdx, 0,
+                       (int32_t)offsetof(CodeCache, jit_ras_block)),
+        asmjit::imm(0));
+  a.bind(keep);
+  a.add(x86::eax, asmjit::imm(1));
+  a.and_(x86::eax, asmjit::imm(JIT_RETURN_STACK_SLOTS - 1u));
+  a.mov(x86::dword_ptr(x86::r11, offsetof(CodeCache, jit_ras_top)), x86::eax);
+  a.bind(skip);
 }
 
 void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
@@ -2487,6 +2610,13 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   // the architectural pc state.
   a.bind(emit->block_tail);
 
+  if ((block->flags & BLOCK_FLAG_ENDS_CALL) != 0) {
+    u32 const return_pc = block_call_return_pc(block);
+    if (return_pc != 0) {
+      emit_ras_push(a, return_pc);
+    }
+  }
+
   // Normal block end. Exception, device-store, delay-slot, and non-linear
   // exits already jump to the return path at their op; the block-end
   // normalization above establishes the architectural pc state. A block that
@@ -2621,6 +2751,17 @@ static u8* patch_callsite(JitContext* jit, JitSpan* span, JitCallsite* site,
 // Shared by the platform handlers. Returns the slot to resume at, or null when
 // the fault is not one of this machine's patched accesses.
 static u8* handle_fault(u8* host_pc, u8* fault_addr, bool write) {
+  // A store into protected low RAM is how the adaptive write tracker learns
+  // that the fast chain path is no longer safe. Unprotect and let the faulting
+  // store retry unchanged; no JIT callsite is patched.
+  if (write && !t_fault.in_handler) {
+    t_fault.in_handler = true;
+    bool const low_ram = bus_low_ram_handle_fault(fault_addr);
+    t_fault.in_handler = false;
+    if (low_ram) {
+      return host_pc;
+    }
+  }
   JitFaultState& state = t_fault;
   if (state.jit == nullptr || state.in_handler || state.base == nullptr ||
       state.size <= 0) {
@@ -2807,12 +2948,16 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
 
   // Publish the chain entry only after every allocation and capacity check
   // succeeds. A rejected block keeps a null chain entry so the generated
-  // code cannot jump into a released span. Low-RAM blocks are never chain
-  // targets: the C resolver must revalidate their words through the cache
-  // lookup before entering the root entry.
-  block->jit_chain_entry = (block->flags & BLOCK_FLAG_LOW_RAM) != 0
-                               ? nullptr
-                               : (u8*)span.rx() + emit.chain_offset;
+  // code cannot jump into a released span. Low-RAM blocks may chain while
+  // their window views are protected read-only; otherwise the C resolver
+  // must revalidate their words through the cache lookup first.
+  bool chain_entry_ok = true;
+  if ((block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+    chain_entry_ok = bus_low_ram_protect(bus);
+  }
+  block->jit_chain_entry = chain_entry_ok
+                               ? (u8*)span.rx() + emit.chain_offset
+                               : nullptr;
   block->jit_body_entry = (u8*)span.rx() + emit.chain_offset;
 
   u32 const site_start = jit->site_count;

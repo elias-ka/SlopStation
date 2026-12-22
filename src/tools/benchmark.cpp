@@ -1465,6 +1465,10 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   return ok;
 }
 
+static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
+                                     f64* out_seconds, u64* out_cycles,
+                                     u64* out_compiles, u64* out_patches);
+
 static bool run_jit_codegen(u64 budget) {
   f64 block_seconds = 0.0;
   f64 jit_seconds = 0.0;
@@ -1489,7 +1493,122 @@ static bool run_jit_codegen(u64 budget) {
                "compiles, {} patches)",
                jit_seconds, rate(jit_cycles, jit_seconds), jit_cycles,
                jit_compiles, jit_patches);
+  f64 low_block_seconds = 0.0;
+  f64 low_jit_seconds = 0.0;
+  u64 low_block_cycles = 0;
+  u64 low_jit_cycles = 0;
+  u64 low_block_compiles = 0;
+  u64 low_block_patches = 0;
+  u64 low_jit_compiles = 0;
+  u64 low_jit_patches = 0;
+  if (!run_low_ram_codegen_pass(budget, false, &low_block_seconds,
+                                &low_block_cycles, &low_block_compiles,
+                                &low_block_patches) ||
+      !run_low_ram_codegen_pass(budget, true, &low_jit_seconds,
+                                &low_jit_cycles, &low_jit_compiles,
+                                &low_jit_patches)) {
+    return false;
+  }
+  std::println("jit-codegen: lowram block {:.3f} s  {:.0f} cycles/s  ({} "
+               "cycles)",
+               low_block_seconds, rate(low_block_cycles, low_block_seconds),
+               low_block_cycles);
+  std::println("jit-codegen: lowram jit   {:.3f} s  {:.0f} cycles/s  ({} "
+               "cycles, {} compiles, {} patches)",
+               low_jit_seconds, rate(low_jit_cycles, low_jit_seconds),
+               low_jit_cycles, low_jit_compiles, low_jit_patches);
   return true;
+}
+
+static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
+                                     f64* out_seconds, u64* out_cycles,
+                                     u64* out_compiles, u64* out_patches) {
+  Arena* arena = arena_create(64 << 20);
+  DCHECK(arena);
+  DEFER({ arena_destroy(arena); });
+  Machine* machine = machine_create(arena, MachineConfig{});
+  DCHECK(machine);
+  DEFER({ machine_destroy(machine); });
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->enabled = true;
+  if (use_jit) {
+#if SLOP_ENABLE_JIT
+    if (!jit_host_supported()) {
+      std::println(stderr, "JIT is not available on this host");
+      return false;
+    }
+    cache->jit = jit_create(machine->persistent);
+    if (cache->jit == nullptr) {
+      std::println(stderr, "could not create the JIT backend");
+      return false;
+    }
+#else
+    std::println(stderr, "this build has no JIT backend");
+    return false;
+#endif
+  }
+
+  u32 const main_pc = 0x00180000u;
+  u32 const helper_pc = 0x00002000u;
+  bus_write32(bus, main_pc + 0, 0x25080001u); // addiu t0, t0, 1
+  bus_write32(bus, main_pc + 4,
+              0x0C000000u | ((helper_pc >> 2) & 0x03FFFFFFu)); // jal helper
+  bus_write32(bus, main_pc + 8, 0);
+  bus_write32(bus, main_pc + 12,
+              0x08000000u | ((main_pc >> 2) & 0x03FFFFFFu)); // j main
+  bus_write32(bus, main_pc + 16, 0);
+  bus_write32(bus, helper_pc + 0, 0x25290001u); // addiu t1, t1, 1
+  bus_write32(bus, helper_pc + 4, 0x03E00008u); // jr ra
+  bus_write32(bus, helper_pc + 8, 0);
+
+  Cpu* cpu = &machine->cpu;
+  auto reset_program = [&]() {
+    cpu_reset(cpu);
+    cpu->pc = main_pc;
+    cpu->next_pc = main_pc + 4;
+    cpu->current_pc = main_pc;
+    bus->fault = false;
+    bus->immediate = false;
+  };
+
+  reset_program();
+  u64 const start_ns = machine_profile_now_ns();
+  cpu_run_until(cpu, bus, cache, budget, {});
+  u64 const end_ns = machine_profile_now_ns();
+  *out_cycles = cpu->cycles_total;
+  *out_seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
+  *out_compiles = 0;
+  *out_patches = 0;
+#if SLOP_ENABLE_JIT
+  if (cache->jit != nullptr) {
+    *out_compiles = jit_compile_count(cache->jit);
+    *out_patches = jit_patch_count(cache->jit);
+  }
+#endif
+
+  bool stable_ok = true;
+  if (use_jit) {
+    CachedBlock* helper =
+        code_cache_lookup(cache, bus, helper_pc, nullptr, 0);
+    stable_ok = bus->low_ram_protected && !bus->low_ram_dirty &&
+                helper != nullptr && helper->jit_chain_entry != nullptr;
+  }
+
+  // Patch the low-RAM helper to overwrite t1 with a large constant. If stale
+  // code survived the write, the second run would increment t1 instead.
+  bus_write32(bus, helper_pc, 0x3C091234u); // lui t1, 0x1234
+  reset_program();
+  cpu_run_until(cpu, bus, cache, 4000, {});
+  bool const patched_ok = cpu->gpr[8] != 0 && cpu->gpr[9] == 0x12340000u;
+  if (!stable_ok || !patched_ok) {
+    std::println(stderr,
+                 "low-RAM codegen check failed: stable={} patched={} "
+                 "protected={} dirty={} t0={} t1={:08x}",
+                 stable_ok, patched_ok, bus->low_ram_protected,
+                 bus->low_ram_dirty, cpu->gpr[8], cpu->gpr[9]);
+  }
+  return stable_ok && patched_ok;
 }
 
 // Direct GP0 command writes from JIT-compiled guest code. The loop writes

@@ -3777,6 +3777,107 @@ static void test_jit_block_differential() {
   arena_destroy(arena);
 }
 
+static void test_jit_two_way_chain_differential() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "two-way chain JIT created");
+
+  u32 const base = 0x00190000u;
+  u32 const func = base + 0x100u;
+  u32 const exit_pc = base + 0x200u;
+  u32 pos = base;
+  auto emit = [&](u32 word) {
+    bus_write32(bus, pos, word);
+    pos += 4;
+  };
+  emit(encode_i(0x09, 8, 8, 1));  // addiu t0, t0, 1
+  emit(encode_i(0x09, 0, 9, 50)); // addiu t1, zero, 50
+  u32 const call1 = pos;
+  emit(encode_j(0x03, func)); // jal func
+  emit(0);
+  u32 const call2 = pos;
+  emit(encode_j(0x03, func)); // jal func
+  emit(0);
+  emit(encode_r(8, 9, 10, 0, 0x2A)); // slt t2, t0, t1
+  u32 const branch_pc = pos;
+  u32 const loop = base;
+  emit(encode_i(0x05, 10, 0,
+                ((loop - (branch_pc + 4u)) >> 2) & 0xFFFFu)); // bne t2,zero
+  emit(0);
+  emit(encode_j(0x02, exit_pc)); // j exit
+  emit(0);
+
+  bus_write32(bus, func + 0, encode_i(0x09, 16, 16, 1)); // addiu s0, s0, 1
+  bus_write32(bus, func + 4, encode_r(31, 0, 0, 0, 0x08)); // jr ra
+  bus_write32(bus, func + 8, 0);
+  bus_write32(bus, exit_pc + 0, encode_j(0x02, exit_pc));
+  bus_write32(bus, exit_pc + 4, 0);
+
+  u32 watch_pc = exit_pc;
+  CpuWatch watch{&watch_pc, 1, nullptr};
+  auto run_jit_to_watch = [&]() {
+    reset_cpu_for_program(machine, base);
+    CpuRunStop stop =
+        cpu_run_until(&machine->cpu, bus, cache, 4'000'000, watch);
+    check(stop == CpuRunStop::WatchPc, "two-way chain reaches watch");
+    return (Cpu)machine->cpu;
+  };
+  auto run_steps_to_watch = [&]() {
+    reset_cpu_for_program(machine, base);
+    u32 guard = 0;
+    while (machine->cpu.pc != exit_pc && guard++ < 200000) {
+      cpu_step(&machine->cpu, bus);
+    }
+    check(machine->cpu.pc == exit_pc, "two-way reference reaches watch");
+    return (Cpu)machine->cpu;
+  };
+
+  Cpu jit_cpu = run_jit_to_watch();
+  CachedBlock* func_block = code_cache_lookup(cache, bus, func, nullptr, 0);
+  check(func_block != nullptr, "two-way function block cached");
+  u32 const ret1 = call1 + 8u;
+  u32 const ret2 = call2 + 8u;
+  bool const pair_matches =
+      (func_block->jit_next_pc == ret1 && func_block->jit_next_pc2 == ret2) ||
+      (func_block->jit_next_pc == ret2 && func_block->jit_next_pc2 == ret1);
+  check(pair_matches && func_block->jit_next_block != nullptr &&
+            func_block->jit_next_block2 != nullptr,
+        "two-way successor cache retained both call sites");
+  Cpu ref_cpu = run_steps_to_watch();
+  check_cpu_same(&jit_cpu, &ref_cpu, "two-way chain matches single-step");
+  check(jit_cpu.gpr[16] == 100u, "two-way chain calls both sites");
+
+  // Patching the function changes its words and advances the code
+  // generation; a stale cached successor must not execute old code.
+  bus_write32(bus, func + 0, encode_i(0x09, 16, 16, 2)); // addiu s0, s0, 2
+  bus->code_generation++;
+  Cpu patched_jit = run_jit_to_watch();
+  Cpu patched_ref = run_steps_to_watch();
+  check_cpu_same(&patched_jit, &patched_ref,
+                 "patched two-way target matches single-step");
+  check(patched_jit.gpr[16] == 200u,
+        "two-way chain executes patched function");
+
+  // A mapping change clears successor links and the shared return stack.
+  bus_set_ram_mirror_size(bus, BUS_RAM_SIZE);
+  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total, {});
+  check(func_block->jit_next_pc == 0 && func_block->jit_next_pc2 == 0 &&
+            func_block->jit_next_block == nullptr &&
+            func_block->jit_next_block2 == nullptr &&
+            cache->jit_ras_top == 0,
+        "mapping change clears successor and return caches");
+
+  Cpu mapped_jit = run_jit_to_watch();
+  Cpu mapped_ref = run_steps_to_watch();
+  check_cpu_same(&mapped_jit, &mapped_ref,
+                 "mapped two-way chain matches single-step");
+
+  arena_destroy(arena);
+}
+
 static void test_jit_chain_differential() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -4478,6 +4579,205 @@ static void test_low_ram_block_invalidation() {
   check_jit_block(machine, patched_jit, pc, "patched low RAM JIT matches");
   check(machine->cpu.gpr[8] == 9u, "patched low RAM JIT executes new word");
 #endif
+
+  arena_destroy(arena);
+}
+
+static void test_jit_low_ram_tracking() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "low-RAM tracking JIT created");
+  check(bus->window != nullptr && bus->fastmem_base != nullptr,
+        "low-RAM tracking requires the guest window");
+
+  u32 const main_pc = 0x00190000u;
+  u32 const helper_pc = 0x00002000u;
+  u32 const exit_pc = main_pc + 0x80u;
+  u32 pos = main_pc;
+  auto emit = [&](u32 word) {
+    bus_write32(bus, pos, word);
+    pos += 4;
+  };
+  u32 const loop = pos;
+  emit(encode_i(0x09, 8, 8, 1));  // addiu t0, t0, 1
+  emit(encode_i(0x09, 0, 9, 20)); // addiu t1, zero, 20
+  emit(encode_j(0x03, helper_pc)); // jal helper
+  emit(0);
+  emit(encode_r(8, 9, 10, 0, 0x2A)); // slt t2, t0, t1
+  u32 const branch_pc = pos;
+  emit(encode_i(0x05, 10, 0,
+                ((loop - (branch_pc + 4u)) >> 2) & 0xFFFFu)); // bne
+  emit(0);
+  emit(encode_j(0x02, exit_pc));
+  emit(0);
+  bus_write32(bus, helper_pc + 0, encode_i(0x09, 16, 16, 1)); // addiu s0,s0,1
+  bus_write32(bus, helper_pc + 4, encode_r(31, 0, 0, 0, 0x08)); // jr ra
+  bus_write32(bus, helper_pc + 8, 0);
+  bus_write32(bus, exit_pc + 0, encode_j(0x02, exit_pc));
+  bus_write32(bus, exit_pc + 4, 0);
+  check(bus_fetch_is_low_ram(bus, helper_pc), "helper is low RAM");
+
+  u32 watch_pc = exit_pc;
+  CpuWatch watch{&watch_pc, 1, nullptr};
+  auto run_jit = [&]() {
+    reset_cpu_for_program(machine, main_pc);
+    CpuRunStop stop =
+        cpu_run_until(&machine->cpu, bus, cache, 5'000'000, watch);
+    check(stop == CpuRunStop::WatchPc, "low-RAM run reaches watch");
+    return (Cpu)machine->cpu;
+  };
+  auto run_steps = [&]() {
+    reset_cpu_for_program(machine, main_pc);
+    u32 guard = 0;
+    while (machine->cpu.pc != exit_pc && guard++ < 200000) {
+      cpu_step(&machine->cpu, bus);
+    }
+    check(machine->cpu.pc == exit_pc, "low-RAM reference reaches watch");
+    return (Cpu)machine->cpu;
+  };
+
+  Cpu jit_cpu = run_jit();
+  check(bus->low_ram_protected && !bus->low_ram_dirty,
+        "stable low RAM becomes protected");
+  CachedBlock* helper =
+      code_cache_lookup(cache, bus, helper_pc, nullptr, 0);
+  check(helper != nullptr && (helper->flags & BLOCK_FLAG_LOW_RAM) != 0,
+        "low-RAM helper cached");
+  check(helper->jit_entry != nullptr && helper->jit_chain_entry != nullptr,
+        "protected low-RAM helper is chainable");
+  Cpu ref_cpu = run_steps();
+  check_cpu_same(&jit_cpu, &ref_cpu, "stable low-RAM chain matches steps");
+  check(jit_cpu.gpr[16] == 20u, "stable low-RAM helper ran");
+
+  // A direct low-RAM patch faults through the protected view, drops the
+  // chain entry, and retains word-comparison validation while dirty.
+  u32 const generation = bus->low_ram_generation;
+  bus_write32(bus, helper_pc + 0, encode_i(0x09, 16, 16, 5)); // addiu s0,s0,5
+  check(!bus->low_ram_protected && bus->low_ram_dirty &&
+            bus->low_ram_generation == generation + 1,
+        "low-RAM patch drops protection and marks dirty");
+  check(helper->jit_chain_entry == nullptr,
+        "low-RAM patch clears chain entry");
+  Cpu patched_jit = run_jit();
+  Cpu patched_ref = run_steps();
+  check_cpu_same(&patched_jit, &patched_ref,
+                 "dirty low-RAM helper matches steps");
+  check(patched_jit.gpr[16] == 100u,
+        "dirty low-RAM lookup sees patched word");
+
+  // A mapping change is a re-protection point: invalidated code compiles
+  // again with protected low-RAM views.
+  bus_set_ram_mirror_size(bus, BUS_RAM_SIZE);
+  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total, {});
+  CachedBlock* reprotected =
+      code_cache_lookup(cache, bus, helper_pc, nullptr, 0);
+  check(reprotected != nullptr &&
+            code_cache_compile_jit(cache, bus, reprotected),
+        "low-RAM helper recompiles after map change");
+  check(bus->low_ram_protected && !bus->low_ram_dirty &&
+            reprotected->jit_chain_entry != nullptr,
+        "map change re-enables low-RAM protection");
+
+  // A JIT fastmem store into protected low RAM takes the same fault path and
+  // is not mispatched as a checked-memory stub.
+  u32 const writer_pc = 0x001A0000u;
+  u32 const data_addr = 0x00003000u;
+  pos = writer_pc;
+  emit(encode_i(0x0D, 0, 10, data_addr));       // ori t2, zero, 0x3000
+  emit(encode_i(0x09, 0, 11, 0x77));            // addiu t3, zero, 0x77
+  emit(encode_i(0x2B, 10, 11, 0));              // sw t3, 0(t2)
+  emit(encode_j(0x02, writer_pc));
+  emit(0);
+  CachedBlock* writer_block =
+      code_cache_lookup(cache, bus, writer_pc, nullptr, 0);
+  check(writer_block != nullptr &&
+            code_cache_compile_jit(cache, bus, writer_block),
+        "low-RAM writer block compiled");
+  reset_cpu_for_program(machine, writer_pc);
+  cache->jit->bind(cache->jit->ctx, bus);
+  u32 const jit_cycles = ((u32 (*)(Cpu*, Bus*, CodeCache*, u64))
+                              writer_block->jit_entry)(
+      &machine->cpu, bus, cache, 0);
+  cache->jit->unbind(cache->jit->ctx);
+  Cpu const writer_cpu = machine->cpu;
+  u32 const stored = bus_read32(bus, data_addr);
+  check(!bus->low_ram_protected && bus->low_ram_dirty &&
+            bus->low_ram_generation >= generation + 2 &&
+            stored == 0x77u && writer_cpu.gpr[11] == 0x77u,
+        "JIT fastmem low-RAM store completes after protecting fault");
+  check(reprotected->jit_chain_entry == nullptr,
+        "low-RAM write clears compiled chain entries");
+  bus_write32(bus, data_addr, 0);
+  reset_cpu_for_program(machine, writer_pc);
+  u32 const ref_cycles =
+      cpu_run_block(&machine->cpu, bus, writer_block);
+  check_cpu_same(&writer_cpu, &machine->cpu,
+                 "low-RAM writer matches interpreter");
+  check(jit_cycles == ref_cycles, "low-RAM writer cycles match");
+  check(bus_read32(bus, data_addr) == 0x77u, "writer reference store");
+
+  arena_destroy(arena);
+}
+
+static void test_jit_compiled_block_list_flush() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  cache->jit = jit_create(machine->persistent);
+  check(cache->jit != nullptr, "compiled-list JIT created");
+  cpu_run_until(&machine->cpu, bus, cache, 0, {});
+
+  u32 const pc_a = 0x001B0000u;
+  u32 const pc_b = 0x001B0040u;
+  for (u32 pc : {pc_a, pc_b}) {
+    bus_write32(bus, pc + 0, encode_i(0x09, 8, 8, 1)); // addiu t0,t0,1
+    bus_write32(bus, pc + 4, encode_j(0x02, pc));
+    bus_write32(bus, pc + 8, 0);
+  }
+  CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(block_a != nullptr && block_b != nullptr &&
+            code_cache_compile_jit(cache, bus, block_a) &&
+            code_cache_compile_jit(cache, bus, block_b),
+        "compiled-list initial blocks compiled");
+  check(cache->compiled_count == 2,
+        "compiled list tracks initial compiled blocks");
+  check(block_a->compiled_index != BLOCK_NO_INDEX &&
+            block_b->compiled_index != BLOCK_NO_INDEX,
+        "compiled blocks have list positions");
+  void* const b_entry = block_b->jit_entry;
+
+  bus_write32(bus, 0xFFFE0130u, 0); // guest FlushCache
+  bus->immediate = false;
+  cpu_run_until(&machine->cpu, bus, cache, 0, {});
+  check(cache->compiled_count == 2 && block_a->jit_entry != nullptr &&
+            block_b->jit_entry != nullptr,
+        "FlushCache retains unchanged compiled blocks");
+
+  bus_write32(bus, pc_a, encode_i(0x09, 8, 8, 2));
+  bus->code_generation++;
+  cpu_run_until(&machine->cpu, bus, cache, 0, {});
+  check(cache->compiled_count == 1 && block_a->jit_entry == nullptr &&
+            block_a->compiled_index == BLOCK_NO_INDEX &&
+            block_b->jit_entry == b_entry &&
+            block_b->compiled_index < cache->compiled_count,
+        "compiled list removes only invalidated block");
+
+  check(code_cache_lookup(cache, bus, pc_a, nullptr, 0) != nullptr &&
+            code_cache_compile_jit(cache, bus, block_a),
+        "invalidated block recompiles");
+  check(cache->compiled_count == 2,
+        "recompiled block rejoins compiled list");
+
+  bus_set_ram_mirror_size(bus, BUS_RAM_SIZE);
+  cpu_run_until(&machine->cpu, bus, cache, 0, {});
+  check(cache->compiled_count == 0 && block_a->jit_entry == nullptr &&
+            block_b->jit_entry == nullptr,
+        "mapping change clears compiled list");
 
   arena_destroy(arena);
 }
@@ -10437,6 +10737,7 @@ int main() {
   test_jit_overflow_differential();
   test_jit_block_differential();
   test_jit_chain_differential();
+  test_jit_two_way_chain_differential();
   test_jit_helper_chain_differential();
   test_jit_muldiv_differential();
   test_jit_cop0_differential();
@@ -10444,6 +10745,8 @@ int main() {
   test_bios_block_differential();
 #endif
   test_low_ram_block_invalidation();
+  test_jit_low_ram_tracking();
+  test_jit_compiled_block_list_flush();
   test_cpu_state_differential();
   test_load_delay_modes();
   test_block_entry_interrupt_epc();

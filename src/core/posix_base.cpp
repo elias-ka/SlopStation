@@ -4,6 +4,7 @@
 
 #include <arpa/inet.h>
 #include <cstdio>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/mman.h>
@@ -377,6 +378,83 @@ bool os_file_replace(Str from, Str to) {
     return false;
   }
   return std::rename(from_text, to_text) == 0;
+}
+
+static bool posix_skip_dir_entry(char const* name) {
+  return std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0;
+}
+
+static bool posix_regular_file(char const* dir, char const* name) {
+  char full[4096];
+  int written = std::snprintf(full, sizeof(full), "%s/%s", dir, name);
+  if (written <= 0 || written >= (int)sizeof(full)) {
+    return false;
+  }
+  struct stat info;
+  return stat(full, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+bool os_list_files(Arena* arena, Str directory, Str** out_names,
+                   u32* out_count) {
+  if (!out_names || !out_count) {
+    return false;
+  }
+  *out_names = nullptr;
+  *out_count = 0;
+  if (!arena || directory.len <= 0) {
+    return false;
+  }
+
+  char dir[4096];
+  if (!posix_path(directory, dir, 4096)) {
+    return false;
+  }
+
+  DIR* stream = opendir(dir);
+  if (!stream) {
+    return false;
+  }
+  u32 count = 0;
+  for (;;) {
+    dirent* entry = readdir(stream);
+    if (!entry) {
+      break;
+    }
+    if (posix_skip_dir_entry(entry->d_name) ||
+        !posix_regular_file(dir, entry->d_name)) {
+      continue;
+    }
+    count++;
+  }
+  closedir(stream);
+  if (count == 0) {
+    return true;
+  }
+
+  Str* names = push_array(arena, Str, count);
+  stream = opendir(dir);
+  if (!stream) {
+    return false;
+  }
+  u32 index = 0;
+  for (;;) {
+    dirent* entry = readdir(stream);
+    if (!entry) {
+      break;
+    }
+    if (posix_skip_dir_entry(entry->d_name) ||
+        !posix_regular_file(dir, entry->d_name) || index >= count) {
+      continue;
+    }
+    iz len = (iz)std::strlen(entry->d_name);
+    char* text = push_array(arena, char, len);
+    mem_copy(text, entry->d_name, len);
+    names[index++] = {text, len};
+  }
+  closedir(stream);
+  *out_names = names;
+  *out_count = index;
+  return true;
 }
 
 bool os_file_size(Str path, u64* out) {

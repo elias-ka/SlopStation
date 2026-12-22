@@ -504,3 +504,95 @@ bool os_file_size(Str path, u64* out) {
   *out = ((u64)data.nFileSizeHigh << 32) | (u64)data.nFileSizeLow;
   return true;
 }
+
+static bool win32_skip_dir_entry(wchar_t const* name) {
+  return (name[0] == L'.' && name[1] == L'\0') ||
+         (name[0] == L'.' && name[1] == L'.' && name[2] == L'\0');
+}
+
+bool os_list_files(Arena* arena, Str directory, Str** out_names,
+                   u32* out_count) {
+  if (!out_names || !out_count) {
+    return false;
+  }
+  *out_names = nullptr;
+  *out_count = 0;
+  if (!arena || directory.len <= 0) {
+    return false;
+  }
+
+  wchar_t wide_dir[4096];
+  if (!win32_wide_path(directory, wide_dir, 4096)) {
+    return false;
+  }
+  iz dir_len = 0;
+  while (wide_dir[dir_len] != L'\0') {
+    dir_len++;
+  }
+  if (dir_len > 0 &&
+      (wide_dir[dir_len - 1] == L'\\' || wide_dir[dir_len - 1] == L'/')) {
+    dir_len--;
+  }
+  if (dir_len + 3 >= 4096) {
+    return false;
+  }
+  wchar_t pattern[4096];
+  mem_copy(pattern, wide_dir, dir_len * (iz)sizeof(wchar_t));
+  pattern[dir_len] = L'\\';
+  pattern[dir_len + 1] = L'*';
+  pattern[dir_len + 2] = L'\0';
+
+  WIN32_FIND_DATAW data;
+  HANDLE find = FindFirstFileW(pattern, &data);
+  if (find == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES;
+  }
+
+  u32 count = 0;
+  bool ok = true;
+  for (;;) {
+    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        !win32_skip_dir_entry(data.cFileName)) {
+      count++;
+    }
+    if (!FindNextFileW(find, &data)) {
+      if (GetLastError() != ERROR_NO_MORE_FILES) {
+        ok = false;
+      }
+      break;
+    }
+  }
+  FindClose(find);
+  if (!ok || count == 0) {
+    return ok;
+  }
+
+  Str* names = push_array(arena, Str, count);
+  find = FindFirstFileW(pattern, &data);
+  if (find == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  u32 index = 0;
+  for (;;) {
+    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        !win32_skip_dir_entry(data.cFileName) && index < count) {
+      int bytes = WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, nullptr,
+                                      0, nullptr, nullptr);
+      if (bytes > 0) {
+        char* text = push_array(arena, char, (iz)bytes);
+        if (WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, text, bytes,
+                                nullptr, nullptr)) {
+          names[index++] = {text, (iz)bytes - 1};
+        }
+      }
+    }
+    if (!FindNextFileW(find, &data)) {
+      break;
+    }
+  }
+  FindClose(find);
+  *out_names = names;
+  *out_count = index;
+  return true;
+}

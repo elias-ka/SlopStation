@@ -549,6 +549,13 @@ inline char* str_to_cstr(Arena* a, Str s) {
 // Size of a file in bytes.
 [[nodiscard]] bool os_file_size(Str path, u64* out);
 
+// Lists regular files directly inside `directory` as bare UTF-8 names.
+// The name array and name bytes live in `arena`; `.`, `..`, and
+// subdirectories are skipped. Returns false when the directory cannot be
+// opened.
+[[nodiscard]] bool os_list_files(Arena* arena, Str directory, Str** out_names,
+                                 u32* out_count);
+
 // Read-only file mapping for large media such as disc images. The mapping is
 // not arena memory and must be released with file_unmap.
 struct FileMap {

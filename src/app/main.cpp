@@ -1,4 +1,5 @@
 #include "base.h"
+#include "bios_scan.h"
 #include "bus.h"
 #include "frontend_sdl.h"
 #include "gpu.h"
@@ -55,6 +56,7 @@ struct App {
   UiMedia media{};
   UiCommand commands{};
   RecentMedia recent{};
+  BiosFileList local_bios{};
   Str settings_path{};
   bool settings_dirty{};
   bool settings_failed{};
@@ -575,6 +577,12 @@ static void app_apply_commands(App* app) {
                                                    : MediaKind::Disc,
                   path);
   }
+  if (command.choose_local_bios >= 0 &&
+      (u32)command.choose_local_bios < app->local_bios.count) {
+    app_set_media(
+        app, MediaKind::Bios,
+        app->local_bios.entries[command.choose_local_bios].path);
+  }
   if (command.controller_assign) {
     app_assign_controller(app, command.controller_assign_port,
                           command.controller_assign_device,
@@ -629,6 +637,7 @@ static void window_draw_ui(void* ctx) {
       .media = app->media,
       .options = &app->options,
       .recent = &app->recent,
+      .local_bios = &app->local_bios,
       .controllers = &controllers,
       .settings_locked = app->state != AppState::Launcher,
   };
@@ -758,6 +767,7 @@ int main(int argc, char** argv) {
   }
 
   app.ui = ui_create(arena);
+  bios_find_beside_executable(arena, &app.local_bios);
   frontend_set_ui(app.frontend, window_draw_ui, &app);
   frontend_set_drop_handler(app.frontend, app_dropped_file, &app);
   frontend_audio_stats_enable(app.frontend, options.audio_stats);

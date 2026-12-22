@@ -506,6 +506,27 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
     ImGui::EndTable();
   }
 
+  BiosFileList const* local_bios = model.local_bios;
+  if (local_bios && local_bios->count > 0) {
+    ImGui::Spacing();
+    ImGui::SeparatorText("BIOS beside executable");
+    for (u32 i = 0; i < local_bios->count; i++) {
+      BiosFile const& entry = local_bios->entries[i];
+      ImGui::PushID((int)i);
+      char label[1024];
+      std::snprintf(label, sizeof(label), "%.*s", (int)entry.name.len,
+                    entry.name.data);
+      bool selected = str_compare(media.bios, entry.path) == 0;
+      if (ImGui::Selectable(label, selected)) {
+        command->choose_local_bios = (s32)i;
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%.*s", (int)entry.path.len, entry.path.data);
+      }
+      ImGui::PopID();
+    }
+  }
+
   if (media.status.len > 0) {
     ImGui::Spacing();
     ImGui::TextUnformatted(media.status.data,

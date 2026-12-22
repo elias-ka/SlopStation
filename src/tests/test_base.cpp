@@ -1,5 +1,6 @@
 #include "agent_protocol.h"
 #include "base.h"
+#include "bios_scan.h"
 #include "bit_field.h"
 #include "debug_server.h"
 #include "debug_state.h"
@@ -493,6 +494,66 @@ static void test_settings_fast_boot() {
   check(warnings.len > 0, "damaged fast boot value warns");
 
   std::remove(str_to_cstr(arena, path));
+  arena_destroy(arena);
+}
+
+static void test_bios_scan_directory() {
+  Arena* arena = arena_create(16 << 20);
+  Str a_path = "slopstation_test_bios_a.bin";
+  Str b_path = "slopstation_test_bios_b.bin";
+  Str small_path = "slopstation_test_bios_small.bin";
+  u8* data = push_array(arena, u8, BUS_BIOS_SIZE);
+  mem_zero(data, BUS_BIOS_SIZE);
+  check(file_write(a_path, data, BUS_BIOS_SIZE), "512 KiB BIOS a written");
+  check(file_write(b_path, data, BUS_BIOS_SIZE), "512 KiB BIOS b written");
+  check(file_write(small_path, data, 16), "small non-BIOS written");
+
+  BiosFileList list{};
+  bios_find_in_directory(arena, ".", &list);
+  bool found_a = false;
+  bool found_b = false;
+  bool found_small = false;
+  for (u32 i = 0; i < list.count; i++) {
+    BiosFile const& entry = list.entries[i];
+    check(file_exists(entry.path), "found BIOS path exists");
+    if (str_compare(entry.name, a_path) == 0) {
+      found_a = true;
+    } else if (str_compare(entry.name, b_path) == 0) {
+      found_b = true;
+    } else if (str_compare(entry.name, small_path) == 0) {
+      found_small = true;
+    }
+    if (i > 0) {
+      check(str_compare(list.entries[i - 1].name, entry.name) <= 0,
+            "BIOS candidates sorted by name");
+    }
+  }
+  check(found_a && found_b, "512 KiB files found beside the directory scan");
+  check(!found_small, "non-512 KiB file ignored");
+
+  Str exe_dir;
+  if (os_executable_dir(arena, &exe_dir)) {
+    Str beside_name = "slopstation_test_beside_bios.bin";
+    Str beside = str_join(arena, exe_dir, beside_name);
+    check(file_write(beside, data, BUS_BIOS_SIZE),
+          "512 KiB BIOS beside executable written");
+    BiosFileList beside_list{};
+    bios_find_beside_executable(arena, &beside_list);
+    bool found_beside = false;
+    for (u32 i = 0; i < beside_list.count; i++) {
+      if (str_compare(beside_list.entries[i].name, beside_name) == 0) {
+        found_beside = true;
+        check(file_exists(beside_list.entries[i].path),
+              "beside-executable BIOS path exists");
+      }
+    }
+    check(found_beside, "512 KiB file beside executable found");
+    std::remove(str_to_cstr(arena, beside));
+  }
+
+  std::remove(str_to_cstr(arena, a_path));
+  std::remove(str_to_cstr(arena, b_path));
+  std::remove(str_to_cstr(arena, small_path));
   arena_destroy(arena);
 }
 
@@ -9387,6 +9448,7 @@ int main() {
   test_sideload_mirror_window();
   test_settings_vsync();
   test_settings_fast_boot();
+  test_bios_scan_directory();
   test_fast_boot_options();
   test_machine_lifetime();
   test_bus_cycles();

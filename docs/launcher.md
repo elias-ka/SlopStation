@@ -7,6 +7,12 @@ Started with `--cd` or `--exe` it boots straight away and the menu bar drives
 the running game. `slopstation_cli` is the headless emulator; it never reads or writes
 the settings file.
 
+BIOS images placed in the same directory as `slopstation.exe` are found at
+startup and listed in the launcher under `BIOS beside executable`. Only regular
+files of 512 KiB are listed; selecting one fills the BIOS row and is remembered
+like a file-dialog selection. A removed or empty BIOS row stays empty on the
+next run until one is selected.
+
 Disc and executable are alternative boot sources in the launcher: selecting
 one clears the other, because a host PS-EXE sideloads at the BIOS hook and
 overrides the disc boot, so only one of them can be what Boot starts. Each

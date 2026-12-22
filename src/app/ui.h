@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base.h"
+#include "bios_scan.h"
 #include "options.h"
 #include "settings.h"
 
@@ -49,6 +50,7 @@ struct UiModel {
   UiMedia media;
   Options* options;
   RecentMedia* recent;
+  BiosFileList const* local_bios;
   UiControllers const* controllers;
   bool settings_locked; // a machine is running: boot-time settings wait
 };
@@ -71,6 +73,7 @@ struct UiCommand {
   bool open_card0 = false;
   bool open_card1 = false;
   s32 open_recent = -1;
+  s32 choose_local_bios = -1;
   bool settings_changed = false;
   s32 window_scale_request =
       -1; // one-shot resize: 0 = fit desktop, 1..8 = whole multiples

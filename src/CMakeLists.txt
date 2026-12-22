@@ -159,6 +159,8 @@ endif()
 add_library(slopstation_host STATIC
     "platform/agent_protocol.h"
     "platform/agent_protocol.cpp"
+    "platform/bios_scan.h"
+    "platform/bios_scan.cpp"
     "platform/debug_server.h"
     "platform/debug_server.cpp"
     "platform/debug_state.h"

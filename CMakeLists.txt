@@ -1,6 +1,22 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.30...4.4)
 
-project(slopstation VERSION 0.1.4 LANGUAGES C CXX)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  message(FATAL_ERROR
+    "In-source builds are not supported. "
+    "Please create a separate build directory."
+  )
+endif()
+
+project(slopstation
+  VERSION 0.1.4
+  DESCRIPTION "PlayStation 1 emulator"
+  HOMEPAGE_URL "https://github.com/elias-ka/SlopStation"
+  LANGUAGES C CXX
+)
+
+if(WIN32)
+  enable_language(RC)
+endif()
 
 # The version a binary reports. A release build passes the tag in as
 # SLOPSTATION_VERSION ("v0.1.0" or "0.1.0"); a plain tree derives its
@@ -14,7 +30,7 @@ if(SLOPSTATION_VERSION STREQUAL "")
   if(SLOPSTATION_GIT_EXECUTABLE)
     execute_process(
       COMMAND "${SLOPSTATION_GIT_EXECUTABLE}" describe --tags --long --always
-      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
       OUTPUT_VARIABLE SLOPSTATION_GIT_DESCRIBE
       OUTPUT_STRIP_TRAILING_WHITESPACE
       ERROR_QUIET
@@ -32,22 +48,10 @@ else()
     message(FATAL_ERROR "SLOPSTATION_VERSION '${SLOPSTATION_VERSION}' has unsupported characters")
   endif()
 endif()
-file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/slopstation")
-configure_file(src/version.h.in "${CMAKE_BINARY_DIR}/generated/slopstation/version.h" @ONLY)
+file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/generated/slopstation")
+configure_file(src/version.h.in "${PROJECT_BINARY_DIR}/generated/slopstation/version.h" @ONLY)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
-  message(
-      FATAL_ERROR
-      "In-source builds are not supported."
-      "Please create a separate build directory."
-  )
-endif()
-
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 
 include(CTest)
 

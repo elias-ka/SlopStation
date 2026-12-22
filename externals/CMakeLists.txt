@@ -7,7 +7,7 @@ set_directory_properties(PROPERTIES
 )
 
 if(MSVC)
-  add_definitions(-D_CRT_SECURE_NO_WARNINGS)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 endif()
 
 # Logging is part of the core library, so it is fetched in every configuration.
@@ -28,9 +28,9 @@ CPMAddPackage(
 
 if(SLOPSTATION_BUILD_SDL)
   CPMAddPackage(
-  	NAME SDL3
-  	GIT_REPOSITORY https://github.com/libsdl-org/SDL
-  	GIT_TAG 	     release-3.4.20
+    NAME SDL3
+    GIT_REPOSITORY https://github.com/libsdl-org/SDL
+    GIT_TAG release-3.4.20
     OPTIONS
       "SYSTEM ON"
   )
@@ -42,7 +42,7 @@ if(SLOPSTATION_BUILD_SDL)
     NAME imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui
     GIT_TAG v1.92.9b
-    DOWNLOAD_ONLY YES
+    DOWNLOAD_ONLY ON
   )
 
   add_library(imgui STATIC
@@ -53,6 +53,8 @@ if(SLOPSTATION_BUILD_SDL)
     "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp"
   )
+  target_compile_features(imgui PRIVATE cxx_std_17)
+  set_target_properties(imgui PROPERTIES CXX_EXTENSIONS OFF)
   target_include_directories(imgui SYSTEM PUBLIC
     "${imgui_SOURCE_DIR}"
     "${imgui_SOURCE_DIR}/backends"
@@ -81,4 +83,4 @@ if(SLOPSTATION_BUILD_JIT)
 endif()
 
 add_library(stb INTERFACE)
-target_include_directories(stb INTERFACE stb)
+target_include_directories(stb SYSTEM INTERFACE stb)

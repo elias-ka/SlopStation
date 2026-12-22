@@ -13,7 +13,7 @@ time through CPM and cached in `.cache/cpm`.
 ### Windows
 
 The presets call `cl.exe` directly, so run them from a Visual Studio developer
-prompt. CMake 3.24+, Ninja, and the MSVC C++ toolset are required.
+prompt. CMake 3.30+ (through 4.4), Ninja, and the MSVC C++ toolset are required.
 
 ```sh
 cmake --preset x64-windows

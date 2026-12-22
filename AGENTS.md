@@ -40,7 +40,7 @@ hardware/BIOS fidelity. Stop emulating a subsystem once visible behavior works.
 
 Windows presets require an MSVC developer prompt (`cl.exe` is called directly).
 For Linux, replace `x64-windows` with `x64-linux` below. Prerequisites
-(Windows: CMake 3.24+, Ninja, MSVC; Linux: clang, Ninja, X11/ALSA headers) and
+(Windows: CMake 3.30+ (through 4.4), Ninja, MSVC; Linux: clang, Ninja, X11/ALSA headers) and
 the configure-time CPM fetch are in README "Building" — that section is
 authoritative if it and this file ever disagree.
 

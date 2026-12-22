@@ -54,7 +54,17 @@
     {
       "name": "targets",
       "hidden": true,
-      "targets": ["slopstation_cli", "slopstation", "slopstation_dbg", "slopstation_test", "slopstation_test_cpu", "slopstation_test_peterlemon", "slopstation_test_gpu", "slopstation_test_spu", "slopstation_bench"]
+      "targets": [
+        "slopstation_cli",
+        "slopstation",
+        "slopstation_dbg",
+        "slopstation_test",
+        "slopstation_test_cpu",
+        "slopstation_test_peterlemon",
+        "slopstation_test_gpu",
+        "slopstation_test_spu",
+        "slopstation_bench"
+      ]
     },
     {
       "name": "x64-windows-rel",
@@ -69,6 +79,71 @@
       "inherits": "targets",
       "configurePreset": "x64-linux",
       "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "tests",
+      "hidden": true,
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": true
+      }
+    },
+    {
+      "name": "x64-windows-rel",
+      "displayName": "Release",
+      "inherits": "tests",
+      "configurePreset": "x64-windows",
+      "configuration": "Release"
+    },
+    {
+      "name": "x64-linux-rel",
+      "displayName": "Release",
+      "inherits": "tests",
+      "configurePreset": "x64-linux",
+      "configuration": "Release"
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "x64-windows-rel",
+      "displayName": "Windows x64 Release Build and Test",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "x64-windows"
+        },
+        {
+          "type": "build",
+          "name": "x64-windows-rel"
+        },
+        {
+          "type": "test",
+          "name": "x64-windows-rel"
+        }
+      ]
+    },
+    {
+      "name": "x64-linux-rel",
+      "displayName": "Linux x64 Release Build and Test",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "x64-linux"
+        },
+        {
+          "type": "build",
+          "name": "x64-linux-rel"
+        },
+        {
+          "type": "test",
+          "name": "x64-linux-rel"
+        }
+      ]
     }
   ]
 }

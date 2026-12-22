@@ -1,12 +1,11 @@
-# CMake adds /EHsc by default; drop it here so /EHs-c- below is not a
-# command-line override. This scoped change only affects src targets.
+# MSVC adds /EHsc through CMAKE_CXX_FLAGS; strip it in this directory so the
+# per-target /EHs-c- below is the only exception setting for project targets.
 if(MSVC)
     string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 endif()
 
 if(WIN32)
     set(SLOPSTATION_PLATFORM_SOURCE "core/win32_base.cpp")
-    enable_language(RC)
 elseif(UNIX)
     set(SLOPSTATION_PLATFORM_SOURCE "core/posix_base.cpp")
 else()
@@ -18,13 +17,15 @@ set(SLOPSTATION_WARNINGS_CXX ${SLOPSTATION_WARNINGS_CXX})
 list(REMOVE_ITEM SLOPSTATION_WARNINGS_CXX -Wold-style-cast)
 
 function(slopstation_set_compile_options target)
-    # Release optimization is a target property, not a preset or cache one, so
-    # an emptied CMAKE_*_FLAGS_RELEASE cannot silently build /Od. Each compiler
-    # gets its speed level and nothing architecture- or OS-specific: no
-    # -march/-mtune, /arch, or fast-math. Paired slopstation_bench runs (BENCHMARK.md,
-    # "Compiler flag exploration") kept -O2: MSVC /Ox /Ob3 did not reproducibly
-    # beat it on the scheduled/JIT/raster paths, /fp:fast and -ffast-math have
-    # no hot float code to speed up, and Clang -O3 was several times slower.
+    # Compiler settings are target properties so an emptied cache flag cannot
+    # silently change the build, and third-party targets keep their own flags.
+    # Release optimization uses the measured per-compiler speed level and
+    # nothing architecture- or OS-specific: no -march/-mtune, /arch, or
+    # fast-math. Paired slopstation_bench runs (BENCHMARK.md, "Compiler flag
+    # exploration") kept -O2: MSVC /Ox /Ob3 did not reproducibly beat it on the
+    # scheduled/JIT/raster paths, /fp:fast and -ffast-math have no hot float
+    # code to speed up, and Clang -O3 was several times slower.
+    target_compile_features(${target} PRIVATE cxx_std_23)
     target_compile_options(${target} PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:${SLOPSTATION_WARNINGS_CXX}>
         $<$<CXX_COMPILER_ID:MSVC>:/EHs-c->
@@ -39,8 +40,18 @@ function(slopstation_set_compile_options target)
     # Link-time optimization for the emulator and its tests only. Third-party
     # dependencies are deliberately left out: building SDL with /GL adds minutes
     # to a clean build for no measurable gain in the emulator's hot paths.
-    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE)
+    set_target_properties(${target} PROPERTIES
+        CXX_EXTENSIONS OFF
+        INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
+        INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO TRUE
+    )
+endfunction()
+
+function(slopstation_enable_jit target)
+    if(SLOPSTATION_BUILD_JIT)
+        target_link_libraries(${target} PRIVATE slopstation_jit)
+        target_compile_definitions(${target} PRIVATE SLOP_ENABLE_JIT=1)
+    endif()
 endfunction()
 
 # Foundation and emulated hardware. No SDL3, no window, no debug endpoint.
@@ -166,10 +177,9 @@ add_library(slopstation_host STATIC
 )
 target_include_directories(slopstation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/platform"
-    "${CMAKE_BINARY_DIR}/generated"
+    "${PROJECT_BINARY_DIR}/generated"
 )
-target_include_directories(slopstation_host PRIVATE "${CMAKE_SOURCE_DIR}/externals/stb")
-target_link_libraries(slopstation_host PUBLIC slopstation_core)
+target_link_libraries(slopstation_host PUBLIC slopstation_core PRIVATE stb)
 slopstation_set_compile_options(slopstation_host)
 if(SLOPSTATION_BUILD_JIT)
     target_link_libraries(slopstation_host PUBLIC slopstation_jit)
@@ -195,10 +205,11 @@ find_program(SLOPSTATION_DEBUG_PYTHON NAMES python python3)
 find_program(SLOPSTATION_DEBUG_CLANGXX NAMES clang++)
 if(SLOPSTATION_DEBUG_PYTHON AND SLOPSTATION_DEBUG_CLANGXX)
     add_custom_target(slopstation_debug_state_check
-        COMMAND "${SLOPSTATION_DEBUG_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_debug_state.py"
+        COMMAND "${SLOPSTATION_DEBUG_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/gen_debug_state.py"
                 --check --clang "${SLOPSTATION_DEBUG_CLANGXX}"
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         COMMENT "Checking generated debug state schema"
+        VERBATIM
     )
 endif()
 
@@ -230,12 +241,13 @@ if(SLOPSTATION_BUILD_SDL)
     add_custom_command(TARGET slopstation POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:slopstation>/fonts"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/externals/fonts/Inter-Regular.ttf"
+                "${PROJECT_SOURCE_DIR}/externals/fonts/Inter-Regular.ttf"
                 "$<TARGET_FILE_DIR:slopstation>/fonts/Inter-Regular.ttf"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/externals/fonts/Inter-SemiBold.ttf"
+                "${PROJECT_SOURCE_DIR}/externals/fonts/Inter-SemiBold.ttf"
                 "$<TARGET_FILE_DIR:slopstation>/fonts/Inter-SemiBold.ttf"
         COMMENT "Copying the shell fonts"
+        VERBATIM
     )
 endif()
 
@@ -281,10 +293,7 @@ add_executable(slopstation_test_cpu
 
 target_link_libraries(slopstation_test_cpu PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_cpu)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_test_cpu PRIVATE slopstation_jit)
-    target_compile_definitions(slopstation_test_cpu PRIVATE SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_test_cpu)
 
 add_executable(slopstation_test_peterlemon
     "tests/peterlemon_runner.cpp"
@@ -292,10 +301,7 @@ add_executable(slopstation_test_peterlemon
 
 target_link_libraries(slopstation_test_peterlemon PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_peterlemon)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_test_peterlemon PRIVATE slopstation_jit)
-    target_compile_definitions(slopstation_test_peterlemon PRIVATE SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_test_peterlemon)
 
 add_executable(slopstation_bench
     "tools/benchmark.cpp"
@@ -303,23 +309,16 @@ add_executable(slopstation_bench
 
 target_link_libraries(slopstation_bench PRIVATE slopstation_core)
 slopstation_set_compile_options(slopstation_bench)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_bench PRIVATE slopstation_jit)
-    target_compile_definitions(slopstation_bench PRIVATE SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_bench)
 
 add_executable(slopstation_test_gpu
     "tests/gpu_test_runner.cpp"
     "platform/stb_image_write_impl.cpp"
 )
 
-target_link_libraries(slopstation_test_gpu PRIVATE slopstation_testing)
-target_include_directories(slopstation_test_gpu SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/externals/stb")
+target_link_libraries(slopstation_test_gpu PRIVATE slopstation_testing stb)
 slopstation_set_compile_options(slopstation_test_gpu)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_test_gpu PRIVATE slopstation_jit)
-    target_compile_definitions(slopstation_test_gpu PRIVATE SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_test_gpu)
 
 add_executable(slopstation_test_spu
     "tests/spu_test_runner.cpp"
@@ -327,57 +326,54 @@ add_executable(slopstation_test_spu
 
 target_link_libraries(slopstation_test_spu PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_spu)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_test_spu PRIVATE slopstation_jit)
-    target_compile_definitions(slopstation_test_spu PRIVATE SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_test_spu)
 
 if(BUILD_TESTING)
     add_test(NAME slopstation_test_cpu_help COMMAND slopstation_test_cpu --help)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/bin/cpu/cop.exe" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/JaCzekanski-ps1-tests/gte/test-all/test-all.exe")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/bin/cpu/cop.exe" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/JaCzekanski-ps1-tests/gte/test-all/test-all.exe")
         add_test(NAME slopstation_jaczekanski_cpu COMMAND slopstation_test_cpu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/cpu_tests.txt")
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/cpu_tests.txt")
         add_test(NAME slopstation_jaczekanski_cpu_jit COMMAND slopstation_test_cpu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/cpu_tests.txt"
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/cpu_tests.txt"
             --jit on)
     endif()
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/peterlemon_cpu_tests.txt")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/peterlemon_cpu_tests.txt")
         add_test(NAME slopstation_peterlemon_cpu COMMAND slopstation_test_peterlemon
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/peterlemon_cpu_tests.txt")
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/peterlemon_cpu_tests.txt")
     endif()
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/gpu_tests.txt")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/gpu_tests.txt")
         add_test(NAME slopstation_gpu COMMAND slopstation_test_gpu
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/gpu_tests.txt")
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/gpu_tests.txt")
     endif()
     # BIOS-dependent conformance ROMs boot the kernel before the PS-EXE starts.
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/amidog/psxtest_cpu/psxtest_cpu.exe" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/amidog_cpu_tests.txt")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/amidog/psxtest_cpu/psxtest_cpu.exe" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/amidog_cpu_tests.txt")
         add_test(NAME slopstation_amidog_cpu COMMAND slopstation_test_cpu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/amidog_cpu_tests.txt"
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/amidog_cpu_tests.txt"
             --budget 200000000)
     endif()
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/spu_tests.txt")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/spu_tests.txt")
         add_test(NAME slopstation_spu_registers COMMAND slopstation_test_cpu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/spu_tests.txt"
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/spu_tests.txt"
             --budget 200000000)
     endif()
-    if(EXISTS "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/roms/tests/spu_audio_tests.txt")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN" AND
+       EXISTS "${PROJECT_SOURCE_DIR}/roms/tests/spu_audio_tests.txt")
         add_test(NAME slopstation_spu_audio COMMAND slopstation_test_spu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/spu_audio_tests.txt"
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/spu_audio_tests.txt"
             --budget 400000000)
         add_test(NAME slopstation_spu_host_clock COMMAND slopstation_test_spu
-            --bios "${CMAKE_SOURCE_DIR}/roms/SCPH1001.BIN"
-            --manifest "${CMAKE_SOURCE_DIR}/roms/tests/spu_audio_tests.txt"
+            --bios "${PROJECT_SOURCE_DIR}/roms/SCPH1001.BIN"
+            --manifest "${PROJECT_SOURCE_DIR}/roms/tests/spu_audio_tests.txt"
             --budget 400000000
             --host-clock)
     endif()
@@ -387,7 +383,7 @@ endif()
 # Every target shares slopstation_set_compile_options, so the slopstation_core PCH artifact is
 # reusable. If a future target adds a definition, give it its own PCH instead
 # of reusing this one.
-foreach(slopstation_target
+foreach(slopstation_target IN ITEMS
         slopstation_host
         slopstation_testing
         slopstation_cli
@@ -412,12 +408,12 @@ install(TARGETS slopstation_cli RUNTIME DESTINATION . COMPONENT slopstation-rele
 if(SLOPSTATION_BUILD_SDL)
     install(TARGETS slopstation RUNTIME DESTINATION . COMPONENT slopstation-release)
 endif()
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/externals/fonts/"
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/externals/fonts/"
         DESTINATION fonts COMPONENT slopstation-release
         FILES_MATCHING PATTERN "*.ttf")
-install(FILES "${CMAKE_SOURCE_DIR}/README.md"
+install(FILES "${PROJECT_SOURCE_DIR}/README.md"
         DESTINATION . COMPONENT slopstation-release)
-install(FILES "${CMAKE_SOURCE_DIR}/UNLICENSE"
+install(FILES "${PROJECT_SOURCE_DIR}/UNLICENSE"
         DESTINATION . COMPONENT slopstation-release)
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/LICENSES/"
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/LICENSES/"
         DESTINATION LICENSES COMPONENT slopstation-release)

@@ -677,19 +677,12 @@ static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
       options->no_audio = !options->no_audio;
       command->settings_changed = true;
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(options->no_audio ? "Restore audio output"
-                                          : "Mute audio output");
-    }
     ImGui::SameLine();
     int volume = (int)options->volume;
     ImGui::SetNextItemWidth(slider_width);
     if (ImGui::SliderInt("##status-volume", &volume, 0, 100, "%d%%")) {
       options->volume = (u32)volume;
       command->settings_changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Output volume");
     }
   }
   ImGui::End();

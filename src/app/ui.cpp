@@ -225,21 +225,22 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
   float height = ImGui::GetTextLineHeight() + 6.0f;
   float pill_width = 34.0f;
   float pill_height = 18.0f;
-  // Request at least the label plus the pill (and the text/pill insets), so
-  // an auto-sized popup menu widens to fit the row instead of letting the
-  // pill draw over the label. In a wider window the pill still right-aligns
-  // via `available` below.
+  // Request at least the label plus the pill, so an auto-sized popup menu
+  // widens to fit the row instead of letting the pill draw over the label.
+  // In a wider window the pill right-aligns via `available` below.
   float row_width = ImGui::CalcTextSize(label).x + pill_width + 24.0f;
   ImVec2 start = ImGui::GetCursorScreenPos();
 
+  // The label and the controlled right edge line up with begin_control_row's
+  // text and widget columns.
   ImDrawList* draw = ImGui::GetWindowDrawList();
   float text_y = start.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
   draw->AddText(
-      ImVec2(start.x + 6.0f, text_y),
+      ImVec2(start.x, text_y),
       ImGui::GetColorU32(locked ? ImGuiCol_TextDisabled : ImGuiCol_Text),
       label);
 
-  ImVec2 pill(start.x + available - pill_width - 6.0f,
+  ImVec2 pill(start.x + available - pill_width,
               start.y + (height - pill_height) * 0.5f);
   ImGui::SetCursorScreenPos(pill);
   if (locked) {
@@ -723,6 +724,8 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     break;
   case SETTINGS_PAGE_MEMORY_CARDS:
     settings_locked_note(locked);
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
+                        ImVec2(0.0f, ImGui::GetStyle().CellPadding.y));
     if (ImGui::BeginTable("settings-cards", 3,
                           ImGuiTableFlags_SizingStretchProp |
                               ImGuiTableFlags_RowBg)) {
@@ -734,6 +737,7 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
       settings_card_row("Card 2", options->card1, &command->open_card1);
       ImGui::EndTable();
     }
+    ImGui::PopStyleVar();
     break;
   case SETTINGS_PAGE_CONTROLLERS: {
     UiControllers const* controllers = model.controllers;

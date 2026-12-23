@@ -5,6 +5,8 @@
 
 struct Ui {
   bool about_open;
+  bool settings_open;
+  int settings_page; // active Settings category, 0 = Video
   int window_size_current =
       -1; // last Window Size dropdown choice, display-only state
 };
@@ -133,18 +135,19 @@ void ui_apply_style() {
   c[ImGuiCol_NavCursor] = ImVec4(0.32f, 0.55f, 0.95f, 1.00f);
   c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
 
-  // Slightly rounded corners everywhere, with tight system-like spacing.
-  style.WindowRounding = 6.0f;
-  style.ChildRounding = 6.0f;
-  style.FrameRounding = 5.0f;
-  style.PopupRounding = 6.0f;
-  style.ScrollbarRounding = 6.0f;
-  style.GrabRounding = 5.0f;
-  style.TabRounding = 5.0f;
+  // Subtle 2 px corners everywhere: enough to soften edges without the
+  // pill-shaped look of the old theme.
+  style.WindowRounding = 2.0f;
+  style.ChildRounding = 2.0f;
+  style.FrameRounding = 2.0f;
+  style.PopupRounding = 2.0f;
+  style.ScrollbarRounding = 2.0f;
+  style.GrabRounding = 2.0f;
+  style.TabRounding = 2.0f;
   // Hover highlights in menus and lists sit inside their row instead of
   // filling it edge to edge.
-  style.MenuItemRounding = 4.0f;
-  style.SelectableRounding = 4.0f;
+  style.MenuItemRounding = 2.0f;
+  style.SelectableRounding = 2.0f;
   style.WindowBorderSize = 1.0f;
   style.FrameBorderSize = 0.0f;
   style.PopupBorderSize = 1.0f;
@@ -189,8 +192,8 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
   ImGui::PopID();
 }
 
-// A pill toggle: a rounded track with a circular knob. `on` moves the knob to
-// the right and switches the track to the accent colour.
+// A pill toggle: a fully rounded track with a circular knob. `on` moves the
+// knob to the right and switches the track to the accent colour.
 static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
                       bool on, bool enabled) {
   float radius = height * 0.5f;
@@ -212,7 +215,7 @@ static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
   draw->AddCircleFilled(ImVec2(knob_x, pos.y + radius), knob_radius, knob);
 }
 
-// A menu row with a label on the left and a pill switch on the right. Only
+// A settings row with a label on the left and a pill switch on the right. Only
 // the pill itself toggles the value; the label is plain text.
 static bool toggle_item(char const* label, bool* value, bool locked) {
   bool changed = false;
@@ -262,19 +265,22 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
 
 // A settings row with its label on the left and the control on the right, the
 // same shape as the pill toggles. ImGui's own Combo()/SliderInt() put the label
-// after the widget, which looks wrong in these menus.
+// after the widget, which looks wrong in these rows.
 static float row_control_width() { return 150.0f; }
 
-static void begin_control_row(char const* label) {
+static void begin_control_row_width(char const* label, float width) {
   ImGui::PushID(label);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(label);
   ImGui::SameLine();
-  float width = row_control_width();
   float offset = ImGui::GetContentRegionAvail().x - width;
   if (offset > 0.0f) {
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset);
   }
+}
+
+static void begin_control_row(char const* label) {
+  begin_control_row_width(label, row_control_width());
 }
 
 static void end_control_row() { ImGui::PopID(); }
@@ -435,12 +441,13 @@ static void draw_about(Ui* ui) {
   ImGui::EndPopup();
 }
 
-// Writes a display label for a recent-media path into a stack buffer: the
-// tail of the path, at most 48 chars cut at a separator, prefixed with "..."
-// when truncated. Full paths run to ~110 chars, which made the Recent submenu
-// wider than the space beside its parent menu, so ImGui opened it below
-// instead of to the side. Callers show the full path in a hover tooltip.
-static void recent_short_label(Str path, char* out, iz out_capacity) {
+// Writes a display label for a path into a stack buffer: the tail of the path,
+// at most `max_chars` chars cut at a separator, prefixed with "..." when
+// truncated. Full paths run to ~110 chars, which made the Recent menu wider
+// than the space beside its parent menu, so ImGui opened it below instead of
+// to the side. Callers show the full path in a hover tooltip.
+static void path_short_label(Str path, char* out, iz out_capacity,
+                             iz max_chars) {
   if (!out || out_capacity <= 0) {
     return;
   }
@@ -448,17 +455,16 @@ static void recent_short_label(Str path, char* out, iz out_capacity) {
   if (!path.data || path.len <= 0) {
     return;
   }
-  static constexpr iz MAX_LABEL = 48;
   iz start = 0;
-  bool const truncated = path.len > MAX_LABEL;
+  bool const truncated = path.len > max_chars;
   if (truncated) {
-    start = path.len - MAX_LABEL;
+    start = path.len - max_chars;
     while (start < path.len && path.data[start] != '\\' &&
            path.data[start] != '/') {
       start++;
     }
     if (start >= path.len) {
-      start = path.len - (MAX_LABEL - 3);
+      start = path.len - (max_chars - 3);
     }
   }
   iz written = 0;
@@ -540,7 +546,7 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
     for (u32 i = 0; i < recent->count; i++) {
       ImGui::PushID((int)i);
       char label[64];
-      recent_short_label(recent->paths[i], label, (iz)sizeof(label));
+      path_short_label(recent->paths[i], label, (iz)sizeof(label), 48);
       if (ImGui::Selectable(label, false, 0, ImVec2(0.0f, 0.0f))) {
         command->open_recent = (s32)i;
       }
@@ -572,7 +578,9 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
                                 AppState state, UiCommand* command) {
   UiControllerPort const& port_state = controllers->ports[port];
   ImGui::PushID((int)port);
-  ImGui::Text("Port %u", port + 1);
+  char row_label[16];
+  std::snprintf(row_label, sizeof(row_label), "Port %u", port + 1);
+
   char preview[128];
   if (port_state.has_device && port_state.name.len > 0) {
     std::snprintf(preview, sizeof(preview), "%.*s", (int)port_state.name.len,
@@ -580,7 +588,9 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
   } else {
     std::snprintf(preview, sizeof(preview), "None");
   }
-  ImGui::SetNextItemWidth(220.0f);
+  float combo_width = 220.0f;
+  begin_control_row_width(row_label, combo_width);
+  ImGui::SetNextItemWidth(combo_width);
   if (ImGui::BeginCombo("##assigned_controller", preview)) {
     if (ImGui::Selectable("None", !port_state.has_device)) {
       if (port_state.has_device) {
@@ -612,6 +622,7 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
     }
     ImGui::EndCombo();
   }
+  end_control_row();
 
   char analog_label[48];
   if (port_state.mode_locked) {
@@ -628,9 +639,237 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
   ImGui::PopID();
 }
 
-void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
+enum SettingsPage {
+  SETTINGS_PAGE_VIDEO,
+  SETTINGS_PAGE_AUDIO,
+  SETTINGS_PAGE_EMULATION,
+  SETTINGS_PAGE_MEMORY_CARDS,
+  SETTINGS_PAGE_CONTROLLERS,
+  SETTINGS_PAGE_COUNT,
+};
+
+static char const* const settings_page_names[SETTINGS_PAGE_COUNT] = {
+    "Video", "Audio", "Emulation", "Memory Cards", "Controllers"};
+
+static void settings_locked_note(bool locked) {
+  if (locked) {
+    ImGui::TextDisabled("Changes on this page apply on next boot.");
+    ImGui::Spacing();
+  }
+}
+
+static void settings_card_row(char const* label, Str path, bool* open) {
+  ImGui::PushID(label);
+  ImGui::TableNextRow();
+  ImGui::TableNextColumn();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(label);
+  ImGui::TableNextColumn();
+  ImGui::AlignTextToFramePadding();
+  if (path.len > 0) {
+    char short_path[64];
+    path_short_label(path, short_path, (iz)sizeof(short_path), 32);
+    ImGui::TextUnformatted(short_path);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%.*s", (int)path.len, path.data);
+    }
+  } else {
+    ImGui::TextDisabled("(none)");
+  }
+  ImGui::TableNextColumn();
+  *open = ImGui::Button("Select...");
+  ImGui::PopID();
+}
+
+static void draw_settings_page(Ui* ui, UiModel const& model,
+                               UiCommand* command) {
   Options* options = model.options;
   bool locked = model.settings_locked;
+  switch ((SettingsPage)ui->settings_page) {
+  case SETTINGS_PAGE_VIDEO:
+    window_size_item(&ui->window_size_current,
+                     &command->window_scale_request);
+    command->settings_changed |=
+        toggle_item("Fullscreen", &options->fullscreen, false);
+    command->settings_changed |=
+        toggle_item("VSync", &options->vsync, false);
+    command->settings_changed |=
+        toggle_item("Frame stats in title", &options->stats, false);
+    break;
+  case SETTINGS_PAGE_AUDIO: {
+    bool enabled = !options->no_audio;
+    if (toggle_item("Enabled", &enabled, false)) {
+      options->no_audio = !enabled;
+      command->settings_changed = true;
+    }
+    command->settings_changed |= volume_item(&options->volume);
+    break;
+  }
+  case SETTINGS_PAGE_EMULATION:
+    settings_locked_note(locked);
+    command->settings_changed |=
+        region_item(&options->region, &options->region_set, locked);
+    command->settings_changed |= jit_item(&options->jit, locked);
+    command->settings_changed |= fastmem_item(&options->fastmem, locked);
+    command->settings_changed |=
+        toggle_item("Fast boot", &options->fast_boot, locked);
+    {
+      bool cache = !options->no_cache;
+      if (toggle_item("Block cache", &cache, locked)) {
+        options->no_cache = !cache;
+        command->settings_changed = true;
+      }
+    }
+    break;
+  case SETTINGS_PAGE_MEMORY_CARDS:
+    settings_locked_note(locked);
+    if (ImGui::BeginTable("settings-cards", 3,
+                          ImGuiTableFlags_SizingStretchProp |
+                              ImGuiTableFlags_RowBg)) {
+      ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed,
+                              80.0f);
+      ImGui::TableSetupColumn("Image", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+      settings_card_row("Card 1", options->card0, &command->open_card0);
+      settings_card_row("Card 2", options->card1, &command->open_card1);
+      ImGui::EndTable();
+    }
+    break;
+  case SETTINGS_PAGE_CONTROLLERS: {
+    UiControllers const* controllers = model.controllers;
+    if (!controllers) {
+      ImGui::TextDisabled("Controller state unavailable");
+      break;
+    }
+    for (u32 port = 0; port < 2; port++) {
+      if (port > 0) {
+        ImGui::Separator();
+      }
+      controller_port_row(controllers, port, model.state, command);
+    }
+    ImGui::Spacing();
+    ImGui::SeparatorText("Connected controllers");
+    if (controllers->device_count == 0) {
+      ImGui::TextDisabled("No controllers connected");
+    } else if (ImGui::BeginTable("settings-connected", 2,
+                                 ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableSetupColumn("Assignment", ImGuiTableColumnFlags_WidthFixed,
+                              100.0f);
+      for (u32 i = 0; i < controllers->device_count; i++) {
+        UiControllerDevice const& device = controllers->devices[i];
+        ImGui::PushID((int)i);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        text(device.name, "(unnamed)");
+        if (ImGui::IsItemHovered() && device.name.len > 0) {
+          ImGui::SetTooltip("%.*s", (int)device.name.len, device.name.data);
+        }
+        ImGui::TableNextColumn();
+        if (device.port >= 0) {
+          ImGui::TextDisabled("Port %d", device.port + 1);
+        } else {
+          ImGui::TextDisabled("Unassigned");
+        }
+        ImGui::PopID();
+      }
+      ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    command->settings_changed |=
+        toggle_item("Rumble", &options->rumble_enabled, false);
+    break;
+  }
+  case SETTINGS_PAGE_COUNT:
+    break;
+  }
+}
+
+static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
+  if (ui->settings_open) {
+    ImGui::OpenPopup("Settings##dialog");
+    ui->settings_open = false;
+  }
+  ImGuiViewport* viewport = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(
+      ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+             viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
+      ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  f32 scale = ImGui::GetStyle().FontScaleMain;
+  if (scale < 1.0f) {
+    scale = 1.0f;
+  }
+  ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 460.0f * scale),
+                           ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal("Settings##dialog", nullptr,
+                              ImGuiWindowFlags_NoTitleBar |
+                                  ImGuiWindowFlags_NoResize |
+                                  ImGuiWindowFlags_NoSavedSettings)) {
+    return;
+  }
+
+  f32 base_size = ImGui::GetStyle().FontSizeBase;
+  ImGui::PushFont(g_semibold_font, base_size * 1.6f);
+  ImGui::TextUnformatted("Settings");
+  ImGui::PopFont();
+  ImGui::Spacing();
+
+  f32 footer_height =
+      ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+  f32 body_height = ImGui::GetContentRegionAvail().y - footer_height;
+  if (body_height < 120.0f) {
+    body_height = 120.0f;
+  }
+  f32 nav_width = 170.0f * scale;
+  f32 gap = ImGui::GetStyle().ItemSpacing.x;
+  f32 content_width = ImGui::GetContentRegionAvail().x - nav_width - gap;
+  if (content_width < 200.0f) {
+    content_width = 200.0f;
+  }
+
+  if (ImGui::BeginChild("##settings-nav", ImVec2(nav_width, body_height),
+                        ImGuiChildFlags_Borders)) {
+    for (int i = 0; i < SETTINGS_PAGE_COUNT; i++) {
+      bool active = ui->settings_page == i;
+      if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Header,
+                              ImVec4(0.22f, 0.33f, 0.52f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                              ImVec4(0.25f, 0.37f, 0.58f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,
+                              ImVec4(0.28f, 0.41f, 0.64f, 1.0f));
+      }
+      if (ImGui::Selectable(settings_page_names[i], active)) {
+        ui->settings_page = i;
+      }
+      if (active) {
+        ImGui::PopStyleColor(3);
+      }
+    }
+  }
+  ImGui::EndChild();
+  ImGui::SameLine();
+  if (ImGui::BeginChild("##settings-content",
+                        ImVec2(content_width, body_height),
+                        ImGuiChildFlags_Borders)) {
+    draw_settings_page(ui, model, command);
+  }
+  ImGui::EndChild();
+
+  ImGui::Spacing();
+  ImGui::TextDisabled("Changes are saved automatically");
+  float close_width = 90.0f;
+  ImGui::SameLine();
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                       ImGui::GetContentRegionAvail().x - close_width);
+  if (ImGui::Button("Close", ImVec2(close_width, 0.0f))) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
+void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
+  Options* options = model.options;
 
   if (ui->window_size_current < 0) {
     int initial = options ? (int)options->scale : 2;
@@ -661,8 +900,8 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
           for (u32 i = 0; i < model.recent->count; i++) {
             ImGui::PushID((int)i);
             char label[64];
-            recent_short_label(model.recent->paths[i], label,
-                               (iz)sizeof(label));
+            path_short_label(model.recent->paths[i], label,
+                             (iz)sizeof(label), 48);
             if (ImGui::MenuItem(label)) {
               command->open_recent = (s32)i;
             }
@@ -698,105 +937,12 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
         }
       }
       ImGui::Separator();
+      if (ImGui::MenuItem("Settings...")) {
+        ui->settings_open = true;
+      }
+      ImGui::Separator();
       if (ImGui::MenuItem("Quit")) {
         command->quit = true;
-      }
-      ImGui::EndMenu();
-    }
-
-    if (ImGui::BeginMenu("Settings")) {
-      if (ImGui::BeginMenu("Video")) {
-        window_size_item(&ui->window_size_current,
-                         &command->window_scale_request);
-        command->settings_changed |=
-            toggle_item("Fullscreen", &options->fullscreen, false);
-        command->settings_changed |=
-            toggle_item("VSync", &options->vsync, false);
-        command->settings_changed |=
-            toggle_item("Frame stats in title", &options->stats, false);
-        ImGui::EndMenu();
-      }
-      if (ImGui::BeginMenu("Audio")) {
-        bool enabled = !options->no_audio;
-        if (toggle_item("Enabled", &enabled, false)) {
-          options->no_audio = !enabled;
-          command->settings_changed = true;
-        }
-        command->settings_changed |= volume_item(&options->volume);
-        ImGui::EndMenu();
-      }
-      if (ImGui::BeginMenu("Emulation")) {
-        if (locked) {
-          ImGui::MenuItem("Applies on next boot", nullptr, false, false);
-          ImGui::Separator();
-        }
-        command->settings_changed |=
-            region_item(&options->region, &options->region_set, locked);
-        command->settings_changed |= jit_item(&options->jit, locked);
-        command->settings_changed |= fastmem_item(&options->fastmem, locked);
-        command->settings_changed |=
-            toggle_item("Fast boot", &options->fast_boot, locked);
-        bool cache = !options->no_cache;
-        if (toggle_item("Block cache", &cache, locked)) {
-          options->no_cache = !cache;
-          command->settings_changed = true;
-        }
-        ImGui::EndMenu();
-      }
-      if (ImGui::BeginMenu("Memory Cards")) {
-        if (locked) {
-          ImGui::MenuItem("Applies on next boot", nullptr, false, false);
-          ImGui::Separator();
-        }
-        ImGui::PushID("card0");
-        text(options->card0, "Card 1: (none)");
-        if (ImGui::Button("Select card 1...")) {
-          command->open_card0 = true;
-        }
-        ImGui::PopID();
-        ImGui::PushID("card1");
-        text(options->card1, "Card 2: (none)");
-        if (ImGui::Button("Select card 2...")) {
-          command->open_card1 = true;
-        }
-        ImGui::PopID();
-        ImGui::EndMenu();
-      }
-      if (ImGui::BeginMenu("Controllers")) {
-        UiControllers const* controllers = model.controllers;
-        if (controllers) {
-          for (u32 port = 0; port < 2; port++) {
-            controller_port_row(controllers, port, model.state, command);
-          }
-          ImGui::Separator();
-          if (controllers->device_count == 0) {
-            ImGui::MenuItem("No controllers connected", nullptr, false, false);
-          } else {
-            for (u32 i = 0; i < controllers->device_count; i++) {
-              UiControllerDevice const& device = controllers->devices[i];
-              char suffix[24];
-              if (device.port >= 0) {
-                std::snprintf(suffix, sizeof(suffix), " - Port %d",
-                              device.port + 1);
-              } else {
-                std::snprintf(suffix, sizeof(suffix), " - unassigned");
-              }
-              char label[176];
-              std::snprintf(label, sizeof(label),
-                            "%.*s%s##connected_controller_%u",
-                            (int)device.name.len, device.name.data, suffix,
-                            device.device);
-              ImGui::MenuItem(label, nullptr, false, false);
-            }
-          }
-        } else {
-          ImGui::MenuItem("Controller state unavailable", nullptr, false,
-                          false);
-        }
-        ImGui::Separator();
-        command->settings_changed |=
-            toggle_item("Rumble", &options->rumble_enabled, false);
-        ImGui::EndMenu();
       }
       ImGui::EndMenu();
     }
@@ -816,5 +962,6 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   if (model.state == AppState::Launcher) {
     draw_launcher(ui, model, command);
   }
+  draw_settings(ui, model, command);
   draw_about(ui);
 }

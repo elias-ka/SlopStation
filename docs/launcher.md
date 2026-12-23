@@ -104,12 +104,13 @@ CD-ROM. Unsupported BIOS images fall back to the full boot.
 ## Controllers
 
 Up to two connected SDL gamepads drive the two PlayStation controller ports
-independently, while the keyboard remains combined into port 1. `Settings >
-Controllers` shows both ports with their assigned controller or `None`, lists
-connected controllers (including unassigned ones), applies a different
-assignment or swap immediately, and persists the chosen identities in
-`slopstation.ini`. Without a saved choice, connected gamepads fill free ports
-in connection order. Disconnecting a gamepad releases its port.
+independently, while the keyboard remains combined into port 1. The
+`Controllers` category of the Settings dialog shows both ports with their
+assigned controller or `None`, lists connected controllers (including
+unassigned ones), applies a different assignment or swap immediately, and
+persists the chosen identities in `slopstation.ini`. Without a saved choice,
+connected gamepads fill free ports in connection order. Disconnecting a gamepad
+releases its port.
 
 Button mapping follows physical position regardless of printer glyphs: the
 bottom/right/left/top face buttons are Cross/Circle/Square/Triangle, Back is
@@ -131,6 +132,15 @@ can be supplied as `gamecontrollerdb.txt` next to the executable. SDL's
 built-in mappings remain the fallback when the file is absent. A file that
 exists but cannot be loaded produces a warning and the application continues
 with the built-in mappings.
+
+## Settings dialog
+
+`SlopStation > Settings...` opens a modal Settings dialog in both the launcher
+and while a game runs. Its categories are listed on the left — `Video`,
+`Audio`, `Emulation`, `Memory Cards`, and `Controllers` — and the selected
+category's settings appear as labeled rows on the right. Changes are saved
+automatically; `Close` dismisses the dialog without changing the current
+machine state. Boot-time pages show a next-boot note while a game runs.
 
 ## What applies when
 
@@ -160,9 +170,10 @@ in the launcher and changes nothing.
 
 ## Menu commands
 
-The `SlopStation` menu in the launcher offers Open Disc, Open Executable, Select BIOS,
-Recent, Boot, and Quit. While a game runs it offers Pause (or Resume), Reset,
-Open Disc, Return to Launcher, and Quit. Reset restarts the same media from
-power-on; Return to Launcher writes the memory cards and shows the launcher
-again.
+The `SlopStation` menu in the launcher offers Open Disc, Open Executable,
+Select BIOS, Recent, Boot, Settings..., and Quit. While a game runs it offers
+Pause (or Resume), Reset, Open Disc, Return to Launcher, Settings..., and Quit;
+`Help > About SlopStation` shows the controls. Reset restarts the same media
+from power-on; Return to Launcher writes the memory cards and shows the
+launcher again.
 

@@ -210,8 +210,9 @@ static ImWchar first_codepoint(char const* text) {
 }
 
 // A square icon button: a hidden-label Button keeps hover/active/nav behavior
-// while the Lucide glyph is centered from the merged icon font. Centers the
-// visible glyph bounds, not the line box, so the icon sits truly centered.
+// while the Lucide glyph is centered from the merged icon font. Lucide icons
+// are designed in a centered em square, so align that em center rather than
+// the glyph's padded raster bounds.
 static bool icon_button(char const* id, char const* icon, ImVec2 size,
                         ImU32 color) {
   ImGui::PushID(id);
@@ -225,16 +226,10 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
   ImFontGlyph* glyph =
       baked ? baked->FindGlyph(first_codepoint(icon)) : nullptr;
   ImVec2 pos;
-  if (glyph && glyph->Visible) {
-    f32 glyph_scale = baked->Size > 0.0f
-                          ? ImGui::GetFontSize() / baked->Size
-                          : 1.0f;
-    f32 x0 = glyph->X0 * glyph_scale;
-    f32 x1 = glyph->X1 * glyph_scale;
-    f32 y0 = glyph->Y0 * glyph_scale;
-    f32 y1 = glyph->Y1 * glyph_scale;
-    pos = ImVec2(center.x - (x0 + x1) * 0.5f,
-                 center.y - (y0 + y1) * 0.5f);
+  if (glyph && glyph->Visible && baked) {
+    f32 half = glyph->AdvanceX * 0.5f;
+    f32 ascent = (f32)(int)(baked->Ascent + 0.5f);
+    pos = ImVec2(center.x - half, center.y - (ascent - half));
   } else {
     ImVec2 icon_size = ImGui::CalcTextSize(icon);
     pos = ImVec2(center.x - icon_size.x * 0.5f,
@@ -272,9 +267,6 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
     *remove = icon_button("remove", ICON_LUCIDE_X,
                           ImVec2(ImGui::GetFrameHeight(), 0.0f),
                           remove_color);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Remove");
-    }
   }
   ImGui::PopID();
 }

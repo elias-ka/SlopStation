@@ -88,7 +88,7 @@ void ui_load_fonts(Arena* arena, f32 scale) {
     }
   }
 
-  // SemiBold is used for the menu-bar labels. It is optional: without the
+  // SemiBold is used for the dialog headings. It is optional: without the
   // file, titles fall back to the interface face.
   g_semibold_font = nullptr;
   if (arena && directory.len > 0) {
@@ -1064,13 +1064,6 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   }
 
   if (ImGui::BeginMainMenuBar()) {
-    // The bar's labels use the semibold face. The push lives in the menu
-    // bar window, so it is popped there too.
-    bool title_font = g_semibold_font != nullptr;
-    if (title_font) {
-      ImGui::PushFont(g_semibold_font, 0.0f);
-    }
-
     if (ImGui::BeginMenu("SlopStation")) {
       if (model.state == AppState::Launcher) {
         if (ImGui::MenuItem("Open Disc...")) {
@@ -1121,9 +1114,6 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
         ui->about_open = true;
       }
       ImGui::EndMenu();
-    }
-    if (title_font) {
-      ImGui::PopFont();
     }
     ImGui::EndMainMenuBar();
   }

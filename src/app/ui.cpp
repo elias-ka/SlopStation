@@ -108,53 +108,53 @@ void ui_destroy(Ui*) {}
 void ui_apply_style() {
   ImGuiStyle& style = ImGui::GetStyle();
 
-  // Dark grey surfaces with a single blue accent, closer to a system panel
-  // than to ImGui's default theme.
+  // Blue-tinted charcoal surfaces with a saturated blue accent, closer to a
+  // modern tool panel than to ImGui's default theme.
   ImVec4* c = style.Colors;
-  // Neutral grey surfaces: every channel of a grey is identical, so the only
-  // colour in the theme is the accent.
-  c[ImGuiCol_Text] = ImVec4(0.92f, 0.92f, 0.92f, 1.00f);
-  c[ImGuiCol_TextDisabled] = ImVec4(0.52f, 0.52f, 0.52f, 1.00f);
-  c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.09f, 0.09f, 1.00f);
-  c[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.075f, 0.075f, 1.00f);
-  c[ImGuiCol_PopupBg] = ImVec4(0.12f, 0.12f, 0.12f, 0.98f);
-  c[ImGuiCol_Border] = ImVec4(0.21f, 0.21f, 0.21f, 0.85f);
+  // Surfaces sit on a cool slate ramp; the accent blue is the only saturated
+  // colour in the theme.
+  c[ImGuiCol_Text] = ImVec4(0.863f, 0.882f, 0.910f, 1.00f);
+  c[ImGuiCol_TextDisabled] = ImVec4(0.478f, 0.510f, 0.561f, 1.00f);
+  c[ImGuiCol_WindowBg] = ImVec4(0.078f, 0.086f, 0.106f, 1.00f);
+  c[ImGuiCol_ChildBg] = ImVec4(0.063f, 0.071f, 0.086f, 1.00f);
+  c[ImGuiCol_PopupBg] = ImVec4(0.106f, 0.118f, 0.145f, 0.98f);
+  c[ImGuiCol_Border] = ImVec4(0.200f, 0.220f, 0.270f, 0.85f);
   c[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-  c[ImGuiCol_FrameBg] = ImVec4(0.15f, 0.15f, 0.15f, 1.00f);
-  c[ImGuiCol_FrameBgHovered] = ImVec4(0.195f, 0.195f, 0.195f, 1.00f);
-  c[ImGuiCol_FrameBgActive] = ImVec4(0.24f, 0.24f, 0.24f, 1.00f);
-  c[ImGuiCol_TitleBg] = ImVec4(0.095f, 0.095f, 0.095f, 1.00f);
-  c[ImGuiCol_TitleBgActive] = ImVec4(0.12f, 0.12f, 0.12f, 1.00f);
-  c[ImGuiCol_TitleBgCollapsed] = ImVec4(0.095f, 0.095f, 0.095f, 1.00f);
-  c[ImGuiCol_MenuBarBg] = ImVec4(0.105f, 0.105f, 0.105f, 1.00f);
-  c[ImGuiCol_ScrollbarBg] = ImVec4(0.075f, 0.075f, 0.075f, 1.00f);
-  c[ImGuiCol_ScrollbarGrab] = ImVec4(0.28f, 0.28f, 0.28f, 1.00f);
-  c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.34f, 0.34f, 0.34f, 1.00f);
-  c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.40f, 0.40f, 0.40f, 1.00f);
-  c[ImGuiCol_CheckMark] = ImVec4(0.32f, 0.55f, 0.95f, 1.00f);
-  c[ImGuiCol_SliderGrab] = ImVec4(0.32f, 0.55f, 0.95f, 1.00f);
-  c[ImGuiCol_SliderGrabActive] = ImVec4(0.42f, 0.64f, 1.00f, 1.00f);
-  c[ImGuiCol_Button] = ImVec4(0.175f, 0.175f, 0.175f, 1.00f);
-  c[ImGuiCol_ButtonHovered] = ImVec4(0.22f, 0.22f, 0.22f, 1.00f);
-  c[ImGuiCol_ButtonActive] = ImVec4(0.27f, 0.27f, 0.27f, 1.00f);
-  c[ImGuiCol_Header] = ImVec4(0.22f, 0.22f, 0.22f, 1.00f);
-  c[ImGuiCol_HeaderHovered] = ImVec4(0.26f, 0.26f, 0.26f, 1.00f);
-  c[ImGuiCol_HeaderActive] = ImVec4(0.30f, 0.30f, 0.30f, 1.00f);
-  c[ImGuiCol_Separator] = ImVec4(0.21f, 0.21f, 0.21f, 1.00f);
-  c[ImGuiCol_SeparatorHovered] = ImVec4(0.32f, 0.55f, 0.95f, 1.00f);
-  c[ImGuiCol_SeparatorActive] = ImVec4(0.42f, 0.64f, 1.00f, 1.00f);
-  c[ImGuiCol_ResizeGrip] = ImVec4(0.30f, 0.30f, 0.30f, 0.60f);
-  c[ImGuiCol_ResizeGripHovered] = ImVec4(0.32f, 0.55f, 0.95f, 0.80f);
-  c[ImGuiCol_ResizeGripActive] = ImVec4(0.42f, 0.64f, 1.00f, 0.90f);
-  c[ImGuiCol_TableHeaderBg] = ImVec4(0.14f, 0.14f, 0.14f, 1.00f);
-  c[ImGuiCol_TableBorderStrong] = ImVec4(0.21f, 0.21f, 0.21f, 1.00f);
-  c[ImGuiCol_TableBorderLight] = ImVec4(0.185f, 0.185f, 0.185f, 1.00f);
+  c[ImGuiCol_FrameBg] = ImVec4(0.118f, 0.133f, 0.169f, 1.00f);
+  c[ImGuiCol_FrameBgHovered] = ImVec4(0.153f, 0.173f, 0.216f, 1.00f);
+  c[ImGuiCol_FrameBgActive] = ImVec4(0.192f, 0.216f, 0.271f, 1.00f);
+  c[ImGuiCol_TitleBg] = ImVec4(0.071f, 0.078f, 0.102f, 1.00f);
+  c[ImGuiCol_TitleBgActive] = ImVec4(0.098f, 0.110f, 0.141f, 1.00f);
+  c[ImGuiCol_TitleBgCollapsed] = ImVec4(0.071f, 0.078f, 0.102f, 1.00f);
+  c[ImGuiCol_MenuBarBg] = ImVec4(0.086f, 0.098f, 0.125f, 1.00f);
+  c[ImGuiCol_ScrollbarBg] = ImVec4(0.063f, 0.071f, 0.086f, 1.00f);
+  c[ImGuiCol_ScrollbarGrab] = ImVec4(0.227f, 0.255f, 0.314f, 1.00f);
+  c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.286f, 0.322f, 0.400f, 1.00f);
+  c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.345f, 0.388f, 0.475f, 1.00f);
+  c[ImGuiCol_CheckMark] = ImVec4(0.050f, 0.510f, 0.950f, 1.00f);
+  c[ImGuiCol_SliderGrab] = ImVec4(0.000f, 0.439f, 0.878f, 1.00f);
+  c[ImGuiCol_SliderGrabActive] = ImVec4(0.160f, 0.580f, 1.00f, 1.00f);
+  c[ImGuiCol_Button] = ImVec4(0.125f, 0.141f, 0.176f, 1.00f);
+  c[ImGuiCol_ButtonHovered] = ImVec4(0.165f, 0.184f, 0.227f, 1.00f);
+  c[ImGuiCol_ButtonActive] = ImVec4(0.204f, 0.231f, 0.282f, 1.00f);
+  c[ImGuiCol_Header] = ImVec4(0.137f, 0.157f, 0.200f, 1.00f);
+  c[ImGuiCol_HeaderHovered] = ImVec4(0.173f, 0.200f, 0.251f, 1.00f);
+  c[ImGuiCol_HeaderActive] = ImVec4(0.212f, 0.247f, 0.314f, 1.00f);
+  c[ImGuiCol_Separator] = ImVec4(0.165f, 0.184f, 0.227f, 1.00f);
+  c[ImGuiCol_SeparatorHovered] = ImVec4(0.000f, 0.439f, 0.878f, 1.00f);
+  c[ImGuiCol_SeparatorActive] = ImVec4(0.160f, 0.580f, 1.00f, 1.00f);
+  c[ImGuiCol_ResizeGrip] = ImVec4(0.227f, 0.255f, 0.314f, 0.60f);
+  c[ImGuiCol_ResizeGripHovered] = ImVec4(0.000f, 0.439f, 0.878f, 0.80f);
+  c[ImGuiCol_ResizeGripActive] = ImVec4(0.160f, 0.580f, 1.00f, 0.90f);
+  c[ImGuiCol_TableHeaderBg] = ImVec4(0.098f, 0.110f, 0.141f, 1.00f);
+  c[ImGuiCol_TableBorderStrong] = ImVec4(0.165f, 0.184f, 0.227f, 1.00f);
+  c[ImGuiCol_TableBorderLight] = ImVec4(0.137f, 0.157f, 0.200f, 1.00f);
   c[ImGuiCol_TableRowBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-  c[ImGuiCol_TableRowBgAlt] = ImVec4(1.00f, 1.00f, 1.00f, 0.02f);
-  c[ImGuiCol_TextLink] = ImVec4(0.42f, 0.64f, 1.00f, 1.00f);
-  c[ImGuiCol_TextSelectedBg] = ImVec4(0.32f, 0.55f, 0.95f, 0.35f);
-  c[ImGuiCol_NavCursor] = ImVec4(0.32f, 0.55f, 0.95f, 1.00f);
-  c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
+  c[ImGuiCol_TableRowBgAlt] = ImVec4(1.00f, 1.00f, 1.00f, 0.025f);
+  c[ImGuiCol_TextLink] = ImVec4(0.220f, 0.650f, 1.00f, 1.00f);
+  c[ImGuiCol_TextSelectedBg] = ImVec4(0.000f, 0.439f, 0.878f, 0.35f);
+  c[ImGuiCol_NavCursor] = ImVec4(0.000f, 0.439f, 0.878f, 1.00f);
+  c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.50f);
 
   // Subtle 2 px corners everywhere: enough to soften edges without the
   // pill-shaped look of the old theme.
@@ -263,7 +263,7 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
   if (value.len > 0) {
     ImGui::SameLine();
     ImU32 remove_color =
-        ImGui::GetColorU32(ImVec4(0.93f, 0.38f, 0.38f, 1.0f));
+        ImGui::GetColorU32(ImVec4(0.94f, 0.36f, 0.38f, 1.0f));
     *remove = icon_button("remove", ICON_LUCIDE_X,
                           ImVec2(ImGui::GetFrameHeight(), 0.0f),
                           remove_color);
@@ -278,11 +278,11 @@ static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
   float radius = height * 0.5f;
   ImU32 track;
   if (!enabled) {
-    track = on ? IM_COL32(52, 74, 110, 150) : IM_COL32(56, 56, 62, 150);
+    track = on ? IM_COL32(24, 58, 104, 150) : IM_COL32(48, 53, 64, 150);
   } else if (on) {
-    track = IM_COL32(64, 132, 235, 255);
+    track = IM_COL32(0, 112, 224, 255);
   } else {
-    track = IM_COL32(72, 72, 78, 255);
+    track = IM_COL32(60, 66, 80, 255);
   }
   draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height), track,
                       radius);
@@ -290,7 +290,7 @@ static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
   float knob_radius = radius - 2.0f;
   float knob_x = on ? pos.x + width - radius : pos.x + radius;
   ImU32 knob =
-      enabled ? IM_COL32(245, 245, 247, 255) : IM_COL32(175, 175, 180, 200);
+      enabled ? IM_COL32(232, 236, 242, 255) : IM_COL32(150, 156, 168, 200);
   draw->AddCircleFilled(ImVec2(knob_x, pos.y + radius), knob_radius, knob);
 }
 
@@ -982,11 +982,11 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
       bool active = ui->settings_page == i;
       if (active) {
         ImGui::PushStyleColor(ImGuiCol_Header,
-                              ImVec4(0.22f, 0.33f, 0.52f, 1.0f));
+                              ImVec4(0.02f, 0.34f, 0.66f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
-                              ImVec4(0.25f, 0.37f, 0.58f, 1.0f));
+                              ImVec4(0.04f, 0.41f, 0.77f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_HeaderActive,
-                              ImVec4(0.28f, 0.41f, 0.64f, 1.0f));
+                              ImVec4(0.08f, 0.48f, 0.88f, 1.0f));
       }
       if (ImGui::Selectable(settings_page_names[i], active)) {
         ui->settings_page = i;

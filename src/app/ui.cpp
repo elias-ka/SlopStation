@@ -191,8 +191,27 @@ static bool media_ready(UiMedia const& media) {
   return media.bios.len > 0 && (media.disc.len > 0 || media.exe.len > 0);
 }
 
+static ImWchar first_codepoint(char const* text) {
+  u8 const* p = (u8 const*)text;
+  if (!p || p[0] == 0) {
+    return 0;
+  }
+  if (p[0] < 0x80) {
+    return p[0];
+  }
+  if ((p[0] & 0xE0) == 0xC0 && p[1]) {
+    return (ImWchar)(((p[0] & 0x1F) << 6) | (p[1] & 0x3F));
+  }
+  if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
+    return (ImWchar)(((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) |
+                     (p[2] & 0x3F));
+  }
+  return 0;
+}
+
 // A square icon button: a hidden-label Button keeps hover/active/nav behavior
-// while the Lucide glyph is centered from the merged icon font.
+// while the Lucide glyph is centered from the merged icon font. Centers the
+// visible glyph bounds, not the line box, so the icon sits truly centered.
 static bool icon_button(char const* id, char const* icon, ImVec2 size,
                         ImU32 color) {
   ImGui::PushID(id);
@@ -200,9 +219,31 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
   ImGui::PopID();
   ImVec2 min = ImGui::GetItemRectMin();
   ImVec2 max = ImGui::GetItemRectMax();
-  ImVec2 icon_size = ImGui::CalcTextSize(icon);
-  ImVec2 pos((min.x + max.x - icon_size.x) * 0.5f,
-             (min.y + max.y - icon_size.y) * 0.5f);
+  ImVec2 center((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+
+  ImFontBaked* baked = ImGui::GetFontBaked();
+  ImFontGlyph* glyph =
+      baked ? baked->FindGlyph(first_codepoint(icon)) : nullptr;
+  ImVec2 pos;
+  if (glyph && glyph->Visible) {
+    f32 glyph_scale = baked->Size > 0.0f
+                          ? ImGui::GetFontSize() / baked->Size
+                          : 1.0f;
+    f32 x0 = glyph->X0 * glyph_scale;
+    f32 x1 = glyph->X1 * glyph_scale;
+    f32 y0 = glyph->Y0 * glyph_scale;
+    f32 y1 = glyph->Y1 * glyph_scale;
+    pos = ImVec2(center.x - (x0 + x1) * 0.5f,
+                 center.y - (y0 + y1) * 0.5f);
+  } else {
+    ImVec2 icon_size = ImGui::CalcTextSize(icon);
+    pos = ImVec2(center.x - icon_size.x * 0.5f,
+                 center.y - icon_size.y * 0.5f);
+  }
+  // AddText truncates positions; round to the nearest pixel so centering does
+  // not bias the glyph up/left by up to one pixel.
+  pos.x = (f32)(int)(pos.x + 0.5f);
+  pos.y = (f32)(int)(pos.y + 0.5f);
   ImGui::GetWindowDrawList()->AddText(pos, color, icon);
   return pressed;
 }

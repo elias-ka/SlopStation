@@ -1010,24 +1010,6 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
         if (ImGui::MenuItem("Select BIOS...")) {
           command->open_bios = true;
         }
-        if (ImGui::BeginMenu("Recent",
-                             model.recent && model.recent->count > 0)) {
-          for (u32 i = 0; i < model.recent->count; i++) {
-            ImGui::PushID((int)i);
-            char label[64];
-            path_short_label(model.recent->paths[i], label,
-                             (iz)sizeof(label), 48);
-            if (ImGui::MenuItem(label)) {
-              command->open_recent = (s32)i;
-            }
-            if (ImGui::IsItemHovered()) {
-              ImGui::SetTooltip("%.*s", (int)model.recent->paths[i].len,
-                                model.recent->paths[i].data);
-            }
-            ImGui::PopID();
-          }
-          ImGui::EndMenu();
-        }
         ImGui::Separator();
         if (ImGui::MenuItem("Boot", nullptr, false, media_ready(model.media))) {
           command->boot = true;

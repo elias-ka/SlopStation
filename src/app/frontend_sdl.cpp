@@ -43,6 +43,37 @@ struct GamepadDevice {
 static constexpr u32 FRONTEND_RUMBLE_REFRESH_MS = 250;
 static constexpr u64 FRONTEND_RUMBLE_REFRESH_NS = 100'000'000ull;
 
+// A mapped keyboard tap can begin and end between two published snapshots
+// while the main thread is blocked presenting. Keep the press in the snapshot
+// for three NTSC fields from the key-down edge so an at-field-rate controller
+// poll cannot miss it, while still expiring if the guest stops polling.
+static constexpr u64 FRONTEND_KEY_LATCH_NS = 50'000'000ull;
+
+struct KeyboardButtonMap {
+  SDL_Scancode scancode;
+  u16 pad_button;
+};
+
+static constexpr KeyboardButtonMap KEYBOARD_BUTTON_MAP[] = {
+    {SDL_SCANCODE_UP, PAD_BUTTON_UP},
+    {SDL_SCANCODE_DOWN, PAD_BUTTON_DOWN},
+    {SDL_SCANCODE_LEFT, PAD_BUTTON_LEFT},
+    {SDL_SCANCODE_RIGHT, PAD_BUTTON_RIGHT},
+    {SDL_SCANCODE_X, PAD_BUTTON_CROSS},
+    {SDL_SCANCODE_Z, PAD_BUTTON_SQUARE},
+    {SDL_SCANCODE_C, PAD_BUTTON_CIRCLE},
+    {SDL_SCANCODE_V, PAD_BUTTON_TRIANGLE},
+    {SDL_SCANCODE_RETURN, PAD_BUTTON_START},
+    {SDL_SCANCODE_BACKSPACE, PAD_BUTTON_SELECT},
+    {SDL_SCANCODE_Q, PAD_BUTTON_L1},
+    {SDL_SCANCODE_E, PAD_BUTTON_R1},
+    {SDL_SCANCODE_1, PAD_BUTTON_L2},
+    {SDL_SCANCODE_3, PAD_BUTTON_R2},
+};
+
+static constexpr u32 KEYBOARD_BUTTON_COUNT =
+    (u32)countof(KEYBOARD_BUTTON_MAP);
+
 struct Frontend {
   SDL_Window* window;
   SDL_Renderer* renderer;
@@ -77,6 +108,9 @@ struct Frontend {
   PadFeedbackSlot feedback[2];
   u32 analog_generation[2];
   bool rumble_enabled;
+  // Ticks deadline per mapped key after a KEY_DOWN edge; zero means no
+  // pending latch. Main thread only.
+  u64 keyboard_latch_until[KEYBOARD_BUTTON_COUNT];
 
   // SDL gamepads owned by the main thread. Device views are arena strings.
   bool gamepads_ready;
@@ -123,6 +157,30 @@ struct Frontend {
 
 static void frontend_publish_inputs(Frontend* frontend);
 static void frontend_apply_rumble(Frontend* frontend);
+
+static void frontend_clear_key_latches(Frontend* frontend) {
+  mem_zero(frontend->keyboard_latch_until,
+           (iz)sizeof(frontend->keyboard_latch_until));
+}
+
+static void frontend_note_key_down(Frontend* frontend, SDL_Scancode scancode,
+                                   bool repeat) {
+  if (repeat) {
+    return;
+  }
+  // While the shell wants the keyboard, keys drive the menu instead; do not
+  // retain them for the game once the menu closes.
+  if (frontend->imgui && ImGui::GetIO().WantCaptureKeyboard) {
+    return;
+  }
+  for (u32 i = 0; i < KEYBOARD_BUTTON_COUNT; i++) {
+    if (KEYBOARD_BUTTON_MAP[i].scancode == scancode) {
+      frontend->keyboard_latch_until[i] =
+          (u64)SDL_GetTicksNS() + FRONTEND_KEY_LATCH_NS;
+      return;
+    }
+  }
+}
 
 // SDL converts from the SPU's 44.1 kHz to whatever the device runs at, so the
 // core never needs a resampler.
@@ -1065,6 +1123,10 @@ bool frontend_wait(Frontend* frontend) {
       if (frontend->imgui) {
         ImGui_ImplSDL3_ProcessEvent(&event);
       }
+      if (event.type == SDL_EVENT_KEY_DOWN) {
+        frontend_note_key_down(frontend, event.key.scancode,
+                               event.key.repeat);
+      }
       if (event.type == SDL_EVENT_DROP_FILE && frontend->on_drop &&
           event.drop.data) {
         frontend->on_drop(frontend->drop_ctx, str_from_cstr(event.drop.data));
@@ -1355,55 +1417,25 @@ static u16 frontend_keyboard_buttons(Frontend* frontend) {
   // keyboard half reads as released, so arrow keys do not also drive the
   // game. Gamepad input is not suppressed by keyboard focus.
   if (frontend->imgui && ImGui::GetIO().WantCaptureKeyboard) {
+    frontend_clear_key_latches(frontend);
     return PAD_BUTTONS_RELEASED;
   }
 
   // SDL_PumpEvents runs inside frontend_wait, so this is the state from the
   // most recent event pump. The core samples it once per controller poll.
   bool const* keys = SDL_GetKeyboardState(nullptr);
+  u64 const now = (u64)SDL_GetTicksNS();
   u16 buttons = PAD_BUTTONS_RELEASED;
-
-  if (keys[SDL_SCANCODE_UP]) {
-    buttons &= (u16)~PAD_BUTTON_UP;
-  }
-  if (keys[SDL_SCANCODE_DOWN]) {
-    buttons &= (u16)~PAD_BUTTON_DOWN;
-  }
-  if (keys[SDL_SCANCODE_LEFT]) {
-    buttons &= (u16)~PAD_BUTTON_LEFT;
-  }
-  if (keys[SDL_SCANCODE_RIGHT]) {
-    buttons &= (u16)~PAD_BUTTON_RIGHT;
-  }
-  if (keys[SDL_SCANCODE_X]) {
-    buttons &= (u16)~PAD_BUTTON_CROSS;
-  }
-  if (keys[SDL_SCANCODE_Z]) {
-    buttons &= (u16)~PAD_BUTTON_SQUARE;
-  }
-  if (keys[SDL_SCANCODE_C]) {
-    buttons &= (u16)~PAD_BUTTON_CIRCLE;
-  }
-  if (keys[SDL_SCANCODE_V]) {
-    buttons &= (u16)~PAD_BUTTON_TRIANGLE;
-  }
-  if (keys[SDL_SCANCODE_RETURN]) {
-    buttons &= (u16)~PAD_BUTTON_START;
-  }
-  if (keys[SDL_SCANCODE_BACKSPACE]) {
-    buttons &= (u16)~PAD_BUTTON_SELECT;
-  }
-  if (keys[SDL_SCANCODE_Q]) {
-    buttons &= (u16)~PAD_BUTTON_L1;
-  }
-  if (keys[SDL_SCANCODE_E]) {
-    buttons &= (u16)~PAD_BUTTON_R1;
-  }
-  if (keys[SDL_SCANCODE_1]) {
-    buttons &= (u16)~PAD_BUTTON_L2;
-  }
-  if (keys[SDL_SCANCODE_3]) {
-    buttons &= (u16)~PAD_BUTTON_R2;
+  for (u32 i = 0; i < KEYBOARD_BUTTON_COUNT; i++) {
+    u64& until_ns = frontend->keyboard_latch_until[i];
+    bool held = keys[KEYBOARD_BUTTON_MAP[i].scancode];
+    bool latched = until_ns > now;
+    if (!latched) {
+      until_ns = 0;
+    }
+    if (held || latched) {
+      buttons &= (u16)~KEYBOARD_BUTTON_MAP[i].pad_button;
+    }
   }
   return buttons;
 }
@@ -1651,6 +1683,7 @@ void frontend_reset_pad_feedback(Frontend* frontend) {
   if (!frontend) {
     return;
   }
+  frontend_clear_key_latches(frontend);
   frontend_stop_rumble(frontend);
   for (u32 port = 0; port < 2; port++) {
     feedback_publish(&frontend->feedback[port], PadOutput{});
@@ -1688,6 +1721,7 @@ void frontend_stop_worker(Frontend* frontend) {
     SDL_WaitThread(frontend->worker, nullptr);
     frontend->worker = nullptr;
   }
+  frontend_clear_key_latches(frontend);
   frontend_stop_rumble(frontend);
 }
 

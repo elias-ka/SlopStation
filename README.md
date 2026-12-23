@@ -90,5 +90,5 @@ Third-party code and fonts keep their own licenses.
 ## Third-party code
 
 The binaries link SDL3, Dear ImGui, spdlog, asmjit, and stb, and the shell uses
-the Inter and Lucide fonts. The license texts for everything redistributed in a
-release archive live in [LICENSES](LICENSES).
+the Inter font and Lucide icons. The license texts for everything redistributed
+in a release archive live in [LICENSES](LICENSES).

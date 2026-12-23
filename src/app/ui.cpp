@@ -585,6 +585,41 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::End();
 }
 
+static void draw_speaker_icon(ImDrawList* draw, ImVec2 center, f32 size,
+                              bool muted, ImU32 color) {
+  f32 thickness = size * 0.075f;
+  if (thickness < 1.0f) {
+    thickness = 1.0f;
+  }
+
+  // Speaker body: a small rear box joined to a widening cone.
+  ImVec2 box_min(center.x - size * 0.36f, center.y - size * 0.14f);
+  ImVec2 box_max(center.x - size * 0.16f, center.y + size * 0.14f);
+  draw->AddRectFilled(box_min, box_max, color);
+  ImVec2 cone[4] = {
+      ImVec2(center.x - size * 0.16f, center.y - size * 0.15f),
+      ImVec2(center.x + size * 0.06f, center.y - size * 0.34f),
+      ImVec2(center.x + size * 0.06f, center.y + size * 0.34f),
+      ImVec2(center.x - size * 0.16f, center.y + size * 0.15f),
+  };
+  draw->AddConvexPolyFilled(cone, 4, color);
+
+  if (muted) {
+    ImVec2 a(center.x + size * 0.18f, center.y - size * 0.16f);
+    ImVec2 b(center.x + size * 0.40f, center.y + size * 0.16f);
+    ImVec2 c(center.x + size * 0.40f, center.y - size * 0.16f);
+    ImVec2 d(center.x + size * 0.18f, center.y + size * 0.16f);
+    draw->AddLine(a, b, color, thickness);
+    draw->AddLine(c, d, color, thickness);
+  } else {
+    ImVec2 origin(center.x + size * 0.02f, center.y);
+    draw->PathArcTo(origin, size * 0.20f, -0.75f, 0.75f, 12);
+    draw->PathStroke(color, 0, thickness);
+    draw->PathArcTo(origin, size * 0.36f, -0.75f, 0.75f, 16);
+    draw->PathStroke(color, 0, thickness);
+  }
+}
+
 static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
   ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -608,26 +643,34 @@ static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
     ImGui::SameLine();
     ImGui::TextDisabled("audio %.0f ms", model.stats.audio_ms);
 
-    char const* mute_label = options->no_audio ? "Unmute" : "Mute";
     f32 scale = style.FontScaleMain;
     if (scale < 1.0f) {
       scale = 1.0f;
     }
     f32 spacing = style.ItemSpacing.x;
-    f32 button_width =
-        ImGui::CalcTextSize(mute_label).x + style.FramePadding.x * 2.0f;
+    f32 button_size = ImGui::GetFrameHeight();
     f32 slider_width = 130.0f * scale;
     ImGui::SameLine();
     f32 available = ImGui::GetContentRegionAvail().x;
-    f32 group_width = button_width + spacing + slider_width;
+    f32 group_width = button_size + spacing + slider_width;
     if (available > group_width) {
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + available - group_width);
-    } else if (available > button_width + spacing + 40.0f * scale) {
-      slider_width = available - button_width - spacing;
+    } else if (available > button_size + spacing + 40.0f * scale) {
+      slider_width = available - button_size - spacing;
     } else {
       slider_width = 40.0f * scale;
     }
-    if (ImGui::Button(mute_label)) {
+    bool toggled = ImGui::Button("##mute", ImVec2(button_size, button_size));
+    ImVec2 button_min = ImGui::GetItemRectMin();
+    ImVec2 button_max = ImGui::GetItemRectMax();
+    ImVec2 button_center((button_min.x + button_max.x) * 0.5f,
+                         (button_min.y + button_max.y) * 0.5f);
+    draw_speaker_icon(
+        ImGui::GetWindowDrawList(), button_center, button_size * 0.72f,
+        options->no_audio,
+        ImGui::GetColorU32(options->no_audio ? ImGuiCol_TextDisabled
+                                             : ImGuiCol_Text));
+    if (toggled) {
       options->no_audio = !options->no_audio;
       command->settings_changed = true;
     }

@@ -183,10 +183,9 @@ in the launcher and changes nothing.
 
 ## Menu commands
 
-The `SlopStation` menu in the launcher offers Open Disc, Open Executable,
-Select BIOS, Boot, Settings..., and Quit. While a game runs it offers
-Pause (or Resume), Reset, Open Disc, Return to Launcher, Settings..., and Quit;
-`Help > About SlopStation` shows the controls. Reset restarts the same media
+The `SlopStation` menu in the launcher offers Boot, Settings..., and Quit.
+While a game runs it offers Pause (or Resume), Reset, Open Disc, Return to
+Launcher, Settings..., and Quit; `Help > About SlopStation` shows the controls. Reset restarts the same media
 from power-on; Return to Launcher writes the memory cards and shows the
 launcher again.
 

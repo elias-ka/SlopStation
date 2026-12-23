@@ -1066,16 +1066,6 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("SlopStation")) {
       if (model.state == AppState::Launcher) {
-        if (ImGui::MenuItem("Open Disc...")) {
-          command->open_disc = true;
-        }
-        if (ImGui::MenuItem("Open Executable...")) {
-          command->open_exe = true;
-        }
-        if (ImGui::MenuItem("Select BIOS...")) {
-          command->open_bios = true;
-        }
-        ImGui::Separator();
         if (ImGui::MenuItem("Boot", nullptr, false, media_ready(model.media))) {
           command->boot = true;
         }

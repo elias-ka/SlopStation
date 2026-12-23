@@ -71,6 +71,7 @@ slopstation-0.1.0-windows-x64/
   slopstation_cli.exe
   fonts/Inter-Regular.ttf
   fonts/Inter-SemiBold.ttf
+  fonts/Lucide.ttf
   README.md
   UNLICENSE
   LICENSES/
@@ -89,5 +90,5 @@ Third-party code and fonts keep their own licenses.
 ## Third-party code
 
 The binaries link SDL3, Dear ImGui, spdlog, asmjit, and stb, and the shell uses
-the Inter font. The license texts for everything redistributed in a release
-archive live in [LICENSES](LICENSES).
+the Inter and Lucide fonts. The license texts for everything redistributed in a
+release archive live in [LICENSES](LICENSES).

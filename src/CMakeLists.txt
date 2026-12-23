@@ -244,8 +244,8 @@ if(SLOPSTATION_BUILD_SDL)
         target_sources(slopstation PRIVATE "app/slopstation.rc")
     endif()
 
-    # The shell font travels with the binary so the interface looks the same on
-    # every machine. See externals/fonts/OFL.txt.
+    # The shell fonts travel with the binary so the interface looks the same on
+    # every machine. See externals/fonts/OFL.txt and Lucide-ISC.txt.
     add_custom_command(TARGET slopstation POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:slopstation>/fonts"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -254,6 +254,9 @@ if(SLOPSTATION_BUILD_SDL)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PROJECT_SOURCE_DIR}/externals/fonts/Inter-SemiBold.ttf"
                 "$<TARGET_FILE_DIR:slopstation>/fonts/Inter-SemiBold.ttf"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${PROJECT_SOURCE_DIR}/externals/fonts/Lucide.ttf"
+                "$<TARGET_FILE_DIR:slopstation>/fonts/Lucide.ttf"
         COMMENT "Copying the shell fonts"
         VERBATIM
     )

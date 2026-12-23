@@ -26,6 +26,12 @@ static ImFont* ui_try_fonts(char const* const* paths, iz count, f32 size) {
 
 ImFont* g_semibold_font = nullptr;
 
+// Lucide icons merged into the interface font. Codepoints come from
+// lucide-static 1.96.0 font/lucide.css (ISC license).
+static char const* const ICON_LUCIDE_VOLUME_2 = "\xEE\x86\xAB";
+static char const* const ICON_LUCIDE_VOLUME_X = "\xEE\x86\xAC";
+static char const* const ICON_LUCIDE_X = "\xEE\x86\xB2";
+
 void ui_load_fonts(Arena* arena, f32 scale) {
   if (scale < 1.0f) {
     scale = 1.0f;
@@ -65,6 +71,21 @@ void ui_load_fonts(Arena* arena, f32 scale) {
     ImFontConfig config{};
     config.SizePixels = 13.0f;
     (void)ImGui::GetIO().Fonts->AddFontDefault(&config);
+  }
+
+  // Merge the bundled Lucide icon font into the interface face so icon
+  // buttons can render a glyph from the same ImGui text pipeline.
+  if (arena && directory.len > 0) {
+    Str icons =
+        str_join(arena, directory, str_from_cstr("fonts/Lucide.ttf"));
+    if (file_exists(icons)) {
+      static ImWchar const icon_ranges[] = {0xE000, 0xF8FF, 0};
+      ImFontConfig config{};
+      config.MergeMode = true;
+      config.GlyphRanges = icon_ranges;
+      (void)ImGui::GetIO().Fonts->AddFontFromFileTTF(
+          str_to_cstr(arena, icons), 16.0f, &config, icon_ranges);
+    }
   }
 
   // SemiBold is used for the menu-bar labels. It is optional: without the
@@ -170,6 +191,22 @@ static bool media_ready(UiMedia const& media) {
   return media.bios.len > 0 && (media.disc.len > 0 || media.exe.len > 0);
 }
 
+// A square icon button: a hidden-label Button keeps hover/active/nav behavior
+// while the Lucide glyph is centered from the merged icon font.
+static bool icon_button(char const* id, char const* icon, ImVec2 size,
+                        ImU32 color) {
+  ImGui::PushID(id);
+  bool pressed = ImGui::Button("##icon", size);
+  ImGui::PopID();
+  ImVec2 min = ImGui::GetItemRectMin();
+  ImVec2 max = ImGui::GetItemRectMax();
+  ImVec2 icon_size = ImGui::CalcTextSize(icon);
+  ImVec2 pos((min.x + max.x - icon_size.x) * 0.5f,
+             (min.y + max.y - icon_size.y) * 0.5f);
+  ImGui::GetWindowDrawList()->AddText(pos, color, icon);
+  return pressed;
+}
+
 static f32 status_bar_height() {
   return ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
 }
@@ -189,9 +226,14 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
   *open = ImGui::Button("Select...");
   if (value.len > 0) {
     ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.93f, 0.38f, 0.38f, 1.0f));
-    *remove = ImGui::Button("x");
-    ImGui::PopStyleColor();
+    ImU32 remove_color =
+        ImGui::GetColorU32(ImVec4(0.93f, 0.38f, 0.38f, 1.0f));
+    *remove = icon_button("remove", ICON_LUCIDE_X,
+                          ImVec2(ImGui::GetFrameHeight(), 0.0f),
+                          remove_color);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Remove");
+    }
   }
   ImGui::PopID();
 }
@@ -585,41 +627,6 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::End();
 }
 
-static void draw_speaker_icon(ImDrawList* draw, ImVec2 center, f32 size,
-                              bool muted, ImU32 color) {
-  f32 thickness = size * 0.075f;
-  if (thickness < 1.0f) {
-    thickness = 1.0f;
-  }
-
-  // Speaker body: a small rear box joined to a widening cone.
-  ImVec2 box_min(center.x - size * 0.36f, center.y - size * 0.14f);
-  ImVec2 box_max(center.x - size * 0.16f, center.y + size * 0.14f);
-  draw->AddRectFilled(box_min, box_max, color);
-  ImVec2 cone[4] = {
-      ImVec2(center.x - size * 0.16f, center.y - size * 0.15f),
-      ImVec2(center.x + size * 0.06f, center.y - size * 0.34f),
-      ImVec2(center.x + size * 0.06f, center.y + size * 0.34f),
-      ImVec2(center.x - size * 0.16f, center.y + size * 0.15f),
-  };
-  draw->AddConvexPolyFilled(cone, 4, color);
-
-  if (muted) {
-    ImVec2 a(center.x + size * 0.18f, center.y - size * 0.16f);
-    ImVec2 b(center.x + size * 0.40f, center.y + size * 0.16f);
-    ImVec2 c(center.x + size * 0.40f, center.y - size * 0.16f);
-    ImVec2 d(center.x + size * 0.18f, center.y + size * 0.16f);
-    draw->AddLine(a, b, color, thickness);
-    draw->AddLine(c, d, color, thickness);
-  } else {
-    ImVec2 origin(center.x + size * 0.02f, center.y);
-    draw->PathArcTo(origin, size * 0.20f, -0.75f, 0.75f, 12);
-    draw->PathStroke(color, 0, thickness);
-    draw->PathArcTo(origin, size * 0.36f, -0.75f, 0.75f, 16);
-    draw->PathStroke(color, 0, thickness);
-  }
-}
-
 static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
   ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -660,14 +667,10 @@ static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
     } else {
       slider_width = 40.0f * scale;
     }
-    bool toggled = ImGui::Button("##mute", ImVec2(button_size, button_size));
-    ImVec2 button_min = ImGui::GetItemRectMin();
-    ImVec2 button_max = ImGui::GetItemRectMax();
-    ImVec2 button_center((button_min.x + button_max.x) * 0.5f,
-                         (button_min.y + button_max.y) * 0.5f);
-    draw_speaker_icon(
-        ImGui::GetWindowDrawList(), button_center, button_size * 0.72f,
-        options->no_audio,
+    char const* icon =
+        options->no_audio ? ICON_LUCIDE_VOLUME_X : ICON_LUCIDE_VOLUME_2;
+    bool toggled = icon_button(
+        "mute", icon, ImVec2(button_size, button_size),
         ImGui::GetColorU32(options->no_audio ? ImGuiCol_TextDisabled
                                              : ImGuiCol_Text));
     if (toggled) {

@@ -190,7 +190,7 @@ struct FrontendFileFilter {
 // Shows the host's open-file dialog. `on_file` runs on the main thread with an
 // absolute path when the user confirms, and with an empty path on cancel or
 // failure.
-void frontend_open_file_dialog(Frontend* frontend,
+void frontend_open_file_dialog(Frontend* frontend, char const* title,
                                FrontendFileFilter const* filters,
                                u32 filter_count,
                                void (*on_file)(void*, Str path), void* ctx);

@@ -35,6 +35,13 @@ if(SLOPSTATION_BUILD_SDL)
       "SYSTEM ON"
   )
 
+  # Sam Hocevar's portable file dialogs (WTFPL). Vendored under externals so
+  # the windowed shell uses its native backends instead of SDL's dialog code.
+  add_library(portable_file_dialogs INTERFACE)
+  target_include_directories(portable_file_dialogs SYSTEM INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/portable-file-dialogs"
+  )
+
   # Dear ImGui ships no CMakeLists, so it is fetched without building and
   # compiled here into the small set of translation units the shell uses. The
   # demo and the file-dialog helpers are deliberately absent.

@@ -238,7 +238,8 @@ if(SLOPSTATION_BUILD_SDL)
         "app/ui.h"
         "app/ui.cpp"
     )
-    target_link_libraries(slopstation PRIVATE slopstation_host SDL3::SDL3 imgui)
+    target_link_libraries(slopstation PRIVATE slopstation_host SDL3::SDL3 imgui
+        portable_file_dialogs)
     slopstation_set_compile_options(slopstation)
     if(WIN32)
         target_sources(slopstation PRIVATE "app/slopstation.rc")

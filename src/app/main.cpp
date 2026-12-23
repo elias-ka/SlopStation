@@ -346,8 +346,8 @@ static void app_open_dialog(App* app, MediaKind kind) {
   switch (kind) {
   case MediaKind::Bios: {
     static FrontendFileFilter const filters[] = {{"BIOS image", "bin"}};
-    frontend_open_file_dialog(app->frontend, filters, 1, app_dialog_file,
-                              &app->dialogs[(iz)kind]);
+    frontend_open_file_dialog(app->frontend, "Select BIOS", filters, 1,
+                              app_dialog_file, &app->dialogs[(iz)kind]);
     break;
   }
   case MediaKind::Disc: {
@@ -355,14 +355,14 @@ static void app_open_dialog(App* app, MediaKind kind) {
         {"Disc images", "cue;iso;bin"},
         {"All files", "*"},
     };
-    frontend_open_file_dialog(app->frontend, filters, 2, app_dialog_file,
-                              &app->dialogs[(iz)kind]);
+    frontend_open_file_dialog(app->frontend, "Open Disc", filters, 2,
+                              app_dialog_file, &app->dialogs[(iz)kind]);
     break;
   }
   case MediaKind::Executable: {
     static FrontendFileFilter const filters[] = {{"PS-EXE", "exe"}};
-    frontend_open_file_dialog(app->frontend, filters, 1, app_dialog_file,
-                              &app->dialogs[(iz)kind]);
+    frontend_open_file_dialog(app->frontend, "Open Executable", filters, 1,
+                              app_dialog_file, &app->dialogs[(iz)kind]);
     break;
   }
   case MediaKind::Card0:
@@ -371,8 +371,8 @@ static void app_open_dialog(App* app, MediaKind kind) {
         {"Memory card", "mcd;mcr;bin"},
         {"All files", "*"},
     };
-    frontend_open_file_dialog(app->frontend, filters, 2, app_dialog_file,
-                              &app->dialogs[(iz)kind]);
+    frontend_open_file_dialog(app->frontend, "Select Memory Card", filters, 2,
+                              app_dialog_file, &app->dialogs[(iz)kind]);
     break;
   }
   }

@@ -15,6 +15,16 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include <cmath>
+#include <string>
+#include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <portable-file-dialogs.h>
+// windows.h (via rpcndr.h) defines `small` as `char`, which would rewrite
+// PadOutput::small in this translation unit.
+#undef small
 
 // One-writer/one-reader snapshot slots. A writer marks the sequence odd while
 // copying the payload and advances it again when the copy is complete; a
@@ -125,6 +135,12 @@ struct Frontend {
   void* ui_ctx;
   void (*on_drop)(void* ctx, Str path);
   void* drop_ctx;
+
+  // One host file dialog at a time. Portable File Dialogs runs the dialog on
+  // its own thread; the main thread polls completion in frontend_wait.
+  pfd::open_file* dialog;
+  void (*dialog_on_file)(void*, Str path);
+  void* dialog_ctx;
 
   // Worker lifecycle.
   SDL_Thread* worker;
@@ -467,58 +483,88 @@ void frontend_set_volume(Frontend* frontend, u32 volume) {
   (void)SDL_SetAudioStreamGain(frontend->audio, gain);
 }
 
-struct DialogRequest {
-  void (*on_file)(void*, Str path);
-  void* ctx;
-};
-
-static void SDLCALL dialog_trampoline(void* userdata, char const* const* files,
-                                      int) {
-  DialogRequest* request = (DialogRequest*)userdata;
-  if (!request || !request->on_file) {
+static void frontend_cancel_file_dialog(Frontend* frontend) {
+  if (!frontend || !frontend->dialog) {
     return;
   }
-  if (!files) {
-    // SDL reports a failed dialog (no portal, no COM, and so on) as a null
-    // list, and cancel as an empty list. The caller is told either way so it
-    // can clear its pending state.
-    LOG_ERROR(Shell, "file dialog failed: {}", SDL_GetError());
-    request->on_file(request->ctx, Str{});
-    return;
-  }
-  if (!files[0]) {
-    request->on_file(request->ctx, Str{});
-    return;
-  }
-  request->on_file(request->ctx, str_from_cstr(files[0]));
+  (void)frontend->dialog->kill();
+  delete frontend->dialog;
+  frontend->dialog = nullptr;
+  frontend->dialog_on_file = nullptr;
+  frontend->dialog_ctx = nullptr;
 }
 
-void frontend_open_file_dialog(Frontend* frontend,
+static void frontend_poll_file_dialog(Frontend* frontend) {
+  if (!frontend || !frontend->dialog || !frontend->dialog->ready(0)) {
+    return;
+  }
+  std::vector<std::string> files = frontend->dialog->result();
+  delete frontend->dialog;
+  frontend->dialog = nullptr;
+  void (*on_file)(void*, Str) = frontend->dialog_on_file;
+  void* ctx = frontend->dialog_ctx;
+  frontend->dialog_on_file = nullptr;
+  frontend->dialog_ctx = nullptr;
+  frontend->present_dirty = true;
+  Str path{};
+  if (!files.empty() && !files[0].empty()) {
+    path = str_from_cstr(files[0].c_str());
+  }
+  if (on_file) {
+    on_file(ctx, path);
+  }
+}
+
+// Portable File Dialogs takes a flat (name, patterns) list whose patterns are
+// space-separated wildcards; the frontend API uses semicolon-separated
+// extensions without dots or wildcards.
+static std::string pfd_filter_patterns(char const* pattern) {
+  std::string out;
+  char const* cursor = pattern ? pattern : "";
+  while (*cursor) {
+    char const* end = cursor;
+    while (*end && *end != ';') {
+      end++;
+    }
+    std::string token(cursor, end);
+    if (!token.empty()) {
+      if (!out.empty()) {
+        out.push_back(' ');
+      }
+      if (token == "*") {
+        out += "*";
+      } else {
+        out += "*.";
+        out += token;
+      }
+    }
+    cursor = *end ? end + 1 : end;
+  }
+  return out;
+}
+
+void frontend_open_file_dialog(Frontend* frontend, char const* title,
                                FrontendFileFilter const* filters,
                                u32 filter_count,
                                void (*on_file)(void*, Str path), void* ctx) {
-  if (!frontend || !on_file) {
+  if (!frontend || !on_file || frontend->dialog) {
     return;
   }
 
-  SDL_DialogFileFilter* sdl_filters = nullptr;
-  if (filter_count > 0) {
-    sdl_filters =
-        push_array(frontend->arena, SDL_DialogFileFilter, (iz)filter_count);
-    for (u32 i = 0; i < filter_count; i++) {
-      sdl_filters[i].name = filters[i].name;
-      sdl_filters[i].pattern = filters[i].pattern;
-    }
+  std::vector<std::string> pfd_filters;
+  for (u32 i = 0; i < filter_count; i++) {
+    pfd_filters.push_back(filters[i].name ? filters[i].name : "");
+    pfd_filters.push_back(pfd_filter_patterns(filters[i].pattern));
+  }
+  if (pfd_filters.empty()) {
+    pfd_filters.push_back("All files");
+    pfd_filters.push_back("*");
   }
 
-  // The request outlives this call because the dialog completes from the
-  // event loop. One small allocation per dialog from the frontend arena.
-  DialogRequest* request = push_struct(frontend->arena, DialogRequest);
-  request->on_file = on_file;
-  request->ctx = ctx;
-
-  SDL_ShowOpenFileDialog(dialog_trampoline, request, frontend->window,
-                         sdl_filters, (int)filter_count, nullptr, false);
+  frontend->dialog_on_file = on_file;
+  frontend->dialog_ctx = ctx;
+  frontend->dialog = new pfd::open_file(title ? title : "Select file", "",
+                                       pfd_filters);
 }
 
 static void frontend_audio_open(Frontend* frontend, SpuAudioSink* sink) {
@@ -947,6 +993,9 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   frontend->gamepads_ready = false;
   frontend->device_count = 0;
   frontend->present_dirty = true;
+  frontend->dialog = nullptr;
+  frontend->dialog_on_file = nullptr;
+  frontend->dialog_ctx = nullptr;
 
   // Before a machine exists the shell is sized against the default 320x240
   // base image; the first published frame adopts the real display area.
@@ -1124,6 +1173,7 @@ void frontend_destroy(Frontend* frontend) {
   }
   frontend_stop_worker(frontend);
   frontend_stop_rumble(frontend);
+  frontend_cancel_file_dialog(frontend);
   for (u32 i = 0; i < frontend->device_count; i++) {
     if (frontend->devices[i].handle) {
       SDL_CloseGamepad(frontend->devices[i].handle);
@@ -1155,6 +1205,8 @@ void frontend_destroy(Frontend* frontend) {
 
 bool frontend_wait(Frontend* frontend) {
   CHECK(frontend);
+
+  frontend_poll_file_dialog(frontend);
 
   SDL_Event event;
   bool drained = false;
@@ -1200,6 +1252,7 @@ bool frontend_wait(Frontend* frontend) {
   if (drained) {
     frontend->present_dirty = true;
   }
+  frontend_poll_file_dialog(frontend);
   // Publish immediately after draining events so an input event is visible
   // to the next controller poll without waiting for presentation.
   frontend_publish_inputs(frontend);

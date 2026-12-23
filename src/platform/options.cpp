@@ -42,8 +42,6 @@ static void print_help(char const* program, bool app) {
     std::println("  --no-audio     run without opening an audio device");
     std::println("  --audio-stats  print host audio queue health when the "
                  "window closes");
-    std::println("  --stats        show frame rate, ms/frame, and audio queue "
-                 "depth in the title");
     std::println(
         "  --scale N      size the window for this run: 0 = largest whole "
         "multiple "
@@ -120,8 +118,6 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       options->no_audio = true;
     } else if (arg == "--audio-stats" && app) {
       options->audio_stats = true;
-    } else if (arg == "--stats" && app) {
-      options->stats = true;
     } else if (arg == "--vsync" && app) {
       options->vsync = true;
     } else if (arg == "--no-vsync" && app) {

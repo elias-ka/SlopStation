@@ -53,7 +53,6 @@ exe  =
 scale      = 0
 fullscreen = 0
 bilinear   = 0
-stats      = 0
 
 [audio]
 enabled = 1
@@ -83,7 +82,6 @@ rumble = 1
 | `[video]` | `scale` | `0` = fit the desktop, `1` .. `8` = whole multiples (default `2`) |
 | | `fullscreen` | `0` or `1` |
 | | `bilinear` | `0` or `1` |
-| | `stats` | `0` or `1`, frame rate in the window title |
 | `[audio]` | `enabled` | `0` or `1` |
 | | `volume` | `0` .. `100` percent |
 | `[emulation]` | `region` | `auto`, `america`, `europe`, `japan` |
@@ -142,15 +140,30 @@ category's settings appear as labeled rows on the right. Changes are saved
 automatically; `Close` dismisses the dialog without changing the current
 machine state. Boot-time pages show a next-boot note while a game runs.
 
+## Status bar
+
+A bottom status bar is shown in the launcher and while a game runs or is
+paused. It displays the live frame rate, frame time in ms/frame, and audio queue
+depth in ms. On the right, the Mute/Unmute button toggles audio output and the
+volume slider adjusts output volume; both take effect immediately and persist
+in `slopstation.ini`. The window title does not include frame stats.
+
+## Window shortcuts
+
+`F11` toggles fullscreen in every state and persists the choice like the
+Fullscreen setting. `Ctrl +` and `Ctrl -` step the window size by one whole
+multiple of the current base image, clamped between 1x and the largest multiple
+that fits the display; the resize is a one-shot request and is not stored as a
+setting. Keypad plus and minus work as well.
+
 ## What applies when
 
 Video and audio changes take effect immediately: scale, fullscreen, bilinear
-filtering, the title stats readout, and volume. Controller assignment, the
-Analog control, and the Rumble toggle also apply immediately; the controller
-identities and Rumble choice persist, while a pad's current analog mode resets
-at the next boot. Emulation settings and the memory-card slots are marked
-**restart required** while a game runs; they are saved at once and applied at
-the next boot.
+filtering, and volume. Controller assignment, the Analog control, and the
+Rumble toggle also apply immediately; the controller identities and Rumble
+choice persist, while a pad's current analog mode resets at the next boot.
+Emulation settings and the memory-card slots are marked **restart required**
+while a game runs; they are saved at once and applied at the next boot.
 
 ## Drag and drop
 

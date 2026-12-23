@@ -46,6 +46,16 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
 // sizes never replace it) into `out`.
 void frontend_window_geometry(Frontend* frontend, FrontendWindowPlacement* out);
 
+// Whole multiples of the current base image: `current` is what the window
+// currently shows (at least 1), and `limit` is the largest multiple that fits
+// the primary display's usable bounds.
+struct FrontendScaleRange {
+  u32 current = 1;
+  u32 limit = 1;
+};
+
+FrontendScaleRange frontend_scale_range(Frontend* frontend);
+
 void frontend_destroy(Frontend* frontend);
 
 // Emulation worker. The worker owns the machine, audio output, and frame
@@ -201,9 +211,15 @@ u32 frontend_audio_wanted(Frontend* frontend);
 // Enables the queue-health summary printed when the frontend closes.
 void frontend_audio_stats_enable(Frontend* frontend, bool enabled);
 
-// Shows the frame rate, per-frame time, and audio queue depth in the window
-// title. Off by default; the readout is a diagnostic, not a normal HUD.
-void frontend_stats_enable(Frontend* frontend, bool enabled);
+// Latest shell readouts sampled on the presenting thread (500 ms cadence).
+struct FrontendPerformanceStats {
+  f32 fps = 0.0f;
+  f32 frame_ms = 0.0f;
+  f32 audio_ms = 0.0f;
+};
+
+void frontend_performance_stats(Frontend* frontend,
+                                FrontendPerformanceStats* out);
 
 // Supplies the shell drawing callback. It runs once per presented frame, after
 // the game picture, in window coordinates, so the interface is never scaled

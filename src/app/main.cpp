@@ -387,7 +387,6 @@ static void app_apply_live_settings(App* app) {
   frontend_set_vsync(app->frontend, app->options.vsync);
   frontend_set_volume(app->frontend,
                       app->options.no_audio ? 0 : app->options.volume);
-  frontend_stats_enable(app->frontend, app->options.stats);
   frontend_set_rumble_enabled(app->frontend, app->options.rumble_enabled);
 }
 
@@ -472,7 +471,6 @@ static void app_sync_saved_options(App* app) {
   to.window_geometry_set = from.window_geometry_set;
   to.fullscreen = from.fullscreen;
   to.vsync = from.vsync;
-  to.stats = from.stats;
   to.no_audio = from.no_audio;
   to.volume = from.volume;
   to.region = from.region;
@@ -632,6 +630,9 @@ static void window_draw_ui(void* ctx) {
   App* app = (App*)ctx;
   UiControllers controllers{};
   app_fill_controllers(app, &controllers);
+  FrontendPerformanceStats performance{};
+  frontend_performance_stats(app->frontend, &performance);
+  FrontendScaleRange scale_range = frontend_scale_range(app->frontend);
   UiModel model{
       .state = app->state,
       .media = app->media,
@@ -640,6 +641,9 @@ static void window_draw_ui(void* ctx) {
       .local_bios = &app->local_bios,
       .controllers = &controllers,
       .settings_locked = app->state != AppState::Launcher,
+      .stats = {performance.fps, performance.frame_ms, performance.audio_ms},
+      .window_scale_current = scale_range.current,
+      .window_scale_limit = scale_range.limit,
   };
   ui_frame(app->ui, model, &app->commands);
 }
@@ -771,7 +775,6 @@ int main(int argc, char** argv) {
   frontend_set_ui(app.frontend, window_draw_ui, &app);
   frontend_set_drop_handler(app.frontend, app_dropped_file, &app);
   frontend_audio_stats_enable(app.frontend, options.audio_stats);
-  frontend_stats_enable(app.frontend, options.stats);
   app_apply_live_settings(&app);
   app.emulation_start = frontend_now_ns();
 

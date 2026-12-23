@@ -43,6 +43,13 @@ struct UiControllers {
   UiControllerPort ports[2];
 };
 
+// Live performance readouts shown in the bottom status bar.
+struct UiStats {
+  f32 fps = 0.0f;
+  f32 frame_ms = 0.0f;
+  f32 audio_ms = 0.0f;
+};
+
 // Everything the shell reads and edits. `options` and `recent` are mutated in
 // place; main.cpp saves and applies the result when `settings_changed` is set.
 struct UiModel {
@@ -53,6 +60,9 @@ struct UiModel {
   BiosFileList const* local_bios;
   UiControllers const* controllers;
   bool settings_locked; // a machine is running: boot-time settings wait
+  UiStats stats;
+  u32 window_scale_current = 1; // whole multiple currently shown
+  u32 window_scale_limit = 1;   // largest multiple that fits the display
 };
 
 // What the shell asked for this frame. main.cpp clears the struct and then

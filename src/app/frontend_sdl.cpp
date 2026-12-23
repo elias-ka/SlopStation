@@ -131,14 +131,15 @@ struct Frontend {
   SDL_AtomicInt running;
   SDL_AtomicInt failed;
 
-  // Optional frame-o-meter (`--stats`). The emulation thread counts published
-  // frames; the presenting thread turns the count into a rate and shows it in
-  // the window title, so a slow scene reports a number instead of a feeling.
-  bool stats;
+  // Shell frame meter. The emulation thread counts published frames; the
+  // presenting thread turns the count into a rate for the status bar.
   Str base_title;
   SDL_AtomicInt stats_frames;
   u64 stats_last_ns;
   u32 stats_last_frames;
+  f32 stats_fps;
+  f32 stats_frame_ms;
+  f32 stats_audio_ms;
 
   // Queue health for `--audio-stats`. Zero-filled until the device opens.
   u32 audio_min_queued;
@@ -301,11 +302,20 @@ void frontend_audio_stats_enable(Frontend* frontend, bool enabled) {
   }
 }
 
-void frontend_stats_enable(Frontend* frontend, bool enabled) {
+void frontend_performance_stats(Frontend* frontend,
+                                FrontendPerformanceStats* out) {
+  if (!out) {
+    return;
+  }
+  *out = {};
   if (frontend) {
-    frontend->stats = enabled;
+    out->fps = frontend->stats_fps;
+    out->frame_ms = frontend->stats_frame_ms;
+    out->audio_ms = frontend->stats_audio_ms;
   }
 }
+
+
 
 void frontend_set_ui(Frontend* frontend, void (*draw)(void* ctx), void* ctx) {
   if (!frontend) {
@@ -342,6 +352,11 @@ void frontend_clear_content(Frontend* frontend) {
   if (frontend) {
     frontend->has_content = false;
     frontend->present_dirty = true;
+    frontend->stats_last_ns = 0;
+    frontend->stats_last_frames = 0;
+    frontend->stats_fps = 0.0f;
+    frontend->stats_frame_ms = 0.0f;
+    frontend->stats_audio_ms = 0.0f;
   }
 }
 
@@ -403,6 +418,33 @@ void frontend_set_scale(Frontend* frontend, u32 scale) {
   SDL_SetWindowSize(frontend->window, (int)(frontend->output_width * effective),
                     (int)(frontend->output_height * effective));
   frontend_refresh_window_placement(frontend);
+}
+
+FrontendScaleRange frontend_scale_range(Frontend* frontend) {
+  FrontendScaleRange range{};
+  if (!frontend || frontend->output_width == 0 ||
+      frontend->output_height == 0) {
+    return range;
+  }
+  range.limit =
+      frontend_fit_scale(frontend->output_width, frontend->output_height, 0);
+  if (frontend->window) {
+    int width = 0;
+    int height = 0;
+    if (SDL_GetWindowSize(frontend->window, &width, &height) && width > 0 &&
+        height > 0) {
+      u32 scale_x = (u32)width / frontend->output_width;
+      u32 scale_y = (u32)height / frontend->output_height;
+      u32 current = scale_x < scale_y ? scale_x : scale_y;
+      if (current > range.limit) {
+        current = range.limit;
+      }
+      if (current > 0) {
+        range.current = current;
+      }
+    }
+  }
+  return range;
 }
 
 void frontend_set_fullscreen(Frontend* frontend, bool enabled) {
@@ -624,8 +666,7 @@ static void frontend_ui_shutdown(Frontend* frontend) {
 }
 
 // The title names the build first: `SlopStation <version>` in the launcher and
-// `SlopStation <version> | <game>` while a game runs. The stats readout appends
-// to whichever one is current.
+// `SlopStation <version> | <game>` while a game runs.
 static Str compose_title(Arena* arena, Str title) {
   return title.len > 0
              ? str_concat(arena,
@@ -1229,13 +1270,10 @@ void frontend_capture(Frontend* frontend) {
   }
 }
 
-// Turns the published-frame counter into a rate for the window title. Runs on
-// the presenting thread a couple of times a second, so the arithmetic and the
-// window call stay off the emulation path.
+// Turns the published-frame counter into a rate for the shell status bar. Runs
+// on the presenting thread every 500 ms, so the arithmetic stays off the
+// emulation path.
 static void frontend_stats_tick(Frontend* frontend) {
-  if (!frontend->stats) {
-    return;
-  }
   u64 now = (u64)SDL_GetTicksNS();
   if (frontend->stats_last_ns == 0) {
     frontend->stats_last_ns = now;
@@ -1255,12 +1293,9 @@ static void frontend_stats_tick(Frontend* frontend) {
   f64 audio_ms =
       (f64)frontend_audio_queued(frontend) * 1000.0 / (f64)FRONTEND_AUDIO_RATE;
 
-  char title[256];
-  std::snprintf(title, sizeof(title),
-                "%.*s | %.1f fps  %.1f ms/frame  audio %.0f ms",
-                (int)frontend->base_title.len, frontend->base_title.data, fps,
-                ms, audio_ms);
-  SDL_SetWindowTitle(frontend->window, title);
+  frontend->stats_fps = (f32)fps;
+  frontend->stats_frame_ms = (f32)ms;
+  frontend->stats_audio_ms = (f32)audio_ms;
 
   frontend->stats_last_ns = now;
   frontend->stats_last_frames = frames;

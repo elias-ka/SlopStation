@@ -170,6 +170,10 @@ static bool media_ready(UiMedia const& media) {
   return media.bios.len > 0 && (media.disc.len > 0 || media.exe.len > 0);
 }
 
+static f32 status_bar_height() {
+  return ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
+}
+
 // One launcher row: label, current value, and a Select button, plus a red
 // remove (X) button once a value is attached. Each row pushes its label as an
 // ID so the three rows do not share widget IDs.
@@ -417,6 +421,8 @@ static void draw_about(Ui* ui) {
     about_key_row("Start / Select", "Return / Backspace");
     about_key_row("L1 / R1", "Q / E");
     about_key_row("L2 / R2", "1 / 3");
+    about_key_row("Fullscreen", "F11");
+    about_key_row("Window size", "Ctrl + / Ctrl -");
     ImGui::EndTable();
   }
 
@@ -489,8 +495,12 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   (void)ui;
   UiMedia const& media = model.media;
   ImGuiViewport* viewport = ImGui::GetMainViewport();
+  f32 launcher_height = viewport->WorkSize.y - status_bar_height();
+  if (launcher_height < 1.0f) {
+    launcher_height = 1.0f;
+  }
   ImGui::SetNextWindowPos(viewport->WorkPos);
-  ImGui::SetNextWindowSize(viewport->WorkSize);
+  ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, launcher_height));
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -573,6 +583,71 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   }
 
   ImGui::End();
+}
+
+static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
+  Options* options = model.options;
+  ImGuiViewport* viewport = ImGui::GetMainViewport();
+  ImGuiStyle const& style = ImGui::GetStyle();
+  f32 height = status_bar_height();
+  ImGui::SetNextWindowPos(
+      ImVec2(viewport->Pos.x, viewport->Pos.y + viewport->Size.y - height));
+  ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, height));
+  ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+  ImGui::PushStyleVar(
+      ImGuiStyleVar_WindowPadding,
+      ImVec2(style.WindowPadding.x, style.WindowPadding.y * 0.5f));
+  if (ImGui::Begin("##status-bar", nullptr, flags)) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%.1f fps", model.stats.fps);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%.1f ms/frame", model.stats.frame_ms);
+    ImGui::SameLine();
+    ImGui::TextDisabled("audio %.0f ms", model.stats.audio_ms);
+
+    char const* mute_label = options->no_audio ? "Unmute" : "Mute";
+    f32 scale = style.FontScaleMain;
+    if (scale < 1.0f) {
+      scale = 1.0f;
+    }
+    f32 spacing = style.ItemSpacing.x;
+    f32 button_width =
+        ImGui::CalcTextSize(mute_label).x + style.FramePadding.x * 2.0f;
+    f32 slider_width = 130.0f * scale;
+    ImGui::SameLine();
+    f32 available = ImGui::GetContentRegionAvail().x;
+    f32 group_width = button_width + spacing + slider_width;
+    if (available > group_width) {
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + available - group_width);
+    } else if (available > button_width + spacing + 40.0f * scale) {
+      slider_width = available - button_width - spacing;
+    } else {
+      slider_width = 40.0f * scale;
+    }
+    if (ImGui::Button(mute_label)) {
+      options->no_audio = !options->no_audio;
+      command->settings_changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(options->no_audio ? "Restore audio output"
+                                          : "Mute audio output");
+    }
+    ImGui::SameLine();
+    int volume = (int)options->volume;
+    ImGui::SetNextItemWidth(slider_width);
+    if (ImGui::SliderInt("##status-volume", &volume, 0, 100, "%d%%")) {
+      options->volume = (u32)volume;
+      command->settings_changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Output volume");
+    }
+  }
+  ImGui::End();
+  ImGui::PopStyleVar();
 }
 
 static void controller_port_row(UiControllers const* controllers, u32 port,
@@ -694,8 +769,6 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
         toggle_item("Fullscreen", &options->fullscreen, false);
     command->settings_changed |=
         toggle_item("VSync", &options->vsync, false);
-    command->settings_changed |=
-        toggle_item("Frame stats in title", &options->stats, false);
     break;
   case SETTINGS_PAGE_AUDIO: {
     bool enabled = !options->no_audio;
@@ -872,12 +945,50 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::EndPopup();
 }
 
+static void step_window_scale(Ui* ui, UiModel const& model,
+                              UiCommand* command, s32 delta) {
+  u32 current = model.window_scale_current > 0 ? model.window_scale_current : 1;
+  u32 limit = model.window_scale_limit > 0 ? model.window_scale_limit : 8;
+  if (limit > 8) {
+    limit = 8;
+  }
+  if (current > limit) {
+    current = limit;
+  }
+  s64 next = (s64)current + delta;
+  if (next < 1) {
+    next = 1;
+  }
+  if (next > (s64)limit) {
+    next = (s64)limit;
+  }
+  ui->window_size_current = (int)next;
+  if ((u32)next != current) {
+    command->window_scale_request = (s32)next;
+  }
+}
+
 void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
 
   if (ui->window_size_current < 0) {
     int initial = options ? (int)options->scale : 2;
     ui->window_size_current = initial < 0 ? 0 : (initial > 8 ? 8 : initial);
+  }
+
+  if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
+    options->fullscreen = !options->fullscreen;
+    command->settings_changed = true;
+  }
+  if (ImGui::GetIO().KeyCtrl) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Equal, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false)) {
+      step_window_scale(ui, model, command, 1);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false)) {
+      step_window_scale(ui, model, command, -1);
+    }
   }
 
   if (ImGui::BeginMainMenuBar()) {
@@ -966,6 +1077,7 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   if (model.state == AppState::Launcher) {
     draw_launcher(ui, model, command);
   }
+  draw_status_bar(ui, model, command);
   draw_settings(ui, model, command);
   draw_about(ui);
 }

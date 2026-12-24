@@ -64,7 +64,6 @@ static constexpr f32 UI_SCALE_REFERENCE_HEIGHT = 900.0f;
 static constexpr f32 UI_SCALE_MIN = 1.0f;
 static constexpr f32 UI_SCALE_MAX = 3.0f;
 static constexpr u64 FRONTEND_STATS_INTERVAL_NS = 500'000'000ull;
-static constexpr f64 NS_PER_SECOND = 1'000'000'000.0;
 static constexpr Sint16 TRIGGER_PRESS_THRESHOLD = 16384;
 static constexpr f32 STICK_DIGITAL_THRESHOLD = 0.5f;
 static constexpr u32 RUMBLE_LARGE_TO_U16_SCALE = 257u;
@@ -1363,7 +1362,7 @@ static void frontend_stats_tick(Frontend* frontend) {
   }
   u32 frames = (u32)SDL_GetAtomicInt(&frontend->stats_frames);
   u32 delta = frames - frontend->stats_last_frames;
-  f64 seconds = (f64)elapsed_ns / NS_PER_SECOND;
+  f64 seconds = (f64)elapsed_ns / (f64)NS_PER_SECOND;
   f64 fps = (f64)delta / seconds;
   f64 ms = delta ? seconds * 1000.0 / (f64)delta : 0.0;
   f64 audio_ms =

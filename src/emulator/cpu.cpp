@@ -2,18 +2,163 @@
 
 #include "block_cache.h"
 
+enum : u32 {
+  INSTRUCTION_BYTES = 4u,
+  RETURN_ADDRESS_OFFSET = 8u,
+  PHYSICAL_ADDRESS_MASK = 0x1FFFFFFFu,
+  JUMP_PAGE_MASK = 0xF0000000u,
+  WATCH_HASH_MULTIPLIER = 0x9E3779B1u,
+  WATCH_HASH_SHIFT = 26u,
+  SHIFT_AMOUNT_MASK = 31u,
+  MUL_SMALL_MAGNITUDE = 0x7FFu,
+  MUL_MEDIUM_MAGNITUDE = 0xFFFFFu,
+  MUL_LATENCY_SMALL = 6u,
+  MUL_LATENCY_MEDIUM = 9u,
+  MUL_LATENCY_LARGE = 13u,
+  DIV_LATENCY = 36u,
+  MIN_INSTRUCTION_CYCLES = 1u,
+  DEFAULT_PAGE_FETCH_CYCLES = 7u,
+  JIT_ACCESS_SIZE_MASK = 7u,
+  JIT_ACCESS_SIGN_BIT = 8u,
+  REGIMM_BGEZ_BIT = 1u,
+  REGIMM_LINK_MASK = 0x1Eu,
+  REGIMM_LINK_VALUE = 0x10u,
+  MULDIV_KIND_MULT = 0,
+  MULDIV_KIND_MULTU = 1,
+  MULDIV_KIND_DIV = 2,
+  MULDIV_KIND_DIVU = 3,
+};
+
+static_assert((1u << (32u - WATCH_HASH_SHIFT)) == CPU_WATCH_HASH_SLOTS,
+              "watch hash shift must index the slot table");
+
+enum : u32 {
+  OP_SPECIAL = 0x00,
+  OP_REGIMM = 0x01,
+  OP_J = 0x02,
+  OP_JAL = 0x03,
+  OP_BEQ = 0x04,
+  OP_BNE = 0x05,
+  OP_BLEZ = 0x06,
+  OP_BGTZ = 0x07,
+  OP_ADDI = 0x08,
+  OP_ADDIU = 0x09,
+  OP_SLTI = 0x0A,
+  OP_SLTIU = 0x0B,
+  OP_ANDI = 0x0C,
+  OP_ORI = 0x0D,
+  OP_XORI = 0x0E,
+  OP_LUI = 0x0F,
+  OP_COP0 = 0x10,
+  OP_COP1 = 0x11,
+  OP_COP2 = 0x12,
+  OP_COP3 = 0x13,
+  OP_LB = 0x20,
+  OP_LH = 0x21,
+  OP_LWL = 0x22,
+  OP_LW = 0x23,
+  OP_LBU = 0x24,
+  OP_LHU = 0x25,
+  OP_LWR = 0x26,
+  OP_SB = 0x28,
+  OP_SH = 0x29,
+  OP_SWL = 0x2A,
+  OP_SW = 0x2B,
+  OP_SWR = 0x2E,
+  OP_LWC0 = 0x30,
+  OP_LWC1 = 0x31,
+  OP_LWC2 = 0x32,
+  OP_LWC3 = 0x33,
+  OP_SWC0 = 0x38,
+  OP_SWC1 = 0x39,
+  OP_SWC2 = 0x3A,
+  OP_SWC3 = 0x3B,
+};
+
+enum : u32 {
+  SPECIAL_SLL = 0x00,
+  SPECIAL_SRL = 0x02,
+  SPECIAL_SRA = 0x03,
+  SPECIAL_SLLV = 0x04,
+  SPECIAL_SRLV = 0x06,
+  SPECIAL_SRAV = 0x07,
+  SPECIAL_JR = 0x08,
+  SPECIAL_JALR = 0x09,
+  SPECIAL_SYSCALL = 0x0C,
+  SPECIAL_BREAK = 0x0D,
+  SPECIAL_MFHI = 0x10,
+  SPECIAL_MTHI = 0x11,
+  SPECIAL_MFLO = 0x12,
+  SPECIAL_MTLO = 0x13,
+  SPECIAL_MULT = 0x18,
+  SPECIAL_MULTU = 0x19,
+  SPECIAL_DIV = 0x1A,
+  SPECIAL_DIVU = 0x1B,
+  SPECIAL_ADD = 0x20,
+  SPECIAL_ADDU = 0x21,
+  SPECIAL_SUB = 0x22,
+  SPECIAL_SUBU = 0x23,
+  SPECIAL_AND = 0x24,
+  SPECIAL_OR = 0x25,
+  SPECIAL_XOR = 0x26,
+  SPECIAL_NOR = 0x27,
+  SPECIAL_SLT = 0x2A,
+  SPECIAL_SLTU = 0x2B,
+};
+
+enum : u32 {
+  COP_RS_MFC = 0x00,
+  COP0_RS_MFC0 = 0x00,
+  COP0_RS_MTC0 = 0x04,
+  COP0_RS_BC0 = 0x08,
+  COP0_RS_RFE = 0x10,
+  COP0_FUNCT_RFE = 0x10,
+};
+
+enum : u32 {
+  COP2_RS_MFC2 = 0x00,
+  COP2_RS_CFC2 = 0x02,
+  COP2_RS_MTC2 = 0x04,
+  COP2_RS_CTC2 = 0x06,
+  COP2_RS_BC2 = 0x08,
+  COP2_RS_COMMAND_BASE = 0x10,
+};
+
 static inline u32 get_gpr(Cpu* cpu, u32 index) { return cpu->gpr[index]; }
+
+static inline bool cpu_in_isolated_mode(Cpu const* cpu) {
+  return (cpu->cop0[COP0_SR] & SR_ISC) != 0;
+}
+
+static inline u32 sign_extend_byte(u32 value) { return (u32)(s32)(s8)value; }
+
+static inline u32 sign_extend_half(u32 value) { return (u32)(s32)(s16)value; }
+
+static inline u32 page_fetch_cycles(u8 cost) {
+  return cost ? (u32)cost : DEFAULT_PAGE_FETCH_CYCLES;
+}
+
+static inline u32 minimum_cycles(u32 cycles) {
+  return cycles ? cycles : MIN_INSTRUCTION_CYCLES;
+}
+
+static inline u32 op_fetch_cycles(CachedOp const* op) {
+  u32 const cycles = op->fetch_cycles;
+  return cycles ? cycles : MIN_INSTRUCTION_CYCLES;
+}
 
 // Cached interrupt predicate: nonzero when SR.IEC is set and a masked pending
 // CAUSE bit is set. Keeping the result in the CPU turns an idle block-entry
 // check into one load and a branch.
-static inline u32 irq_pending_from_cpu(Cpu const* cpu) {
-  u32 sr = cpu->cop0[COP0_SR];
+static inline u32 irq_pending_bits(u32 sr, u32 cause) {
   if ((sr & SR_IEC) == 0) {
     return 0;
   }
-  u32 mask = sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2);
-  return cpu->cop0[COP0_CAUSE] & mask;
+  return cause & sr & CAUSE_IP_MASK;
+}
+
+static inline u32 irq_pending_from_cpu(Cpu const* cpu) {
+  return irq_pending_bits(cpu->cop0[COP0_SR], cpu->cop0[COP0_CAUSE]);
 }
 
 static inline void refresh_irq_pending(Cpu* cpu) {
@@ -25,6 +170,10 @@ void cpu_refresh_irq_pending(Cpu* cpu) {
   refresh_irq_pending(cpu);
 }
 
+static inline u32 watch_hash_slot(u32 pc) {
+  return (pc * WATCH_HASH_MULTIPLIER) >> WATCH_HASH_SHIFT;
+}
+
 bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   DCHECK(slots);
   if (count > (iz)(CPU_WATCH_HASH_SLOTS / 2)) {
@@ -32,8 +181,8 @@ bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   }
   mem_zero(slots, (iz)(CPU_WATCH_HASH_SLOTS * sizeof(u32)));
   for (iz i = 0; i < count; i++) {
-    u32 entry = pc[i] | 1u;
-    u32 slot = (pc[i] * 0x9E3779B1u) >> 26;
+    u32 const entry = pc[i] | 1u;
+    u32 slot = watch_hash_slot(pc[i]);
     while (slots[slot] != 0) {
       slot = (slot + 1u) & (CPU_WATCH_HASH_SLOTS - 1u);
     }
@@ -42,19 +191,23 @@ bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   return true;
 }
 
+static inline bool watch_hash_hit(u32 const* hash, u32 pc) {
+  u32 slot = watch_hash_slot(pc);
+  for (;;) {
+    u32 const entry = hash[slot];
+    if (entry == 0) {
+      return false;
+    }
+    if (entry == (pc | 1u)) {
+      return true;
+    }
+    slot = (slot + 1u) & (CPU_WATCH_HASH_SLOTS - 1u);
+  }
+}
+
 static inline bool watch_hit(CpuWatch const& watch, u32 pc) {
   if (watch.hash != nullptr) {
-    u32 slot = (pc * 0x9E3779B1u) >> 26;
-    for (;;) {
-      u32 entry = watch.hash[slot];
-      if (entry == 0) {
-        return false;
-      }
-      if (entry == (pc | 1u)) {
-        return true;
-      }
-      slot = (slot + 1u) & (CPU_WATCH_HASH_SLOTS - 1u);
-    }
+    return watch_hash_hit(watch.hash, pc);
   }
   for (iz i = 0; i < watch.count; i++) {
     if (watch.pc[i] == pc) {
@@ -71,9 +224,13 @@ static inline void set_gpr(Cpu* cpu, u32 index, u32 value) {
   }
 }
 
+static bool exception_has_badvaddr(u32 code) {
+  return code == EXC_ADEL || code == EXC_ADES;
+}
+
 static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
-  bool delay = cpu->in_delay_slot;
-  u32 epc = delay ? cpu->current_pc - 4 : cpu->current_pc;
+  bool const delay = cpu->in_delay_slot;
+  u32 const epc = delay ? cpu->current_pc - INSTRUCTION_BYTES : cpu->current_pc;
 
   // A load that was still in its delay slot when the exception arrived
   // completes while the handler runs, so both the saved context and the
@@ -84,10 +241,10 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
     cpu->pending_load.valid = false;
   }
 
+  // ps1_docs/cpu/cpuspecifications.md, cop0r13 (CAUSE)
   u32 cause = cpu->cop0[COP0_CAUSE];
-  cause = (cause & ~0x7Cu) | (code << 2);
-  // CE holds the coprocessor number for a Coprocessor Unusable exception.
-  cause = (cause & ~0x30000000u) | ((ce & 3u) << 28);
+  cause = (cause & ~(CAUSE_CODE_MASK | CAUSE_CE_MASK)) |
+          (code << CAUSE_CODE_SHIFT) | ((ce & 3u) << CAUSE_CE_SHIFT);
   if (delay) {
     cause |= CAUSE_BD;
     cause = (cause & ~CAUSE_BT) | (cpu->branch_taken ? CAUSE_BT : 0u);
@@ -97,21 +254,21 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   cpu->cop0[COP0_CAUSE] = cause;
   cpu->cop0[COP0_EPC] = epc;
 
-  if (code == EXC_ADEL || code == EXC_ADES) {
+  if (exception_has_badvaddr(code)) {
     cpu->cop0[COP0_BADVADDR] = badvaddr;
   }
 
   // current -> previous, previous -> old, old cleared, matching rfe's inverse.
   // ps1_docs/cpu/cpuspecifications.md (SR bit table)
-  u32 sr = cpu->cop0[COP0_SR];
-  cpu->cop0[COP0_SR] = (sr & ~0x3Fu) | ((sr & 0x0Fu) << 2);
+  u32 const sr = cpu->cop0[COP0_SR];
+  cpu->cop0[COP0_SR] =
+      (sr & ~SR_MODE_MASK) | ((sr & SR_MODE_STACK_MASK) << SR_MODE_SHIFT);
   refresh_irq_pending(cpu);
 
   cpu->pc = CPU_EXCEPTION_VECTOR;
-  cpu->next_pc = CPU_EXCEPTION_VECTOR + 4;
+  cpu->next_pc = CPU_EXCEPTION_VECTOR + INSTRUCTION_BYTES;
   cpu->in_delay_slot = false;
   cpu->delay_next = false;
-  cpu->pending_load.valid = false;
   cpu->exception_taken = true;
 }
 
@@ -121,7 +278,8 @@ static void execute(Cpu* cpu, Bus* bus, u32 inst);
 // interrupt taken on a COP2 command executes the command anyway, and EPC
 // still points at it so the BIOS handler can advance past it.
 static bool is_gte_command(u32 inst) {
-  return (inst >> 26) == 0x12u && ((inst >> 21) & 0x1Fu) >= 0x10u;
+  u32 const rs = (inst >> INST_RS_SHIFT) & INST_REG_MASK;
+  return (inst >> 26) == OP_COP2 && rs >= COP2_RS_COMMAND_BASE;
 }
 
 static void check_interrupt(Cpu* cpu, Bus* bus) {
@@ -129,21 +287,18 @@ static void check_interrupt(Cpu* cpu, Bus* bus) {
   // masked by SR bits 8-9; the interrupt controller drives IP2 through SR bit
   // 10. ps1_docs/cpu/cpuspecifications.md, cop0r13 and SR bit table.
   u32 const sr = cpu->cop0[COP0_SR];
-  if ((sr & SR_IEC) == 0 ||
-      (cpu->cop0[COP0_CAUSE] & sr & (CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2)) == 0) {
+  if (irq_pending_bits(sr, cpu->cop0[COP0_CAUSE]) == 0) {
     return;
   }
-  {
-    // A command in a branch delay slot is excluded: the documented BIOS
-    // workaround does not cover that case.
-    if (!cpu->in_delay_slot && (sr & SR_CU2) != 0) {
-      u32 inst = bus_fetch32(bus, cpu->current_pc);
-      if (!bus->fault && is_gte_command(inst)) {
-        execute(cpu, bus, inst);
-      }
+  // A command in a branch delay slot is excluded: the documented BIOS
+  // workaround does not cover that case.
+  if (!cpu->in_delay_slot && (sr & SR_CU2) != 0) {
+    u32 const inst = bus_fetch32(bus, cpu->current_pc);
+    if (!bus->fault && is_gte_command(inst)) {
+      execute(cpu, bus, inst);
     }
-    take_exception(cpu, EXC_INT, 0);
   }
+  take_exception(cpu, EXC_INT, 0);
 }
 
 static void branch_set(Cpu* cpu, u32 target, bool take) {
@@ -155,7 +310,12 @@ static void branch_set(Cpu* cpu, u32 target, bool take) {
 }
 
 static u32 branch_target(Cpu* cpu, InstFields f) {
-  return cpu->current_pc + 4 + (imm_se(f) << 2);
+  return cpu->current_pc + INSTRUCTION_BYTES + (imm_se(f) << 2);
+}
+
+static u32 jump_target(Cpu* cpu, InstFields f) {
+  return ((cpu->current_pc + INSTRUCTION_BYTES) & JUMP_PAGE_MASK) |
+         (f.target << 2);
 }
 
 // Isolated-mode i-cache access. ps1_docs/system/memorycontrol.md, "FFFE0130h -
@@ -167,6 +327,9 @@ static u32 branch_target(Cpu* cpu, InstFields f) {
 enum : u32 {
   ICACHE_CODE_WORDS = 1024,
   ICACHE_TAG_LINES = 256,
+  ICACHE_TAG_VALID_MASK = 0xFu,
+  ICACHE_TAG_ADDR_MASK = 0xFFFFF000u,
+  ICACHE_TAG_MATCH = 0x10u,
   BCC_TAG = 1u << 2,
   BCC_IS1 = 1u << 11,
 };
@@ -180,29 +343,32 @@ static u32 icache_tag_index(u32 addr) {
 }
 
 static u32 icache_read(Cpu const* cpu, Bus const* bus, u32 addr) {
-  u32 bcc = bus->cache_control;
+  u32 const bcc = bus->cache_control;
   if ((bcc & BCC_IS1) == 0) {
     // IS1 clear addresses nothing, but a load still returns what an earlier
     // 0001E988h isolated store left in code-word storage.
     return cpu->icache_code[icache_code_index(addr)];
   }
   if ((bcc & BCC_TAG) != 0) {
-    u32 tag = cpu->icache_tag[icache_tag_index(addr)];
-    u32 valid = tag & 0xFu;
-    u32 match = (tag & 0xFFFFF000u) == (addr & 0xFFFFF000u) ? 0x10u : 0u;
+    u32 const tag = cpu->icache_tag[icache_tag_index(addr)];
+    u32 const valid = tag & ICACHE_TAG_VALID_MASK;
+    u32 const match =
+        (tag & ICACHE_TAG_ADDR_MASK) == (addr & ICACHE_TAG_ADDR_MASK)
+            ? ICACHE_TAG_MATCH
+            : 0u;
     return valid | match;
   }
   return cpu->icache_code[icache_code_index(addr)];
 }
 
 static void icache_write(Cpu* cpu, Bus const* bus, u32 addr, u32 value) {
-  u32 bcc = bus->cache_control;
+  u32 const bcc = bus->cache_control;
   if ((bcc & BCC_IS1) == 0) {
     return;
   }
   if ((bcc & BCC_TAG) != 0) {
     cpu->icache_tag[icache_tag_index(addr)] =
-        (value & 0xFu) | (addr & 0xFFFFF000u);
+        (value & ICACHE_TAG_VALID_MASK) | (addr & ICACHE_TAG_ADDR_MASK);
     return;
   }
   // Halfword and byte stores write the whole register to the code word.
@@ -222,7 +388,7 @@ static bool load_bus(Cpu* cpu, Bus* bus, u32 addr, u32* out) {
     }
   }
 
-  if ((cpu->cop0[COP0_SR] & SR_ISC) != 0) {
+  if (cpu_in_isolated_mode(cpu)) {
     bus->fault = false;
     u32 word = icache_read(cpu, bus, addr);
     if constexpr (Width == 1) {
@@ -231,9 +397,9 @@ static bool load_bus(Cpu* cpu, Bus* bus, u32 addr, u32* out) {
       word = (word >> ((addr & 2u) * 8u)) & 0xFFFFu;
     }
     if constexpr (Sign && Width == 1) {
-      word = (u32)(s32)(s8)word;
+      word = sign_extend_byte(word);
     } else if constexpr (Sign && Width == 2) {
-      word = (u32)(s32)(s16)word;
+      word = sign_extend_half(word);
     }
     *out = word;
     return true;
@@ -259,9 +425,9 @@ static bool load_bus(Cpu* cpu, Bus* bus, u32 addr, u32* out) {
   }
 
   if constexpr (Sign && Width == 1) {
-    value = (u32)(s32)(s8)value;
+    value = sign_extend_byte(value);
   } else if constexpr (Sign && Width == 2) {
-    value = (u32)(s32)(s16)value;
+    value = sign_extend_half(value);
   }
 
   *out = value;
@@ -278,7 +444,7 @@ static bool store_bus(Cpu* cpu, Bus* bus, u32 addr, u32 value) {
     }
   }
 
-  if ((cpu->cop0[COP0_SR] & SR_ISC) != 0) {
+  if (cpu_in_isolated_mode(cpu)) {
     bus->fault = false;
     icache_write(cpu, bus, addr, value);
     return true;
@@ -341,8 +507,10 @@ static void queue_load(Cpu* cpu, u32 reg, u32 value) {
 }
 
 // The unaligned load/store instructions read one aligned word and merge the
-// addressed bytes with the register or memory value. `shift` is
-// (addr & 3) * 8. ps1_docs/cpu/cpuspecifications.md
+// addressed bytes with the register or memory value.
+// ps1_docs/cpu/cpuspecifications.md
+static u32 unaligned_shift(u32 addr) { return (addr & 3u) * 8u; }
+
 static bool read_aligned_word(Cpu* cpu, Bus* bus, u32 addr, u32* word) {
   u32 const aligned = addr & ~3u;
   bus->fault = false;
@@ -401,16 +569,18 @@ static void sp_sra(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void sp_sllv(Cpu* cpu, Bus*, InstFields f) {
-  set_gpr(cpu, f.rd, get_gpr(cpu, f.rt) << (get_gpr(cpu, f.rs) & 31));
+  set_gpr(cpu, f.rd,
+          get_gpr(cpu, f.rt) << (get_gpr(cpu, f.rs) & SHIFT_AMOUNT_MASK));
 }
 
 static void sp_srlv(Cpu* cpu, Bus*, InstFields f) {
-  set_gpr(cpu, f.rd, get_gpr(cpu, f.rt) >> (get_gpr(cpu, f.rs) & 31));
+  set_gpr(cpu, f.rd,
+          get_gpr(cpu, f.rt) >> (get_gpr(cpu, f.rs) & SHIFT_AMOUNT_MASK));
 }
 
 static void sp_srav(Cpu* cpu, Bus*, InstFields f) {
-  set_gpr(cpu, f.rd,
-          (u32)((s32)get_gpr(cpu, f.rt) >> (get_gpr(cpu, f.rs) & 31)));
+  u32 const shift = get_gpr(cpu, f.rs) & SHIFT_AMOUNT_MASK;
+  set_gpr(cpu, f.rd, (u32)((s32)get_gpr(cpu, f.rt) >> shift));
 }
 
 static void sp_jr(Cpu* cpu, Bus*, InstFields f) {
@@ -418,8 +588,8 @@ static void sp_jr(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void sp_jalr(Cpu* cpu, Bus*, InstFields f) {
-  u32 target = get_gpr(cpu, f.rs);
-  set_gpr(cpu, f.rd, cpu->current_pc + 8);
+  u32 const target = get_gpr(cpu, f.rs);
+  set_gpr(cpu, f.rd, cpu->current_pc + RETURN_ADDRESS_OFFSET);
   branch_set(cpu, target, true);
 }
 
@@ -437,19 +607,57 @@ static void wait_muldiv(Cpu* cpu) {
   }
 }
 
+static void set_muldiv_regs(Cpu* cpu, u32 lo, u32 hi) {
+  cpu->lo = lo;
+  cpu->hi = hi;
+}
+
+static void set_muldiv_product(Cpu* cpu, u64 product) {
+  set_muldiv_regs(cpu, (u32)product, (u32)(product >> 32));
+}
+
+static void divide_signed(Cpu* cpu, u32 rs, u32 rt) {
+  s32 const numerator = (s32)rs;
+  s32 const denominator = (s32)rt;
+  if (denominator == 0) {
+    set_muldiv_regs(cpu, numerator < 0 ? 1u : 0xFFFFFFFFu, (u32)numerator);
+  } else if (numerator == (s32)0x80000000 && denominator == -1) {
+    set_muldiv_regs(cpu, 0x80000000u, 0u);
+  } else {
+    set_muldiv_regs(cpu, (u32)(numerator / denominator),
+                    (u32)(numerator % denominator));
+  }
+}
+
+static void divide_unsigned(Cpu* cpu, u32 numerator, u32 denominator) {
+  if (denominator == 0) {
+    set_muldiv_regs(cpu, 0xFFFFFFFFu, numerator);
+  } else {
+    set_muldiv_regs(cpu, numerator / denominator, numerator % denominator);
+  }
+}
+
+static void store_signed_result(Cpu* cpu, u32 reg, s64 value) {
+  if (value > 0x7FFFFFFFll || value < -0x80000000ll) {
+    take_exception(cpu, EXC_OVF, 0);
+    return;
+  }
+  set_gpr(cpu, reg, (u32)value);
+}
+
 static u32 mul_latency(u32 rs, bool is_signed) {
   u32 magnitude = rs;
   if (is_signed) {
-    s32 value = (s32)rs;
+    s32 const value = (s32)rs;
     magnitude = value < 0 ? (u32)(-(s64)value) : (u32)value;
   }
-  if (magnitude <= 0x7FFu) {
-    return 6;
+  if (magnitude <= MUL_SMALL_MAGNITUDE) {
+    return MUL_LATENCY_SMALL;
   }
-  if (magnitude <= 0xFFFFFu) {
-    return 9;
+  if (magnitude <= MUL_MEDIUM_MAGNITUDE) {
+    return MUL_LATENCY_MEDIUM;
   }
-  return 13;
+  return MUL_LATENCY_LARGE;
 }
 
 static void sp_mfhi(Cpu* cpu, Bus*, InstFields f) {
@@ -475,58 +683,30 @@ static void sp_mtlo(Cpu* cpu, Bus*, InstFields f) {
 static void sp_mult(Cpu* cpu, Bus*, InstFields f) {
   u32 const rs = get_gpr(cpu, f.rs);
   u32 const rt = get_gpr(cpu, f.rt);
-  s64 value = (s64)(s32)rs * (s64)(s32)rt;
-  u64 bits = (u64)value;
-  cpu->lo = (u32)bits;
-  cpu->hi = (u32)(bits >> 32);
+  set_muldiv_product(cpu, (u64)((s64)(s32)rs * (s64)(s32)rt));
   cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + mul_latency(rs, true);
 }
 
 static void sp_multu(Cpu* cpu, Bus*, InstFields f) {
   u32 const rs = get_gpr(cpu, f.rs);
   u32 const rt = get_gpr(cpu, f.rt);
-  u64 value = (u64)rs * (u64)rt;
-  cpu->lo = (u32)value;
-  cpu->hi = (u32)(value >> 32);
+  set_muldiv_product(cpu, (u64)rs * (u64)rt);
   cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + mul_latency(rs, false);
 }
 
 static void sp_div(Cpu* cpu, Bus*, InstFields f) {
-  s32 numerator = (s32)get_gpr(cpu, f.rs);
-  s32 denominator = (s32)get_gpr(cpu, f.rt);
-  if (denominator == 0) {
-    cpu->lo = numerator < 0 ? 1u : 0xFFFFFFFFu;
-    cpu->hi = (u32)numerator;
-  } else if (numerator == (s32)0x80000000 && denominator == -1) {
-    cpu->lo = 0x80000000u;
-    cpu->hi = 0;
-  } else {
-    cpu->lo = (u32)(numerator / denominator);
-    cpu->hi = (u32)(numerator % denominator);
-  }
-  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + 36;
+  divide_signed(cpu, get_gpr(cpu, f.rs), get_gpr(cpu, f.rt));
+  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + DIV_LATENCY;
 }
 
 static void sp_divu(Cpu* cpu, Bus*, InstFields f) {
-  u32 numerator = get_gpr(cpu, f.rs);
-  u32 denominator = get_gpr(cpu, f.rt);
-  if (denominator == 0) {
-    cpu->lo = 0xFFFFFFFFu;
-    cpu->hi = numerator;
-  } else {
-    cpu->lo = numerator / denominator;
-    cpu->hi = numerator % denominator;
-  }
-  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + 36;
+  divide_unsigned(cpu, get_gpr(cpu, f.rs), get_gpr(cpu, f.rt));
+  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + DIV_LATENCY;
 }
 
 static void sp_add(Cpu* cpu, Bus*, InstFields f) {
-  s64 value = (s64)(s32)get_gpr(cpu, f.rs) + (s64)(s32)get_gpr(cpu, f.rt);
-  if (value > 0x7FFFFFFFll || value < -0x80000000ll) {
-    take_exception(cpu, EXC_OVF, 0);
-    return;
-  }
-  set_gpr(cpu, f.rd, (u32)value);
+  store_signed_result(
+      cpu, f.rd, (s64)(s32)get_gpr(cpu, f.rs) + (s64)(s32)get_gpr(cpu, f.rt));
 }
 
 static void sp_addu(Cpu* cpu, Bus*, InstFields f) {
@@ -534,12 +714,8 @@ static void sp_addu(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void sp_sub(Cpu* cpu, Bus*, InstFields f) {
-  s64 value = (s64)(s32)get_gpr(cpu, f.rs) - (s64)(s32)get_gpr(cpu, f.rt);
-  if (value > 0x7FFFFFFFll || value < -0x80000000ll) {
-    take_exception(cpu, EXC_OVF, 0);
-    return;
-  }
-  set_gpr(cpu, f.rd, (u32)value);
+  store_signed_result(
+      cpu, f.rd, (s64)(s32)get_gpr(cpu, f.rs) - (s64)(s32)get_gpr(cpu, f.rt));
 }
 
 static void sp_subu(Cpu* cpu, Bus*, InstFields f) {
@@ -576,88 +752,88 @@ static void sp_sltu(Cpu* cpu, Bus*, InstFields f) {
 // it knows. `openspec/changes/fast-core/design.md` records the reasoning.
 static void op_special(Cpu* cpu, Bus* bus, InstFields f) {
   switch (f.funct) {
-  case 0x00:
+  case SPECIAL_SLL:
     sp_sll(cpu, bus, f);
     break;
-  case 0x02:
+  case SPECIAL_SRL:
     sp_srl(cpu, bus, f);
     break;
-  case 0x03:
+  case SPECIAL_SRA:
     sp_sra(cpu, bus, f);
     break;
-  case 0x04:
+  case SPECIAL_SLLV:
     sp_sllv(cpu, bus, f);
     break;
-  case 0x06:
+  case SPECIAL_SRLV:
     sp_srlv(cpu, bus, f);
     break;
-  case 0x07:
+  case SPECIAL_SRAV:
     sp_srav(cpu, bus, f);
     break;
-  case 0x08:
+  case SPECIAL_JR:
     sp_jr(cpu, bus, f);
     break;
-  case 0x09:
+  case SPECIAL_JALR:
     sp_jalr(cpu, bus, f);
     break;
-  case 0x0C:
+  case SPECIAL_SYSCALL:
     sp_syscall(cpu, bus, f);
     break;
-  case 0x0D:
+  case SPECIAL_BREAK:
     sp_break(cpu, bus, f);
     break;
-  case 0x10:
+  case SPECIAL_MFHI:
     sp_mfhi(cpu, bus, f);
     break;
-  case 0x11:
+  case SPECIAL_MTHI:
     sp_mthi(cpu, bus, f);
     break;
-  case 0x12:
+  case SPECIAL_MFLO:
     sp_mflo(cpu, bus, f);
     break;
-  case 0x13:
+  case SPECIAL_MTLO:
     sp_mtlo(cpu, bus, f);
     break;
-  case 0x18:
+  case SPECIAL_MULT:
     sp_mult(cpu, bus, f);
     break;
-  case 0x19:
+  case SPECIAL_MULTU:
     sp_multu(cpu, bus, f);
     break;
-  case 0x1A:
+  case SPECIAL_DIV:
     sp_div(cpu, bus, f);
     break;
-  case 0x1B:
+  case SPECIAL_DIVU:
     sp_divu(cpu, bus, f);
     break;
-  case 0x20:
+  case SPECIAL_ADD:
     sp_add(cpu, bus, f);
     break;
-  case 0x21:
+  case SPECIAL_ADDU:
     sp_addu(cpu, bus, f);
     break;
-  case 0x22:
+  case SPECIAL_SUB:
     sp_sub(cpu, bus, f);
     break;
-  case 0x23:
+  case SPECIAL_SUBU:
     sp_subu(cpu, bus, f);
     break;
-  case 0x24:
+  case SPECIAL_AND:
     sp_and(cpu, bus, f);
     break;
-  case 0x25:
+  case SPECIAL_OR:
     sp_or(cpu, bus, f);
     break;
-  case 0x26:
+  case SPECIAL_XOR:
     sp_xor(cpu, bus, f);
     break;
-  case 0x27:
+  case SPECIAL_NOR:
     sp_nor(cpu, bus, f);
     break;
-  case 0x2A:
+  case SPECIAL_SLT:
     sp_slt(cpu, bus, f);
     break;
-  case 0x2B:
+  case SPECIAL_SLTU:
     sp_sltu(cpu, bus, f);
     break;
   default:
@@ -669,24 +845,31 @@ static void op_special(Cpu* cpu, Bus* bus, InstFields f) {
 // Branches and jumps
 
 static void op_j(Cpu* cpu, Bus*, InstFields f) {
-  u32 target = ((cpu->current_pc + 4) & 0xF0000000u) | (f.target << 2);
-  branch_set(cpu, target, true);
+  branch_set(cpu, jump_target(cpu, f), true);
 }
 
 static void op_jal(Cpu* cpu, Bus*, InstFields f) {
-  u32 target = ((cpu->current_pc + 4) & 0xF0000000u) | (f.target << 2);
-  set_gpr(cpu, 31, cpu->current_pc + 8);
-  branch_set(cpu, target, true);
+  set_gpr(cpu, 31, cpu->current_pc + RETURN_ADDRESS_OFFSET);
+  branch_set(cpu, jump_target(cpu, f), true);
 }
 
 static void op_beq(Cpu* cpu, Bus*, InstFields f) {
-  bool take = get_gpr(cpu, f.rs) == get_gpr(cpu, f.rt);
+  bool const take = get_gpr(cpu, f.rs) == get_gpr(cpu, f.rt);
   branch_set(cpu, branch_target(cpu, f), take);
 }
 
 static void op_bne(Cpu* cpu, Bus*, InstFields f) {
-  bool take = get_gpr(cpu, f.rs) != get_gpr(cpu, f.rt);
+  bool const take = get_gpr(cpu, f.rs) != get_gpr(cpu, f.rt);
   branch_set(cpu, branch_target(cpu, f), take);
+}
+
+static bool regimm_taken(u32 rs_value, u32 rt) {
+  bool const branch_if_nonnegative = (rt & REGIMM_BGEZ_BIT) != 0;
+  return ((s32)rs_value < 0) ^ branch_if_nonnegative;
+}
+
+static bool regimm_links(u32 rt) {
+  return (rt & REGIMM_LINK_MASK) == REGIMM_LINK_VALUE;
 }
 
 // Every opcode 01h encoding is a conditional branch on the PS1. `rt` bit 0
@@ -695,11 +878,10 @@ static void op_bne(Cpu* cpu, Bus*, InstFields f) {
 // when the branch is not taken, and the condition uses rs from before the link.
 // ps1_docs/cpu/cpuspecifications.md
 static void op_regimm(Cpu* cpu, Bus*, InstFields f) {
-  u32 rs_value = get_gpr(cpu, f.rs);
-  bool bgez = (f.rt & 1u) != 0;
-  bool take = ((s32)rs_value < 0) ^ bgez;
-  if ((f.rt & 0x1Eu) == 0x10u) {
-    set_gpr(cpu, 31, cpu->current_pc + 8);
+  u32 const rs_value = get_gpr(cpu, f.rs);
+  bool const take = regimm_taken(rs_value, f.rt);
+  if (regimm_links(f.rt)) {
+    set_gpr(cpu, 31, cpu->current_pc + RETURN_ADDRESS_OFFSET);
   }
   branch_set(cpu, branch_target(cpu, f), take);
 }
@@ -715,12 +897,8 @@ static void op_bgtz(Cpu* cpu, Bus*, InstFields f) {
 // Immediate
 
 static void op_addi(Cpu* cpu, Bus*, InstFields f) {
-  s64 value = (s64)(s32)get_gpr(cpu, f.rs) + (s64)(s32)(s16)f.imm;
-  if (value > 0x7FFFFFFFll || value < -0x80000000ll) {
-    take_exception(cpu, EXC_OVF, 0);
-    return;
-  }
-  set_gpr(cpu, f.rt, (u32)value);
+  store_signed_result(cpu, f.rt,
+                      (s64)(s32)get_gpr(cpu, f.rs) + (s64)(s32)(s16)f.imm);
 }
 
 static void op_addiu(Cpu* cpu, Bus*, InstFields f) {
@@ -753,123 +931,96 @@ static void op_lui(Cpu* cpu, Bus*, InstFields f) {
 
 // Loads
 
-static void op_lb(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+template <u32 Width, bool Sign>
+static void op_load_imm(Cpu* cpu, Bus* bus, InstFields f) {
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 value = 0;
-  if (load_bus<1, true>(cpu, bus, addr, &value)) {
-    queue_load(cpu, f.rt, value);
-  }
-}
-
-static void op_lh(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  u32 value = 0;
-  if (load_bus<2, true>(cpu, bus, addr, &value)) {
-    queue_load(cpu, f.rt, value);
-  }
-}
-
-static void op_lw(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  u32 value = 0;
-  if (load_bus<4, false>(cpu, bus, addr, &value)) {
-    queue_load(cpu, f.rt, value);
-  }
-}
-
-static void op_lbu(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  u32 value = 0;
-  if (load_bus<1, false>(cpu, bus, addr, &value)) {
-    queue_load(cpu, f.rt, value);
-  }
-}
-
-static void op_lhu(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  u32 value = 0;
-  if (load_bus<2, false>(cpu, bus, addr, &value)) {
+  if (load_bus<Width, Sign>(cpu, bus, addr, &value)) {
     queue_load(cpu, f.rt, value);
   }
 }
 
 static void op_lwl(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 word = 0;
   if (!read_aligned_word(cpu, bus, addr, &word)) {
     return;
   }
-  u32 value = merge_lwl(load_merge_base(cpu, f.rt), word, (addr & 3u) * 8);
+  u32 const value =
+      merge_lwl(load_merge_base(cpu, f.rt), word, unaligned_shift(addr));
   queue_load(cpu, f.rt, value);
 }
 
 static void op_lwr(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 word = 0;
   if (!read_aligned_word(cpu, bus, addr, &word)) {
     return;
   }
-  u32 value = merge_lwr(load_merge_base(cpu, f.rt), word, (addr & 3u) * 8);
+  u32 const value =
+      merge_lwr(load_merge_base(cpu, f.rt), word, unaligned_shift(addr));
   queue_load(cpu, f.rt, value);
 }
 
 // Stores
 
-static void op_sb(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  store_bus<1>(cpu, bus, addr, get_gpr(cpu, f.rt));
-}
-
-static void op_sh(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  store_bus<2>(cpu, bus, addr, get_gpr(cpu, f.rt));
-}
-
-static void op_sw(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
-  store_bus<4>(cpu, bus, addr, get_gpr(cpu, f.rt));
+template <u32 Width>
+static void op_store_imm(Cpu* cpu, Bus* bus, InstFields f) {
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
+  store_bus<Width>(cpu, bus, addr, get_gpr(cpu, f.rt));
 }
 
 static void op_swl(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 word = 0;
   if (!read_aligned_word(cpu, bus, addr, &word)) {
     return;
   }
-  u32 new_word = merge_swl(word, get_gpr(cpu, f.rt), (addr & 3u) * 8);
+  u32 const new_word =
+      merge_swl(word, get_gpr(cpu, f.rt), unaligned_shift(addr));
   store_bus<4>(cpu, bus, addr & ~3u, new_word);
 }
 
 static void op_swr(Cpu* cpu, Bus* bus, InstFields f) {
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 word = 0;
   if (!read_aligned_word(cpu, bus, addr, &word)) {
     return;
   }
-  u32 new_word = merge_swr(word, get_gpr(cpu, f.rt), (addr & 3u) * 8);
+  u32 const new_word =
+      merge_swr(word, get_gpr(cpu, f.rt), unaligned_shift(addr));
   store_bus<4>(cpu, bus, addr & ~3u, new_word);
 }
 
 // Coprocessors
 
 static bool cop_enabled(Cpu* cpu, u32 index) {
-  u32 bit = SR_CU0 << index;
+  u32 const bit = SR_CU0 << index;
   return (cpu->cop0[COP0_SR] & bit) != 0;
+}
+
+static bool cop_usable(Cpu* cpu, u32 index) {
+  if (cop_enabled(cpu, index)) {
+    return true;
+  }
+  take_exception(cpu, EXC_CPU, 0, index);
+  return false;
 }
 
 static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
   switch (f.rs) {
-  case 0:
+  case COP0_RS_MFC0:
     // PRID is a read-only constant, not storage.
     set_gpr(cpu, f.rt, f.rd == COP0_PRID ? CPU_PRID_VALUE : cpu->cop0[f.rd]);
     break;
-  case 4:
+  case COP0_RS_MTC0:
     if (f.rd == COP0_CAUSE) {
       // Only the software interrupt lines are writable; the pending
       // field is driven by the devices. ps1_docs/cpu/cpuspecifications.md
-      u32 cause = cpu->cop0[COP0_CAUSE];
-      cpu->cop0[COP0_CAUSE] = (cause & ~(CAUSE_IP0 | CAUSE_IP1)) |
-                              (get_gpr(cpu, f.rt) & (CAUSE_IP0 | CAUSE_IP1));
+      u32 const cause = cpu->cop0[COP0_CAUSE];
+      u32 const sw_ip_mask = CAUSE_IP0 | CAUSE_IP1;
+      cpu->cop0[COP0_CAUSE] =
+          (cause & ~sw_ip_mask) | (get_gpr(cpu, f.rt) & sw_ip_mask);
       refresh_irq_pending(cpu);
     } else if (f.rd != COP0_PRID) {
       cpu->cop0[f.rd] = get_gpr(cpu, f.rt);
@@ -878,20 +1029,20 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
       }
     }
     break;
-  case 8: {
+  case COP0_RS_BC0: {
     // BC0F always branches; BC0T never does.
     // ps1_docs/cpu/cpuspecifications.md, COP0 Misc
-    if (!cop_enabled(cpu, 0)) {
-      take_exception(cpu, EXC_CPU, 0, 0);
+    if (!cop_usable(cpu, 0)) {
       break;
     }
     branch_set(cpu, branch_target(cpu, f), (f.rt & 1u) == 0);
     break;
   }
-  case 16:
-    if (f.funct == 0x10) {
-      u32 sr = cpu->cop0[COP0_SR];
-      cpu->cop0[COP0_SR] = (sr & ~0x0Fu) | ((sr >> 2) & 0x0Fu);
+  case COP0_RS_RFE:
+    if (f.funct == COP0_FUNCT_RFE) {
+      u32 const sr = cpu->cop0[COP0_SR];
+      cpu->cop0[COP0_SR] = (sr & ~SR_MODE_STACK_MASK) |
+                           ((sr >> SR_MODE_SHIFT) & SR_MODE_STACK_MASK);
       refresh_irq_pending(cpu);
     } else {
       take_exception(cpu, EXC_RI, 0);
@@ -904,45 +1055,44 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void op_cop1(Cpu* cpu, Bus*, InstFields f) {
-  if (!cop_enabled(cpu, 1)) {
-    take_exception(cpu, EXC_CPU, 0, 1);
+  if (!cop_usable(cpu, 1)) {
     return;
   }
-  if (f.rs == 0) {
+  if (f.rs == COP_RS_MFC) {
     set_gpr(cpu, f.rt, 0);
   }
 }
 
 static void op_cop2(Cpu* cpu, Bus*, InstFields f) {
-  if (!cop_enabled(cpu, 2)) {
-    take_exception(cpu, EXC_CPU, 0, 2);
+  if (!cop_usable(cpu, 2)) {
     return;
   }
 
   switch (f.rs) {
-  case 0:
+  case COP2_RS_MFC2:
     queue_load(cpu, f.rt, gte_read_data(&cpu->gte, f.rd));
     break;
-  case 2:
+  case COP2_RS_CFC2:
     queue_load(cpu, f.rt, gte_read_control(&cpu->gte, f.rd + 32));
     break;
-  case 4:
+  case COP2_RS_MTC2:
     gte_write_data(&cpu->gte, f.rd, get_gpr(cpu, f.rt));
     break;
-  case 6:
+  case COP2_RS_CTC2:
     gte_write_control(&cpu->gte, f.rd + 32, get_gpr(cpu, f.rt));
     break;
-  case 8: {
+  case COP2_RS_BC2: {
     // No coprocessor drives the condition input, so BC2F always branches
     // and BC2T never does. ps1_docs/cpu/cpuspecifications.md
-    bool take = (f.rt & 1u) == 0;
+    bool const take = (f.rt & 1u) == 0;
     branch_set(cpu, branch_target(cpu, f), take);
     break;
   }
   default:
-    if (f.rs >= 16) {
-      u32 command = ((f.rs & 0xFu) << 21) | (f.rt << 16) | (f.rd << 11) |
-                    (f.sa << 6) | f.funct;
+    if (f.rs >= COP2_RS_COMMAND_BASE) {
+      u32 const command = ((f.rs & 0xFu) << INST_RS_SHIFT) |
+                          (f.rt << INST_RT_SHIFT) | (f.rd << INST_RD_SHIFT) |
+                          (f.sa << INST_SA_SHIFT) | f.funct;
       gte_execute(&cpu->gte, command);
       cpu->cycles += gte_command_cycles(command);
     }
@@ -951,11 +1101,10 @@ static void op_cop2(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void op_cop3(Cpu* cpu, Bus*, InstFields f) {
-  if (!cop_enabled(cpu, 3)) {
-    take_exception(cpu, EXC_CPU, 0, 3);
+  if (!cop_usable(cpu, 3)) {
     return;
   }
-  if (f.rs == 0) {
+  if (f.rs == COP_RS_MFC) {
     set_gpr(cpu, f.rt, 0);
   }
 }
@@ -964,15 +1113,11 @@ static void op_lwc(Cpu* cpu, Bus*, InstFields, u32 index) {
   // The conformance ROM expects a no-op when the coprocessor is enabled
   // (testSwc0Enabled); the ps1_docs line requiring an unconditional CpU
   // conflicts with that and is recorded in design.md.
-  if (!cop_enabled(cpu, index)) {
-    take_exception(cpu, EXC_CPU, 0, index);
-  }
+  (void)cop_usable(cpu, index);
 }
 
 static void op_swc(Cpu* cpu, Bus*, InstFields, u32 index) {
-  if (!cop_enabled(cpu, index)) {
-    take_exception(cpu, EXC_CPU, 0, index);
-  }
+  (void)cop_usable(cpu, index);
 }
 
 static void op_lwc0(Cpu* c, Bus* b, InstFields f) { op_lwc(c, b, f, 0); }
@@ -983,12 +1128,11 @@ static void op_swc1(Cpu* c, Bus* b, InstFields f) { op_swc(c, b, f, 1); }
 static void op_swc3(Cpu* c, Bus* b, InstFields f) { op_swc(c, b, f, 3); }
 
 static void op_lwc2(Cpu* cpu, Bus* bus, InstFields f) {
-  if (!cop_enabled(cpu, 2)) {
-    take_exception(cpu, EXC_CPU, 0, 2);
+  if (!cop_usable(cpu, 2)) {
     return;
   }
 
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   u32 value = 0;
   if (load_bus<4, false>(cpu, bus, addr, &value)) {
     gte_write_data(&cpu->gte, f.rt, value);
@@ -996,136 +1140,135 @@ static void op_lwc2(Cpu* cpu, Bus* bus, InstFields f) {
 }
 
 static void op_swc2(Cpu* cpu, Bus* bus, InstFields f) {
-  if (!cop_enabled(cpu, 2)) {
-    take_exception(cpu, EXC_CPU, 0, 2);
+  if (!cop_usable(cpu, 2)) {
     return;
   }
 
-  u32 addr = get_gpr(cpu, f.rs) + imm_se(f);
+  u32 const addr = get_gpr(cpu, f.rs) + imm_se(f);
   store_bus<4>(cpu, bus, addr, gte_read_data(&cpu->gte, f.rt));
 }
 
 static void execute(Cpu* cpu, Bus* bus, u32 inst) {
-  InstFields f = decode_fields(inst);
+  InstFields const f = decode_fields(inst);
   switch (inst >> 26) {
-  case 0x00:
+  case OP_SPECIAL:
     op_special(cpu, bus, f);
     break;
-  case 0x01:
+  case OP_REGIMM:
     op_regimm(cpu, bus, f);
     break;
-  case 0x02:
+  case OP_J:
     op_j(cpu, bus, f);
     break;
-  case 0x03:
+  case OP_JAL:
     op_jal(cpu, bus, f);
     break;
-  case 0x04:
+  case OP_BEQ:
     op_beq(cpu, bus, f);
     break;
-  case 0x05:
+  case OP_BNE:
     op_bne(cpu, bus, f);
     break;
-  case 0x06:
+  case OP_BLEZ:
     op_blez(cpu, bus, f);
     break;
-  case 0x07:
+  case OP_BGTZ:
     op_bgtz(cpu, bus, f);
     break;
-  case 0x08:
+  case OP_ADDI:
     op_addi(cpu, bus, f);
     break;
-  case 0x09:
+  case OP_ADDIU:
     op_addiu(cpu, bus, f);
     break;
-  case 0x0A:
+  case OP_SLTI:
     op_slti(cpu, bus, f);
     break;
-  case 0x0B:
+  case OP_SLTIU:
     op_sltiu(cpu, bus, f);
     break;
-  case 0x0C:
+  case OP_ANDI:
     op_andi(cpu, bus, f);
     break;
-  case 0x0D:
+  case OP_ORI:
     op_ori(cpu, bus, f);
     break;
-  case 0x0E:
+  case OP_XORI:
     op_xori(cpu, bus, f);
     break;
-  case 0x0F:
+  case OP_LUI:
     op_lui(cpu, bus, f);
     break;
-  case 0x10:
+  case OP_COP0:
     op_cop0(cpu, bus, f);
     break;
-  case 0x11:
+  case OP_COP1:
     op_cop1(cpu, bus, f);
     break;
-  case 0x12:
+  case OP_COP2:
     op_cop2(cpu, bus, f);
     break;
-  case 0x13:
+  case OP_COP3:
     op_cop3(cpu, bus, f);
     break;
-  case 0x20:
-    op_lb(cpu, bus, f);
+  case OP_LB:
+    op_load_imm<1, true>(cpu, bus, f);
     break;
-  case 0x21:
-    op_lh(cpu, bus, f);
+  case OP_LH:
+    op_load_imm<2, true>(cpu, bus, f);
     break;
-  case 0x22:
+  case OP_LWL:
     op_lwl(cpu, bus, f);
     break;
-  case 0x23:
-    op_lw(cpu, bus, f);
+  case OP_LW:
+    op_load_imm<4, false>(cpu, bus, f);
     break;
-  case 0x24:
-    op_lbu(cpu, bus, f);
+  case OP_LBU:
+    op_load_imm<1, false>(cpu, bus, f);
     break;
-  case 0x25:
-    op_lhu(cpu, bus, f);
+  case OP_LHU:
+    op_load_imm<2, false>(cpu, bus, f);
     break;
-  case 0x26:
+  case OP_LWR:
     op_lwr(cpu, bus, f);
     break;
-  case 0x28:
-    op_sb(cpu, bus, f);
+  case OP_SB:
+    op_store_imm<1>(cpu, bus, f);
     break;
-  case 0x29:
-    op_sh(cpu, bus, f);
+  case OP_SH:
+    op_store_imm<2>(cpu, bus, f);
     break;
-  case 0x2A:
+  case OP_SWL:
     op_swl(cpu, bus, f);
     break;
-  case 0x2B:
-    op_sw(cpu, bus, f);
+  case OP_SW:
+    op_store_imm<4>(cpu, bus, f);
     break;
-  case 0x2E:
+  case OP_SWR:
     op_swr(cpu, bus, f);
     break;
-  case 0x30:
+  case OP_LWC0:
     op_lwc0(cpu, bus, f);
     break;
-  case 0x31:
+  case OP_LWC1:
     op_lwc1(cpu, bus, f);
     break;
-  case 0x32:
+  case OP_LWC2:
     op_lwc2(cpu, bus, f);
     break;
-  case 0x33:
+  case OP_LWC3:
     op_lwc3(cpu, bus, f);
     break;
-  case 0x38:
+  case OP_SWC0:
     op_swc0(cpu, bus, f);
     break;
-  case 0x39:
+  case OP_SWC1:
     op_swc1(cpu, bus, f);
     break;
-  case 0x3A:
+  case OP_SWC2:
     op_swc2(cpu, bus, f);
     break;
-  case 0x3B:
+  case OP_SWC3:
     op_swc3(cpu, bus, f);
     break;
   default:
@@ -1139,22 +1282,44 @@ void cpu_reset(Cpu* cpu) {
   mem_zero(cpu, (iz)sizeof(*cpu));
   gte_reset(&cpu->gte);
   cpu->pc = CPU_RESET_PC;
-  cpu->next_pc = CPU_RESET_PC + 4;
+  cpu->next_pc = CPU_RESET_PC + INSTRUCTION_BYTES;
   cpu->current_pc = CPU_RESET_PC;
 }
 
 static u32 cpu_finish_step(Cpu* cpu) {
-  u32 cycles = cpu->cycles ? cpu->cycles : 1;
+  u32 const cycles = minimum_cycles(cpu->cycles);
   cpu->cycles_total += cycles;
   return cycles;
+}
+
+// Common per-instruction state transition for the single-step paths. Returns
+// the previous pending load so the caller can commit it after execution.
+static PendingLoad begin_cpu_instruction(Cpu* cpu) {
+  PendingLoad const previous = cpu->pending_load;
+  cpu->pending_load.valid = false;
+  cpu->previous_load = previous;
+  cpu->pc = cpu->next_pc;
+  cpu->next_pc = cpu->pc + INSTRUCTION_BYTES;
+  cpu->written_mask = 0;
+  return previous;
+}
+
+static void commit_previous_load(Cpu* cpu, PendingLoad const& previous) {
+  // A write to the register during this instruction cancels the pending load,
+  // so the delay-slot value never becomes visible.
+  // ps1_docs/cpu/cpuspecifications.md
+  if (!cpu->exception_taken && previous.valid &&
+      (cpu->written_mask & (1u << previous.reg)) == 0) {
+    set_gpr(cpu, previous.reg, previous.value);
+  }
+  cpu->previous_load.valid = false;
 }
 
 u32 cpu_step(Cpu* cpu, Bus* bus) {
   DCHECK(cpu);
   DCHECK(bus);
 
-  cpu->cycles = 1;
-  u32 fetch_pc = cpu->pc;
+  u32 const fetch_pc = cpu->pc;
   cpu->current_pc = fetch_pc;
   cpu->exception_taken = false;
   cpu->in_delay_slot = cpu->delay_next;
@@ -1167,10 +1332,9 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   u8* fetch_page = bus->read_page[fetch_page_index];
   if (fetch_page != nullptr) [[likely]] {
     if (bus_is_cached(fetch_pc)) {
-      cpu->cycles = 1;
+      cpu->cycles = MIN_INSTRUCTION_CYCLES;
     } else {
-      u8 cost = bus->page_cycles[fetch_page_index];
-      cpu->cycles = cost ? cost : 7;
+      cpu->cycles = page_fetch_cycles(bus->page_cycles[fetch_page_index]);
     }
   } else {
     cpu->cycles = bus_fetch_cycles(bus, fetch_pc);
@@ -1197,24 +1361,10 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
     return cpu_finish_step(cpu);
   }
 
-  PendingLoad previous = cpu->pending_load;
-  cpu->pending_load.valid = false;
-  cpu->previous_load = previous;
-
-  cpu->pc = cpu->next_pc;
-  cpu->next_pc = cpu->pc + 4;
-
-  cpu->written_mask = 0;
+  PendingLoad const previous = begin_cpu_instruction(cpu);
   execute(cpu, bus, inst);
+  commit_previous_load(cpu, previous);
 
-  // A write to the register during this instruction cancels the pending load,
-  // so the delay-slot value never becomes visible.
-  // ps1_docs/cpu/cpuspecifications.md
-  if (!cpu->exception_taken && previous.valid &&
-      (cpu->written_mask & (1u << previous.reg)) == 0) {
-    set_gpr(cpu, previous.reg, previous.value);
-  }
-  cpu->previous_load.valid = false;
   // `in_delay_slot` describes the instruction just executed. The next step
   // derives it from `delay_next`, so clearing it here keeps the single-step
   // and block paths in the same state.
@@ -1228,8 +1378,8 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
 u32 cpu_jit_load(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign) {
   DCHECK(cpu);
   DCHECK(bus);
-  u32 width = size_sign & 7u;
-  bool sign = (size_sign & 8u) != 0;
+  u32 const width = size_sign & JIT_ACCESS_SIZE_MASK;
+  bool const sign = (size_sign & JIT_ACCESS_SIGN_BIT) != 0;
   u32 value = 0;
   if (!load_mem(cpu, bus, addr, width, sign, &value)) {
     return 0;
@@ -1240,7 +1390,7 @@ u32 cpu_jit_load(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign) {
 bool cpu_jit_store(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign, u32 value) {
   DCHECK(cpu);
   DCHECK(bus);
-  return store_mem(cpu, bus, addr, size_sign & 7u, value);
+  return store_mem(cpu, bus, addr, size_sign & JIT_ACCESS_SIZE_MASK, value);
 }
 
 bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc) {
@@ -1258,48 +1408,22 @@ bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc) {
 void cpu_jit_muldiv(Cpu* cpu, u32 rs, u32 rt, u32 kind) {
   DCHECK(cpu);
   switch (kind) {
-  case 0: {
-    s64 value = (s64)(s32)rs * (s64)(s32)rt;
-    u64 bits = (u64)value;
-    cpu->lo = (u32)bits;
-    cpu->hi = (u32)(bits >> 32);
+  case MULDIV_KIND_MULT:
+    set_muldiv_product(cpu, (u64)((s64)(s32)rs * (s64)(s32)rt));
     cpu->muldiv_ready = cpu->cycles_total + mul_latency(rs, true);
     break;
-  }
-  case 1: {
-    u64 value = (u64)rs * (u64)rt;
-    cpu->lo = (u32)value;
-    cpu->hi = (u32)(value >> 32);
+  case MULDIV_KIND_MULTU:
+    set_muldiv_product(cpu, (u64)rs * (u64)rt);
     cpu->muldiv_ready = cpu->cycles_total + mul_latency(rs, false);
     break;
-  }
-  case 2: {
-    s32 numerator = (s32)rs;
-    s32 denominator = (s32)rt;
-    if (denominator == 0) {
-      cpu->lo = numerator < 0 ? 1u : 0xFFFFFFFFu;
-      cpu->hi = (u32)numerator;
-    } else if (numerator == (s32)0x80000000 && denominator == -1) {
-      cpu->lo = 0x80000000u;
-      cpu->hi = 0;
-    } else {
-      cpu->lo = (u32)(numerator / denominator);
-      cpu->hi = (u32)(numerator % denominator);
-    }
-    cpu->muldiv_ready = cpu->cycles_total + 36;
+  case MULDIV_KIND_DIV:
+    divide_signed(cpu, rs, rt);
+    cpu->muldiv_ready = cpu->cycles_total + DIV_LATENCY;
     break;
-  }
-  case 3: {
-    if (rt == 0) {
-      cpu->lo = 0xFFFFFFFFu;
-      cpu->hi = rs;
-    } else {
-      cpu->lo = rs / rt;
-      cpu->hi = rs % rt;
-    }
-    cpu->muldiv_ready = cpu->cycles_total + 36;
+  case MULDIV_KIND_DIVU:
+    divide_unsigned(cpu, rs, rt);
+    cpu->muldiv_ready = cpu->cycles_total + DIV_LATENCY;
     break;
-  }
   default:
     NOTREACHED();
     break;
@@ -1384,6 +1508,31 @@ static SLOP_FORCEINLINE void state_branch(BlockState* state, u32 target,
   }
 }
 
+static SLOP_FORCEINLINE PendingLoad block_state_begin_op(BlockState* state) {
+  state->delay_next = false;
+  PendingLoad const previous = state->pending_load;
+  state->pending_load.valid = false;
+  state->previous_load = previous;
+  state->pc = state->next_pc;
+  state->next_pc = state->pc + INSTRUCTION_BYTES;
+  state->written_mask = 0;
+  return previous;
+}
+
+static SLOP_FORCEINLINE void
+block_complete_pending_load(Cpu* cpu, BlockState* state, CachedOp const* op) {
+  if (!state->pending_load.valid) {
+    return;
+  }
+  if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
+    state_set_gpr(cpu, state, state->pending_load.reg,
+                  state->pending_load.value);
+    state->pending_load.valid = false;
+  } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
+    state->pending_load.valid = false;
+  }
+}
+
 static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
                                                  BlockState* state, u32 pc) {
   switch ((BlockOp)op->id) {
@@ -1401,16 +1550,18 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
     break;
   case BlockOp::Sllv:
     state_set_gpr(cpu, state, op->rd,
-                  get_gpr(cpu, op->rt) << (get_gpr(cpu, op->rs) & 31u));
+                  get_gpr(cpu, op->rt)
+                      << (get_gpr(cpu, op->rs) & SHIFT_AMOUNT_MASK));
     break;
   case BlockOp::Srlv:
     state_set_gpr(cpu, state, op->rd,
-                  get_gpr(cpu, op->rt) >> (get_gpr(cpu, op->rs) & 31u));
+                  get_gpr(cpu, op->rt) >>
+                      (get_gpr(cpu, op->rs) & SHIFT_AMOUNT_MASK));
     break;
   case BlockOp::Srav:
-    state_set_gpr(
-        cpu, state, op->rd,
-        (u32)((s32)get_gpr(cpu, op->rt) >> (get_gpr(cpu, op->rs) & 31u)));
+    state_set_gpr(cpu, state, op->rd,
+                  (u32)((s32)get_gpr(cpu, op->rt) >>
+                        (get_gpr(cpu, op->rs) & SHIFT_AMOUNT_MASK)));
     break;
   case BlockOp::Addu:
     state_set_gpr(cpu, state, op->rd,
@@ -1471,8 +1622,8 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
     state_branch(state, get_gpr(cpu, op->rs), true);
     break;
   case BlockOp::Jalr: {
-    u32 target = get_gpr(cpu, op->rs);
-    state_set_gpr(cpu, state, op->rd, pc + 8);
+    u32 const target = get_gpr(cpu, op->rs);
+    state_set_gpr(cpu, state, op->rd, pc + RETURN_ADDRESS_OFFSET);
     state_branch(state, target, true);
     break;
   }
@@ -1480,7 +1631,7 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
     state_branch(state, op->aux, true);
     break;
   case BlockOp::Jal:
-    state_set_gpr(cpu, state, 31, pc + 8);
+    state_set_gpr(cpu, state, 31, pc + RETURN_ADDRESS_OFFSET);
     state_branch(state, op->aux, true);
     break;
   case BlockOp::Beq:
@@ -1496,19 +1647,29 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
     state_branch(state, op->aux, (s32)get_gpr(cpu, op->rs) > 0);
     break;
   case BlockOp::Regimm: {
-    u32 rs_value = get_gpr(cpu, op->rs);
-    bool bgez = (op->rt & 1u) != 0;
-    bool take = ((s32)rs_value < 0) ^ bgez;
-    if ((op->rt & 0x1Eu) == 0x10u) {
-      state_set_gpr(cpu, state, 31, pc + 8);
+    u32 const rs_value = get_gpr(cpu, op->rs);
+    if (regimm_links(op->rt)) {
+      state_set_gpr(cpu, state, 31, pc + RETURN_ADDRESS_OFFSET);
     }
-    state_branch(state, op->aux, take);
+    state_branch(state, op->aux, regimm_taken(rs_value, op->rt));
     break;
   }
   default:
     return false;
   }
   return true;
+}
+
+static void complete_cpu_pending_load(Cpu* cpu, CachedOp const* op) {
+  if (!cpu->pending_load.valid) {
+    return;
+  }
+  if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
+    set_gpr(cpu, cpu->pending_load.reg, cpu->pending_load.value);
+    cpu->pending_load.valid = false;
+  } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
+    cpu->pending_load.valid = false;
+  }
 }
 
 // One op's architectural bookkeeping, shared by the block interpreter and the
@@ -1518,38 +1679,17 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
 static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
                                     CachedBlock const* block, u32 index) {
   CachedOp const* op = &block->ops[index];
-  cpu->current_pc = block->pc + 4u * index;
+  cpu->current_pc = block->pc + INSTRUCTION_BYTES * index;
   cpu->exception_taken = false;
   cpu->in_delay_slot = cpu->delay_next;
   cpu->delay_next = false;
   cpu->cycles = op->fetch_cycles;
 
-  PendingLoad previous = cpu->pending_load;
-  cpu->pending_load.valid = false;
-  cpu->previous_load = previous;
-
-  cpu->pc = cpu->next_pc;
-  cpu->next_pc = cpu->pc + 4;
-  cpu->written_mask = 0;
-
+  PendingLoad const previous = begin_cpu_instruction(cpu);
   execute(cpu, bus, block->words[index]);
-
-  if (!cpu->exception_taken && previous.valid &&
-      (cpu->written_mask & (1u << previous.reg)) == 0) {
-    set_gpr(cpu, previous.reg, previous.value);
-  }
-  cpu->previous_load.valid = false;
-
-  if (cpu->pending_load.valid) {
-    if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
-      set_gpr(cpu, cpu->pending_load.reg, cpu->pending_load.value);
-      cpu->pending_load.valid = false;
-    } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
-      cpu->pending_load.valid = false;
-    }
-  }
-
-  cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+  commit_previous_load(cpu, previous);
+  complete_cpu_pending_load(cpu, op);
+  (void)cpu_finish_step(cpu);
   if (cpu->exception_taken) {
     return JitStepResult::Exception;
   }
@@ -1577,6 +1717,43 @@ static SLOP_FORCEINLINE void block_finish_local(Cpu* cpu, BlockState* state,
   state->previous_load.valid = false;
 }
 
+struct MemAccessShape {
+  u32 width;
+  bool sign;
+  bool store;
+};
+
+static bool block_mem_access_shape(BlockOp id, MemAccessShape* shape) {
+  switch (id) {
+  case BlockOp::Lb:
+    *shape = {1, true, false};
+    return true;
+  case BlockOp::Lbu:
+    *shape = {1, false, false};
+    return true;
+  case BlockOp::Lh:
+    *shape = {2, true, false};
+    return true;
+  case BlockOp::Lhu:
+    *shape = {2, false, false};
+    return true;
+  case BlockOp::Lw:
+    *shape = {4, false, false};
+    return true;
+  case BlockOp::Sb:
+    *shape = {1, false, true};
+    return true;
+  case BlockOp::Sh:
+    *shape = {2, false, true};
+    return true;
+  case BlockOp::Sw:
+    *shape = {4, false, true};
+    return true;
+  default:
+    return false;
+  }
+}
+
 // Handles the common aligned load/store ops directly in the block-state path
 // when the access lands in a fast RAM/BIOS page and isolated mode is off. Any
 // misalignment, slow/device page, or isolated-cache access returns false so
@@ -1586,98 +1763,59 @@ block_run_fast_mem(Cpu* cpu, Bus* bus, CachedOp const* op, BlockState* state) {
   if ((op->flags & (BLOCK_OP_LOADS | BLOCK_OP_STORE)) == 0) {
     return false;
   }
-  if ((cpu->cop0[COP0_SR] & SR_ISC) != 0) {
+  if (cpu_in_isolated_mode(cpu)) {
     return false;
   }
 
-  u32 width = 4;
-  bool sign = false;
-  bool store = false;
-  switch ((BlockOp)op->id) {
-  case BlockOp::Lb:
-    width = 1;
-    sign = true;
-    break;
-  case BlockOp::Lbu:
-    width = 1;
-    break;
-  case BlockOp::Lh:
-    width = 2;
-    sign = true;
-    break;
-  case BlockOp::Lhu:
-    width = 2;
-    break;
-  case BlockOp::Lw:
-    break;
-  case BlockOp::Sb:
-    width = 1;
-    store = true;
-    break;
-  case BlockOp::Sh:
-    width = 2;
-    store = true;
-    break;
-  case BlockOp::Sw:
-    store = true;
-    break;
-  default:
+  MemAccessShape shape = {};
+  if (!block_mem_access_shape((BlockOp)op->id, &shape)) {
     return false;
   }
 
   u32 const addr = get_gpr(cpu, op->rs) + op->aux;
-  if (width > 1 && (addr & (width - 1u)) != 0) {
+  if (shape.width > 1 && (addr & (shape.width - 1u)) != 0) {
     return false;
   }
   u32 const page_index = addr >> BUS_PAGE_SHIFT;
-  u8* page = store ? bus->write_page[page_index] : bus->read_page[page_index];
+  u8* page =
+      shape.store ? bus->write_page[page_index] : bus->read_page[page_index];
   if (page == nullptr) {
     return false;
   }
 
   u32 load_data_cycles = 0;
-  if (!store) {
-    u8 cost = bus->page_cycles[page_index];
-    load_data_cycles = (cost ? cost : 7) - 1u;
+  if (!shape.store) {
+    load_data_cycles = page_fetch_cycles(bus->page_cycles[page_index]) - 1u;
   }
 
-  state->delay_next = false;
-  PendingLoad previous = state->pending_load;
-  state->pending_load.valid = false;
-  state->previous_load = previous;
-  state->pc = state->next_pc;
-  state->next_pc = state->pc + 4;
-  state->written_mask = 0;
+  PendingLoad const previous = block_state_begin_op(state);
 
   bus->fault = false;
   u8* ptr = page + (addr & BUS_PAGE_MASK);
-  if (store) {
-    u32 value = get_gpr(cpu, op->rt);
-    if (width == 1) {
+  if (shape.store) {
+    u32 const value = get_gpr(cpu, op->rt);
+    if (shape.width == 1) {
       ptr[0] = (u8)value;
-    } else if (width == 2) {
-      u16 half = (u16)value;
+    } else if (shape.width == 2) {
+      u16 const half = (u16)value;
       mem_copy(ptr, &half, (iz)sizeof(half));
     } else {
       mem_copy(ptr, &value, (iz)sizeof(value));
     }
   } else {
     u32 value;
-    if (width == 1) {
+    if (shape.width == 1) {
       value = ptr[0];
-    } else if (width == 2) {
+    } else if (shape.width == 2) {
       u16 half;
       mem_copy(&half, ptr, (iz)sizeof(half));
       value = half;
     } else {
       mem_copy(&value, ptr, (iz)sizeof(value));
     }
-    if (sign) {
-      if (width == 1) {
-        value = (u32)(s32)(s8)value;
-      } else {
-        value = (u32)(s32)(s16)value;
-      }
+    if (shape.sign) {
+      value =
+          shape.width == 1 ? sign_extend_byte(value) : sign_extend_half(value);
     }
     u32 const reg = op->rt;
     state->pending_load.reg = reg;
@@ -1687,19 +1825,9 @@ block_run_fast_mem(Cpu* cpu, Bus* bus, CachedOp const* op, BlockState* state) {
   }
 
   block_finish_local(cpu, state, previous);
+  block_complete_pending_load(cpu, state, op);
 
-  if (!store && state->pending_load.valid) {
-    if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
-      state_set_gpr(cpu, state, state->pending_load.reg,
-                    state->pending_load.value);
-      state->pending_load.valid = false;
-    } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
-      state->pending_load.valid = false;
-    }
-  }
-
-  u32 const fetch_cycles = (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1u;
-  u32 const cycles = fetch_cycles + load_data_cycles;
+  u32 const cycles = op_fetch_cycles(op) + load_data_cycles;
   state->cycles = cycles;
   state->cycles_total += cycles;
   return true;
@@ -1722,17 +1850,10 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
 
     bool handled = false;
     if ((op->flags & BLOCK_OP_LOCAL) != 0) {
-      state->delay_next = false;
-      PendingLoad previous = state->pending_load;
-      state->pending_load.valid = false;
-      state->previous_load = previous;
-      state->pc = state->next_pc;
-      state->next_pc = state->pc + 4;
-      state->written_mask = 0;
-
-      block_execute_local(cpu, op, state, block->pc + 4u * i);
+      PendingLoad const previous = block_state_begin_op(state);
+      block_execute_local(cpu, op, state, block->pc + INSTRUCTION_BYTES * i);
       block_finish_local(cpu, state, previous);
-      state->cycles_total += (u32)op->fetch_cycles ? (u32)op->fetch_cycles : 1;
+      state->cycles_total += op_fetch_cycles(op);
       handled = true;
     } else if (block_run_fast_mem(cpu, bus, op, state)) {
       handled = true;
@@ -1752,10 +1873,10 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
 
     if constexpr (SideExit) {
       if ((op->flags & BLOCK_OP_SIDE_EXIT) != 0 && state->branch_taken) {
-        u32 target = block->ops[i - 1].aux;
+        u32 const target = block->ops[i - 1].aux;
         state->pc = target;
-        state->next_pc = target + 4;
-        state->current_pc = block->pc + 4u * i;
+        state->next_pc = target + INSTRUCTION_BYTES;
+        state->current_pc = block->pc + INSTRUCTION_BYTES * i;
         if ((op->flags & BLOCK_OP_LOCAL) != 0) {
           state->cycles = op->fetch_cycles;
         }
@@ -1768,7 +1889,7 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
   }
 
   if (!stopped && block->count != 0) {
-    state->current_pc = block->pc + 4u * (u32)(block->count - 1);
+    state->current_pc = block->pc + INSTRUCTION_BYTES * (u32)(block->count - 1);
     if ((block->ops[block->count - 1].flags & BLOCK_OP_LOCAL) != 0) {
       state->cycles = block->ops[block->count - 1].fetch_cycles;
     }
@@ -1785,12 +1906,11 @@ static SLOP_FORCEINLINE bool block_run_ops_dispatch(Cpu* cpu, Bus* bus,
   return block_run_ops<false>(cpu, bus, block, state);
 }
 
-template <bool SideExit>
-static u32 cpu_run_block_impl(Cpu* cpu, Bus* bus, CachedBlock const* block) {
-  u64 start = cpu->cycles_total;
+u32 cpu_run_block(Cpu* cpu, Bus* bus, CachedBlock const* block) {
+  u64 const start = cpu->cycles_total;
   BlockState state;
   block_state_load(&state, cpu);
-  block_run_ops<SideExit>(cpu, bus, block, &state);
+  block_run_ops_dispatch(cpu, bus, block, &state);
 
   // The delay-slot bit describes the instruction just executed, not the next
   // fetch. A block always includes its branch's slot, so the next fetch is a
@@ -1800,26 +1920,19 @@ static u32 cpu_run_block_impl(Cpu* cpu, Bus* bus, CachedBlock const* block) {
   return (u32)(cpu->cycles_total - start);
 }
 
-u32 cpu_run_block(Cpu* cpu, Bus* bus, CachedBlock const* block) {
-  if (block->side_exit_count != 0) {
-    return cpu_run_block_impl<true>(cpu, bus, block);
-  }
-  return cpu_run_block_impl<false>(cpu, bus, block);
-}
-
-static void stats_record(ExecutionStats* stats, u64* tier_ns, u64* tier_cycles,
-                         u64 start_ns, u64 start_cycles, Cpu* cpu, Bus* bus,
-                         u32 pc) {
-  u64 cycles = cpu->cycles_total - start_cycles;
-  *tier_ns += stats->now_ticks() - start_ns;
+static void stats_record(ExecutionStats* stats, u64* tier_ticks,
+                         u64* tier_cycles, u64 start_ticks, u64 start_cycles,
+                         Cpu* cpu, Bus* bus, u32 pc) {
+  u64 const cycles = cpu->cycles_total - start_cycles;
+  *tier_ticks += stats->now_ticks() - start_ticks;
   *tier_cycles += cycles;
   if (bus_fetch_is_ram(bus, pc)) {
     stats->ram_cycles += cycles;
   } else if (bus_fetch_is_bios(bus, pc)) {
     stats->bios_cycles += cycles;
   } else {
-    u32 paddr = pc & 0x1FFFFFFFu;
-    if (paddr < 0x10000u) {
+    u32 const paddr = pc & PHYSICAL_ADDRESS_MASK;
+    if (paddr < BUS_LOW_RAM_SIZE) {
       stats->low_ram_cycles += cycles;
     } else if (paddr >= BUS_SCRATCH_BASE &&
                paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE) {
@@ -1835,29 +1948,31 @@ static void cpu_step_timed(Cpu* cpu, Bus* bus, ExecutionStats* stats) {
     cpu_step(cpu, bus);
     return;
   }
-  u32 pc = cpu->pc;
-  u64 start_ns = stats->now_ticks();
-  u64 start_cycles = cpu->cycles_total;
+  u32 const pc = cpu->pc;
+  u64 const start_ticks = stats->now_ticks();
+  u64 const start_cycles = cpu->cycles_total;
   cpu_step(cpu, bus);
-  stats_record(stats, &stats->precise_ticks, &stats->precise_cycles, start_ns,
-               start_cycles, cpu, bus, pc);
+  stats_record(stats, &stats->precise_ticks, &stats->precise_cycles,
+               start_ticks, start_cycles, cpu, bus, pc);
+}
+
+static bool chain_block_matches(CachedBlock const* block, u32 pc, u32 code_gen,
+                                u32 map_gen, bool trace) {
+  return block != nullptr && block->pc == pc && block->generation == code_gen &&
+         block->map_generation == map_gen && block->count != 0 &&
+         ((block->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
+         (block->flags & BLOCK_FLAG_LOW_RAM) == 0;
 }
 
 static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
-                                        u32 code_gen, u32 map_gen,
-                                        bool trace) {
+                                        u32 code_gen, u32 map_gen, bool trace) {
   if (previous == nullptr) {
     return nullptr;
   }
-  CachedBlock* predicted = previous->chain_block;
-  if (predicted == nullptr || predicted->pc != pc ||
-      predicted->generation != code_gen ||
-      predicted->map_generation != map_gen || predicted->count == 0 ||
-      ((predicted->flags & BLOCK_FLAG_TRACE) != 0) != trace ||
-      (predicted->flags & BLOCK_FLAG_LOW_RAM) != 0) {
-    return nullptr;
-  }
-  return predicted;
+  CachedBlock* const predicted = previous->chain_block;
+  return chain_block_matches(predicted, pc, code_gen, map_gen, trace)
+             ? predicted
+             : nullptr;
 }
 
 // Services a pending enabled interrupt before a block's first instruction.
@@ -1873,8 +1988,22 @@ static bool block_entry_interrupt(Cpu* cpu, Bus* bus, u32 current_pc) {
     return false;
   }
   cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
-  cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+  (void)cpu_finish_step(cpu);
   return true;
+}
+
+// True when the next fetch cannot enter a cached block and must take the
+// exact single-step path: a delay slot, non-linear successor, isolated-mode
+// fetch, or non-cacheable address.
+static bool fetch_needs_single_step(Cpu const* cpu, Bus const* bus, u32 pc,
+                                    bool in_delay_slot, u32 next_pc) {
+  if (in_delay_slot || next_pc != pc + INSTRUCTION_BYTES) {
+    return true;
+  }
+  if (cpu_in_isolated_mode(cpu)) {
+    return true;
+  }
+  return !bus_fetch_is_cacheable(bus, pc);
 }
 
 // Interpreter-only scheduled loop. Consecutive cacheable blocks keep their
@@ -1917,30 +2046,12 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       block = predict_chain_block(previous, pc, code_gen, map_gen, trace);
     }
     if (block == nullptr) {
-      // A delay-slot entry, a non-linear successor, an isolated-mode fetch,
-      // or a non-cacheable fetch uses the exact single-step path.
-      bool single_step;
-      if (state_live) {
-        single_step = state.in_delay_slot || state.next_pc != pc + 4;
-      } else {
-        single_step = cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4;
+      bool const single_step = fetch_needs_single_step(
+          cpu, bus, pc, state_live ? state.in_delay_slot : cpu->in_delay_slot,
+          state_live ? state.next_pc : cpu->next_pc);
+      if (!single_step) {
+        block = code_cache_lookup(cache, bus, pc, watch.pc, watch.count);
       }
-      if (!single_step && (cpu->cop0[COP0_SR] & SR_ISC) != 0) {
-        single_step = true;
-      }
-      if (!single_step && !bus_fetch_is_cacheable(bus, pc)) {
-        single_step = true;
-      }
-      if (single_step) {
-        block_state_flush(cpu, &state, &state_live);
-        previous = nullptr;
-        cpu_step(cpu, bus);
-        if (bus->immediate) {
-          return CpuRunStop::Immediate;
-        }
-        continue;
-      }
-      block = code_cache_lookup(cache, bus, pc, watch.pc, watch.count);
       if (block == nullptr) {
         block_state_flush(cpu, &state, &state_live);
         previous = nullptr;
@@ -1998,12 +2109,16 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   return CpuRunStop::Budget;
 }
 
-static void cpu_run_stats_add_scheduler(CodeCache* cache, u64 start_ns) {
+static ExecutionStats* active_stats(CodeCache* cache) {
   ExecutionStats* stats = cache->stats;
-  if (stats == nullptr || stats->now_ticks == nullptr) {
-    return;
+  if (stats != nullptr && stats->now_ticks == nullptr) {
+    return nullptr;
   }
-  u64 const elapsed = stats->now_ticks() - start_ns;
+  return stats;
+}
+
+static void stats_add_scheduler(ExecutionStats* stats, u64 start_ticks) {
+  u64 const elapsed = stats->now_ticks() - start_ticks;
   stats->total_ticks += elapsed;
   stats->scheduler_ticks += elapsed;
 }
@@ -2023,7 +2138,21 @@ static void block_clear_jit_state(CachedBlock* block) {
   block->hot = 0;
 }
 
-// Reconcilies compiled code with the current guest generations. Runs only at a
+// Removes one entry from the compact compiled-block list and marks the block
+// unlinked. `position` is the index of the block to remove.
+static void unlink_compiled_block(CodeCache* cache, u32 position) {
+  CachedBlock* block = &cache->blocks[cache->compiled_blocks[position]];
+  u32 const last = cache->compiled_count - 1u;
+  u16 const last_block = cache->compiled_blocks[last];
+  cache->compiled_count = last;
+  if (position != last) {
+    cache->compiled_blocks[position] = last_block;
+    cache->blocks[last_block].compiled_index = (u16)position;
+  }
+  block->compiled_index = BLOCK_NO_INDEX;
+}
+
+// Reconciles compiled code with the current guest generations. Runs only at a
 // safe session boundary where no compiled code is executing.
 static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
   if (cache->jit == nullptr) {
@@ -2062,14 +2191,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
         cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
       }
       block_clear_jit_state(block);
-      u32 const last = cache->compiled_count - 1u;
-      u16 const last_block = cache->compiled_blocks[last];
-      cache->compiled_count = last;
-      if (position != last) {
-        cache->compiled_blocks[position] = last_block;
-        cache->blocks[last_block].compiled_index = (u16)position;
-      }
-      block->compiled_index = BLOCK_NO_INDEX;
+      unlink_compiled_block(cache, position);
     }
   }
   cache->jit_generation = bus->code_generation;
@@ -2082,11 +2204,8 @@ void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
   DCHECK(bus);
   DCHECK(cache);
 
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    stats = nullptr;
-  }
-  u64 const start_ns = stats ? stats->now_ticks() : 0;
+  ExecutionStats* const stats = active_stats(cache);
+  u64 const start_ticks = stats ? stats->now_ticks() : 0;
 
   cpu_run_reconcile_cache(bus, cache);
   // Safe point for span reclamation: no compiled code is executing on this
@@ -2101,7 +2220,7 @@ void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
   cache->jit_watch_count = watch.count;
   refresh_irq_pending(cpu);
   if (stats != nullptr) {
-    cpu_run_stats_add_scheduler(cache, start_ns);
+    stats_add_scheduler(stats, start_ticks);
   }
 }
 
@@ -2112,39 +2231,33 @@ void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache) {
   (void)cpu;
   (void)bus;
 
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    stats = nullptr;
-  }
-  u64 const start_ns = stats ? stats->now_ticks() : 0;
+  ExecutionStats* const stats = active_stats(cache);
+  u64 const start_ticks = stats ? stats->now_ticks() : 0;
   if (cache->jit != nullptr && cache->jit->bind != nullptr &&
       cache->jit->unbind != nullptr) {
     cache->jit->unbind(cache->jit->ctx);
   }
   if (stats != nullptr) {
-    cpu_run_stats_add_scheduler(cache, start_ns);
+    stats_add_scheduler(stats, start_ticks);
   }
 }
 
-CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
-                            u64 deadline, CpuWatch watch) {
+CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
+                            CpuWatch watch) {
   DCHECK(cpu);
   DCHECK(bus);
   DCHECK(cache);
 
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    stats = nullptr;
-  }
-  u64 const stats_start_ns = stats ? stats->now_ticks() : 0;
+  ExecutionStats* const stats = active_stats(cache);
+  u64 const stats_start_ticks = stats ? stats->now_ticks() : 0;
   u64 const stats_tiers_before =
       stats ? stats->jit_ticks + stats->block_ticks + stats->precise_ticks : 0;
   DEFER({
     if (stats != nullptr) {
-      u64 total = stats->now_ticks() - stats_start_ns;
+      u64 const total = stats->now_ticks() - stats_start_ticks;
       stats->total_ticks += total;
-      u64 attributed = stats->jit_ticks + stats->block_ticks +
-                       stats->precise_ticks - stats_tiers_before;
+      u64 const attributed = stats->jit_ticks + stats->block_ticks +
+                             stats->precise_ticks - stats_tiers_before;
       stats->scheduler_ticks += total > attributed ? total - attributed : 0;
     }
   });
@@ -2172,37 +2285,19 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
       }
     }
 
-    // A delay-slot entry, a non-linear successor, or a non-RAM fetch uses
-    // the exact single-step path.
-    if (!cache->enabled) {
-      previous = nullptr;
-      cpu_step_timed(cpu, bus, stats);
-      if (bus->immediate) {
-        return CpuRunStop::Immediate;
-      }
-      continue;
-    }
-
-    if (cpu->in_delay_slot || cpu->next_pc != cpu->pc + 4 ||
-        (cpu->cop0[COP0_SR] & SR_ISC) != 0 ||
-        !bus_fetch_is_cacheable(bus, cpu->pc)) {
-      previous = nullptr;
-      cpu_step_timed(cpu, bus, stats);
-      if (bus->immediate) {
-        return CpuRunStop::Immediate;
-      }
-      continue;
-    }
-
     CachedBlock* block = nullptr;
-    if (chain_blocks) {
-      block = predict_chain_block(previous, cpu->pc, bus->code_generation,
-                                  bus->map_generation, cache->trace);
+    if (cache->enabled &&
+        !fetch_needs_single_step(cpu, bus, cpu->pc, cpu->in_delay_slot,
+                                 cpu->next_pc)) {
+      if (chain_blocks) {
+        block = predict_chain_block(previous, cpu->pc, bus->code_generation,
+                                    bus->map_generation, cache->trace);
+      }
+      if (block == nullptr) {
+        block = code_cache_lookup(cache, bus, cpu->pc, watch.pc, watch.count);
+      }
     }
     if (block == nullptr) {
-      block = code_cache_lookup(cache, bus, cpu->pc, watch.pc, watch.count);
-    }
-    if (!block) {
       previous = nullptr;
       cpu_step_timed(cpu, bus, stats);
       if (bus->immediate) {
@@ -2234,25 +2329,25 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
     }
 
     if (cache->jit != nullptr && block->jit_entry != nullptr) {
-      u32 (*entry)(Cpu*, Bus*, CodeCache*, u64) =
-          (u32 (*)(Cpu*, Bus*, CodeCache*, u64))block->jit_entry;
+      using JitEntry = u32 (*)(Cpu*, Bus*, CodeCache*, u64);
+      JitEntry const entry = (JitEntry)block->jit_entry;
       if (stats == nullptr) {
         entry(cpu, bus, cache, deadline);
       } else {
-        u64 start_ns = stats->now_ticks();
-        u64 start_cycles = cpu->cycles_total;
+        u64 const start_ticks = stats->now_ticks();
+        u64 const start_cycles = cpu->cycles_total;
         entry(cpu, bus, cache, deadline);
-        stats_record(stats, &stats->jit_ticks, &stats->jit_cycles, start_ns,
+        stats_record(stats, &stats->jit_ticks, &stats->jit_cycles, start_ticks,
                      start_cycles, cpu, bus, block->pc);
       }
     } else if (stats == nullptr) {
       cpu_run_block(cpu, bus, block);
     } else {
-      u64 start_ns = stats->now_ticks();
-      u64 start_cycles = cpu->cycles_total;
+      u64 const start_ticks = stats->now_ticks();
+      u64 const start_cycles = cpu->cycles_total;
       cpu_run_block(cpu, bus, block);
-      stats_record(stats, &stats->block_ticks, &stats->block_cycles, start_ns,
-                   start_cycles, cpu, bus, block->pc);
+      stats_record(stats, &stats->block_ticks, &stats->block_cycles,
+                   start_ticks, start_cycles, cpu, bus, block->pc);
     }
     if (bus->immediate) {
       return CpuRunStop::Immediate;

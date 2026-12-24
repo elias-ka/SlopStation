@@ -44,11 +44,30 @@ enum : u32 {
   SR_CU1 = 0x20000000,
   SR_CU2 = 0x40000000,
   SR_CU3 = 0x80000000,
+  SR_MODE_MASK = 0x0000003F,
+  SR_MODE_STACK_MASK = 0x0000000F,
+  SR_MODE_SHIFT = 2,
   CAUSE_BD = 0x80000000,
   CAUSE_BT = 0x40000000,
+  CAUSE_CE_MASK = 0x30000000,
+  CAUSE_CE_SHIFT = 28,
   CAUSE_IP0 = 0x00000100,
   CAUSE_IP1 = 0x00000200,
   CAUSE_IP2 = 0x00000400,
+  CAUSE_IP_MASK = CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2,
+  CAUSE_CODE_MASK = 0x0000007C,
+  CAUSE_CODE_SHIFT = 2,
+};
+
+enum : u32 {
+  INST_RS_SHIFT = 21,
+  INST_RT_SHIFT = 16,
+  INST_RD_SHIFT = 11,
+  INST_SA_SHIFT = 6,
+  INST_REG_MASK = 31u,
+  INST_IMM_MASK = 0xFFFFu,
+  INST_TARGET_MASK = 0x03FFFFFFu,
+  INST_FUNCT_MASK = 0x3Fu,
 };
 
 // Decoded operand fields. Shared by the single-step path and the block builder
@@ -65,9 +84,13 @@ struct InstFields {
 
 static inline InstFields decode_fields(u32 inst) {
   return {
-      (inst >> 21) & 31u, (inst >> 16) & 31u, (inst >> 11) & 31u,
-      (inst >> 6) & 31u,  inst & 0xFFFFu,     inst & 0x03FFFFFFu,
-      inst & 0x3Fu,
+      (inst >> INST_RS_SHIFT) & INST_REG_MASK,
+      (inst >> INST_RT_SHIFT) & INST_REG_MASK,
+      (inst >> INST_RD_SHIFT) & INST_REG_MASK,
+      (inst >> INST_SA_SHIFT) & INST_REG_MASK,
+      inst & INST_IMM_MASK,
+      inst & INST_TARGET_MASK,
+      inst & INST_FUNCT_MASK,
   };
 }
 
@@ -169,8 +192,8 @@ CpuRunStop cpu_run_until(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
                            CpuWatch watch);
 void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache);
-CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
-                            u64 deadline, CpuWatch watch);
+CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
+                            CpuWatch watch);
 
 // Executes one pre-decoded block and reports its consumed cycles. Exposed for
 // the differential test; the scheduled path calls it internally.

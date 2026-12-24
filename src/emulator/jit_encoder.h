@@ -21,6 +21,49 @@ public:
     MAX_FIXUPS = 1024,
   };
 
+  // x86 condition codes used by jcc/setcc/cmovcc.
+  enum : u8 {
+    CC_O = 0,
+    CC_NO = 1,
+    CC_B = 2,
+    CC_AE = 3,
+    CC_E = 4,
+    CC_NE = 5,
+    CC_BE = 6,
+    CC_A = 7,
+    CC_S = 8,
+    CC_NS = 9,
+    CC_L = 12,
+    CC_GE = 13,
+    CC_LE = 14,
+    CC_G = 15,
+  };
+
+  // ALU / unary / group-3 opcode extension fields in ModRM.reg.
+  enum : u8 {
+    ALU_ADD = 0,
+    ALU_OR = 1,
+    ALU_AND = 4,
+    ALU_SUB = 5,
+    ALU_XOR = 6,
+    ALU_CMP = 7,
+    SHIFT_SHL = 4,
+    SHIFT_SHR = 5,
+    SHIFT_SAR = 7,
+    UNARY_DEC = 1,
+    UNARY_NOT = 2,
+    GROUP3_MUL = 4,
+    GROUP3_IMUL = 5,
+    GROUP3_DIV = 6,
+    GROUP3_IDIV = 7,
+  };
+
+  static constexpr u8 REX_BASE = 0x40;
+  static constexpr u8 REX_W = 0x08;
+  static constexpr u8 REX_R = 0x04;
+  static constexpr u8 REX_X = 0x02;
+  static constexpr u8 REX_B = 0x01;
+
   u8 buffer[BUFFER_SIZE];
   u32 size_ = 0;
   bool failed_ = false;
@@ -87,20 +130,26 @@ public:
       u32 value = (u32)(s32)delta;
       mem_copy(&buffer[fixup.disp_offset], &value, (iz)sizeof(value));
     }
-    return !failed_;
+    return true;
+  }
+
+  bool ensure_space(u32 bytes) {
+    if (size_ > BUFFER_SIZE - bytes) {
+      failed_ = true;
+      return false;
+    }
+    return true;
   }
 
   void put8(u8 value) {
-    if (size_ >= BUFFER_SIZE) {
-      failed_ = true;
+    if (!ensure_space(1)) {
       return;
     }
     buffer[size_++] = value;
   }
 
   void put16(u16 value) {
-    if (size_ > BUFFER_SIZE - 2u) {
-      failed_ = true;
+    if (!ensure_space(2)) {
       return;
     }
     buffer[size_++] = (u8)value;
@@ -108,8 +157,7 @@ public:
   }
 
   void put32(u32 value) {
-    if (size_ > BUFFER_SIZE - 4u) {
-      failed_ = true;
+    if (!ensure_space(4)) {
       return;
     }
     buffer[size_++] = (u8)value;
@@ -119,8 +167,7 @@ public:
   }
 
   void put64(u64 value) {
-    if (size_ > BUFFER_SIZE - 8u) {
-      failed_ = true;
+    if (!ensure_space(8)) {
       return;
     }
     buffer[size_++] = (u8)value;
@@ -144,10 +191,10 @@ public:
   }
 
   void emit_rex(bool w, u32 reg, u32 index, u32 rm, bool force = false) {
-    u8 rex = (u8)((w ? 8u : 0u) | (reg >= 8 ? 4u : 0u) |
-                  (index >= 8 ? 2u : 0u) | (rm >= 8 ? 1u : 0u));
+    u8 rex = (u8)((w ? REX_W : 0u) | (reg >= 8 ? REX_R : 0u) |
+                  (index >= 8 ? REX_X : 0u) | (rm >= 8 ? REX_B : 0u));
     if (rex != 0 || force) {
-      put8((u8)(0x40u | rex));
+      put8((u8)(REX_BASE | rex));
     }
   }
 
@@ -169,6 +216,33 @@ public:
     return out;
   }
 
+  static u32 mem_base_id(MemEnc const& me) { return me.has_base ? me.base : 0; }
+
+  static u32 mem_index_id(MemEnc const& me) {
+    return me.has_index ? me.index : 0;
+  }
+
+  void emit_modrm_disp(u8 reg, u8 rm, u8 base_low, u8 index_low, bool has_sib,
+                       s64 disp) {
+    u8 mod;
+    if (disp == 0 && base_low != 5) {
+      mod = 0;
+    } else if (disp >= -128 && disp <= 127) {
+      mod = 1;
+    } else {
+      mod = 2;
+    }
+    modrm(mod, reg, rm);
+    if (has_sib) {
+      put8((u8)((index_low << 3) | base_low));
+    }
+    if (mod == 1) {
+      put8((u8)(s8)disp);
+    } else if (mod == 2) {
+      put32((u32)disp);
+    }
+  }
+
   void emit_mem_rm(u8 reg_field, MemEnc const& me) {
     u8 reg = reg_field & 7u;
     if (!me.has_base) {
@@ -178,31 +252,12 @@ public:
       return;
     }
     u8 base = (u8)(me.base & 7u);
+    u8 index = me.has_index ? (u8)(me.index & 7u) : 4u;
     bool const needs_sib = me.has_index || base == 4;
-    u32 const index = me.has_index ? (me.index & 7u) : 4u;
     if (!needs_sib) {
-      if (me.disp == 0 && base != 5) {
-        modrm(0, reg, base);
-      } else if (me.disp >= -128 && me.disp <= 127) {
-        modrm(1, reg, base);
-        put8((u8)(s8)me.disp);
-      } else {
-        modrm(2, reg, base);
-        put32((u32)me.disp);
-      }
-      return;
-    }
-    if (me.disp == 0 && base != 5) {
-      modrm(0, reg, 4);
-      put8((u8)((index << 3) | base));
-    } else if (me.disp >= -128 && me.disp <= 127) {
-      modrm(1, reg, 4);
-      put8((u8)((index << 3) | base));
-      put8((u8)(s8)me.disp);
+      emit_modrm_disp(reg, base, base, index, false, me.disp);
     } else {
-      modrm(2, reg, 4);
-      put8((u8)((index << 3) | base));
-      put32((u32)me.disp);
+      emit_modrm_disp(reg, 4, base, index, true, me.disp);
     }
   }
 
@@ -229,14 +284,14 @@ public:
     if (size == 1) {
       put8((u8)(0xB0 + (dst.id() & 7u)));
       put8((u8)value);
-    } else if (size == 2) {
-      put8((u8)(0xB8 + (dst.id() & 7u)));
+      return;
+    }
+    put8((u8)(0xB8 + (dst.id() & 7u)));
+    if (size == 2) {
       put16((u16)value);
     } else if (size == 4) {
-      put8((u8)(0xB8 + (dst.id() & 7u)));
       put32((u32)value);
     } else {
-      put8((u8)(0xB8 + (dst.id() & 7u)));
       put64((u64)value);
     }
   }
@@ -245,8 +300,7 @@ public:
     u32 size = dst.size();
     MemEnc me = decode_mem(src);
     prefix_size(size);
-    emit_rex(size == 8, dst.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(size == 8, dst.id(), mem_index_id(me), mem_base_id(me));
     put8(size == 1 ? 0x8A : 0x8B);
     emit_mem_rm((u8)dst.id(), me);
   }
@@ -255,8 +309,7 @@ public:
     u32 size = src.size();
     MemEnc me = decode_mem(dst);
     prefix_size(size);
-    emit_rex(size == 8, src.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(size == 8, src.id(), mem_index_id(me), mem_base_id(me));
     put8(size == 1 ? 0x88 : 0x89);
     emit_mem_rm((u8)src.id(), me);
   }
@@ -265,36 +318,36 @@ public:
     MemEnc me = decode_mem(dst);
     u32 size = dst.size();
     s64 value = imm_value(imm);
+    bool const fits = size != 8 || fits_s32(value);
     prefix_size(size);
-    emit_rex(size == 8, 0, me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(size == 8, 0, mem_index_id(me), mem_base_id(me));
+    if (!fits) {
+      failed_ = true;
+      return;
+    }
+    put8(size == 1 ? 0xC6 : 0xC7);
+    emit_mem_rm(0, me);
     if (size == 1) {
-      put8(0xC6);
-      emit_mem_rm(0, me);
       put8((u8)value);
     } else if (size == 2) {
-      put8(0xC7);
-      emit_mem_rm(0, me);
       put16((u16)value);
-    } else if (size == 4) {
-      put8(0xC7);
-      emit_mem_rm(0, me);
-      put32((u32)value);
     } else {
-      if (!fits_s32(value)) {
-        failed_ = true;
-        return;
-      }
-      put8(0xC7);
-      emit_mem_rm(0, me);
       put32((u32)value);
     }
   }
 
   // --- movsx / movzx / movsxd / lea ---
-  void shift_ext(Gp dst, Gp src, bool sign) {
-    u32 src_size = src.size();
+  static bool shift_ext_opcode(bool sign, u32 src_size, u8* opcode) {
     if (src_size != 1 && src_size != 2) {
+      return false;
+    }
+    *opcode = (u8)((sign ? 0xBE : 0xB6) + (src_size == 2 ? 1 : 0));
+    return true;
+  }
+
+  void shift_ext(Gp dst, Gp src, bool sign) {
+    u8 opcode = 0;
+    if (!shift_ext_opcode(sign, src.size(), &opcode)) {
       failed_ = true;
       return;
     }
@@ -302,23 +355,22 @@ public:
     prefix_size(dst_size);
     emit_rex(dst_size == 8, dst.id(), 0, src.id());
     put8(0x0F);
-    put8((u8)((sign ? 0xBE : 0xB6) + (src_size == 2 ? 1 : 0)));
+    put8(opcode);
     modrm(3, (u8)dst.id(), (u8)src.id());
   }
 
   void shift_ext(Gp dst, asmjit::x86::Mem src, bool sign) {
     MemEnc me = decode_mem(src);
-    u32 src_size = src.size();
-    if (src_size != 1 && src_size != 2) {
+    u8 opcode = 0;
+    if (!shift_ext_opcode(sign, src.size(), &opcode)) {
       failed_ = true;
       return;
     }
     u32 dst_size = dst.size();
     prefix_size(dst_size);
-    emit_rex(dst_size == 8, dst.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(dst_size == 8, dst.id(), mem_index_id(me), mem_base_id(me));
     put8(0x0F);
-    put8((u8)((sign ? 0xBE : 0xB6) + (src_size == 2 ? 1 : 0)));
+    put8(opcode);
     emit_mem_rm((u8)dst.id(), me);
   }
 
@@ -335,8 +387,7 @@ public:
 
   void lea(Gp dst, Mem src) {
     MemEnc me = decode_mem(src);
-    emit_rex(dst.size() == 8, dst.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(dst.size() == 8, dst.id(), mem_index_id(me), mem_base_id(me));
     put8(0x8D);
     emit_mem_rm((u8)dst.id(), me);
   }
@@ -347,6 +398,7 @@ public:
     prefix_size(size);
     emit_rex(size == 8, src.id(), 0, dst.id());
     if (size == 1) {
+      // 8-bit ALU forms use the opcode one lower than the 32/64-bit form.
       opcode--;
     }
     put8(opcode);
@@ -377,40 +429,36 @@ public:
     MemEnc me = decode_mem(dst);
     u32 size = dst.size();
     prefix_size(size);
-    emit_rex(size == 8, 0, me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(size == 8, 0, mem_index_id(me), mem_base_id(me));
+    put8(size == 1 ? 0x80 : 0x81);
+    emit_mem_rm(group, me);
     if (size == 1) {
-      put8(0x80);
-      emit_mem_rm(group, me);
       put8((u8)imm);
     } else {
-      put8(0x81);
-      emit_mem_rm(group, me);
       put32((u32)imm);
     }
   }
 
   void add(Gp dst, Gp src) { alu_rr(0x01, dst, src); }
-  void add(Gp dst, Imm imm) { alu_ri(0, dst, imm_value(imm)); }
-  void add(Gp dst, s64 imm) { alu_ri(0, dst, imm); }
+  void add(Gp dst, Imm imm) { alu_ri(ALU_ADD, dst, imm_value(imm)); }
+  void add(Gp dst, s64 imm) { alu_ri(ALU_ADD, dst, imm); }
   void sub(Gp dst, Gp src) { alu_rr(0x29, dst, src); }
-  void sub(Gp dst, Imm imm) { alu_ri(5, dst, imm_value(imm)); }
-  void sub(Gp dst, s64 imm) { alu_ri(5, dst, imm); }
+  void sub(Gp dst, Imm imm) { alu_ri(ALU_SUB, dst, imm_value(imm)); }
+  void sub(Gp dst, s64 imm) { alu_ri(ALU_SUB, dst, imm); }
   void and_(Gp dst, Gp src) { alu_rr(0x21, dst, src); }
-  void and_(Gp dst, Imm imm) { alu_ri(4, dst, imm_value(imm)); }
+  void and_(Gp dst, Imm imm) { alu_ri(ALU_AND, dst, imm_value(imm)); }
   void or_(Gp dst, Gp src) { alu_rr(0x09, dst, src); }
-  void or_(Gp dst, Imm imm) { alu_ri(1, dst, imm_value(imm)); }
+  void or_(Gp dst, Imm imm) { alu_ri(ALU_OR, dst, imm_value(imm)); }
   void xor_(Gp dst, Gp src) { alu_rr(0x31, dst, src); }
-  void xor_(Gp dst, Imm imm) { alu_ri(6, dst, imm_value(imm)); }
+  void xor_(Gp dst, Imm imm) { alu_ri(ALU_XOR, dst, imm_value(imm)); }
   void cmp(Gp dst, Gp src) { alu_rr(0x39, dst, src); }
-  void cmp(Gp dst, Imm imm) { alu_ri(7, dst, imm_value(imm)); }
-  void cmp(Mem dst, Imm imm) { alu_ri_mem(7, dst, imm_value(imm)); }
+  void cmp(Gp dst, Imm imm) { alu_ri(ALU_CMP, dst, imm_value(imm)); }
+  void cmp(Mem dst, Imm imm) { alu_ri_mem(ALU_CMP, dst, imm_value(imm)); }
   void cmp(Mem dst, Gp src) {
     u32 size = src.size();
     MemEnc me = decode_mem(dst);
     prefix_size(size);
-    emit_rex(size == 8, src.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 4);
+    emit_rex(size == 8, src.id(), mem_index_id(me), mem_base_id(me));
     put8(size == 1 ? 0x38 : 0x39);
     emit_mem_rm((u8)src.id(), me);
   }
@@ -419,8 +467,7 @@ public:
     u32 size = dst.size();
     MemEnc me = decode_mem(src);
     prefix_size(size);
-    emit_rex(size == 8, dst.id(), me.has_index ? me.index : 0,
-             me.has_base ? me.base : 0);
+    emit_rex(size == 8, dst.id(), mem_index_id(me), mem_base_id(me));
     put8(0x2B);
     emit_mem_rm((u8)dst.id(), me);
   }
@@ -440,28 +487,32 @@ public:
   }
 
   // --- shifts, unary, bit scan ---
-  void shift(Gp dst, u8 group, Gp count) {
-    u32 size = dst.size();
-    (void)count;
+  void emit_group_op(Gp reg, u8 opcode, u8 group) {
+    u32 size = reg.size();
     prefix_size(size);
-    emit_rex(size == 8, 0, 0, dst.id());
-    put8(0xD3);
-    modrm(3, group, (u8)dst.id());
+    emit_rex(size == 8, 0, 0, reg.id());
+    put8(opcode);
+    modrm(3, group, (u8)reg.id());
+  }
+  void shift(Gp dst, u8 group, Gp /*count*/) {
+    emit_group_op(dst, 0xD3, group);
   }
   void shift_imm(Gp dst, u8 group, u32 amount) {
-    u32 size = dst.size();
-    prefix_size(size);
-    emit_rex(size == 8, 0, 0, dst.id());
-    put8(0xC1);
-    modrm(3, group, (u8)dst.id());
+    emit_group_op(dst, 0xC1, group);
     put8((u8)amount);
   }
-  void shl(Gp dst, Gp count) { shift(dst, 4, count); }
-  void shl(Gp dst, Imm amount) { shift_imm(dst, 4, (u32)imm_value(amount)); }
-  void shr(Gp dst, Gp count) { shift(dst, 5, count); }
-  void shr(Gp dst, Imm amount) { shift_imm(dst, 5, (u32)imm_value(amount)); }
-  void sar(Gp dst, Gp count) { shift(dst, 7, count); }
-  void sar(Gp dst, Imm amount) { shift_imm(dst, 7, (u32)imm_value(amount)); }
+  void shl(Gp dst, Gp count) { shift(dst, SHIFT_SHL, count); }
+  void shl(Gp dst, Imm amount) {
+    shift_imm(dst, SHIFT_SHL, (u32)imm_value(amount));
+  }
+  void shr(Gp dst, Gp count) { shift(dst, SHIFT_SHR, count); }
+  void shr(Gp dst, Imm amount) {
+    shift_imm(dst, SHIFT_SHR, (u32)imm_value(amount));
+  }
+  void sar(Gp dst, Gp count) { shift(dst, SHIFT_SAR, count); }
+  void sar(Gp dst, Imm amount) {
+    shift_imm(dst, SHIFT_SAR, (u32)imm_value(amount));
+  }
   void bsr(Gp dst, Gp src) {
     u32 size = dst.size();
     prefix_size(size);
@@ -470,33 +521,15 @@ public:
     put8(0xBD);
     modrm(3, (u8)dst.id(), (u8)src.id());
   }
-  void dec(Gp dst) {
-    u32 size = dst.size();
-    prefix_size(size);
-    emit_rex(size == 8, 0, 0, dst.id());
-    put8(0xFF);
-    modrm(3, 1, (u8)dst.id());
-  }
-  void not_(Gp dst) {
-    u32 size = dst.size();
-    prefix_size(size);
-    emit_rex(size == 8, 0, 0, dst.id());
-    put8(0xF7);
-    modrm(3, 2, (u8)dst.id());
-  }
+  void dec(Gp dst) { emit_group_op(dst, 0xFF, UNARY_DEC); }
+  void not_(Gp dst) { emit_group_op(dst, 0xF7, UNARY_NOT); }
 
   // --- multiply/divide ---
-  void group3(u8 group, Gp src) {
-    u32 size = src.size();
-    prefix_size(size);
-    emit_rex(size == 8, 0, 0, src.id());
-    put8(0xF7);
-    modrm(3, group, (u8)src.id());
-  }
-  void mul(Gp src) { group3(4, src); }
-  void imul(Gp src) { group3(5, src); }
-  void div(Gp src) { group3(6, src); }
-  void idiv(Gp src) { group3(7, src); }
+  void group3(u8 group, Gp src) { emit_group_op(src, 0xF7, group); }
+  void mul(Gp src) { group3(GROUP3_MUL, src); }
+  void imul(Gp src) { group3(GROUP3_IMUL, src); }
+  void div(Gp src) { group3(GROUP3_DIV, src); }
+  void idiv(Gp src) { group3(GROUP3_IDIV, src); }
   void cdq() { put8(0x99); }
 
   // --- stack, calls, returns, labels ---
@@ -522,38 +555,39 @@ public:
   }
   void jmp(Mem mem) {
     MemEnc me = decode_mem(mem);
-    emit_rex(false, 0, me.has_index ? me.index : 0, me.has_base ? me.base : 0);
+    emit_rex(false, 0, mem_index_id(me), mem_base_id(me));
     put8(0xFF);
     emit_mem_rm(4, me);
   }
-  void jmp(asmjit::Label label) {
-    put8(0xE9);
+  void put_rel32_fixup(asmjit::Label label) {
     u32 disp = size_;
     add_fixup(disp, label);
     put32(0);
+  }
+  void jmp(asmjit::Label label) {
+    put8(0xE9);
+    put_rel32_fixup(label);
   }
   void jcc(u8 cc, asmjit::Label label) {
     put8(0x0F);
     put8((u8)(0x80 + cc));
-    u32 disp = size_;
-    add_fixup(disp, label);
-    put32(0);
+    put_rel32_fixup(label);
   }
-  void je(asmjit::Label l) { jcc(4, l); }
-  void jne(asmjit::Label l) { jcc(5, l); }
-  void jz(asmjit::Label l) { jcc(4, l); }
-  void jnz(asmjit::Label l) { jcc(5, l); }
-  void jb(asmjit::Label l) { jcc(2, l); }
-  void jae(asmjit::Label l) { jcc(3, l); }
-  void jbe(asmjit::Label l) { jcc(6, l); }
-  void jo(asmjit::Label l) { jcc(0, l); }
-  void jno(asmjit::Label l) { jcc(1, l); }
-  void js(asmjit::Label l) { jcc(8, l); }
-  void jns(asmjit::Label l) { jcc(9, l); }
-  void jl(asmjit::Label l) { jcc(12, l); }
-  void jge(asmjit::Label l) { jcc(13, l); }
-  void jle(asmjit::Label l) { jcc(14, l); }
-  void jg(asmjit::Label l) { jcc(15, l); }
+  void je(asmjit::Label l) { jcc(CC_E, l); }
+  void jne(asmjit::Label l) { jcc(CC_NE, l); }
+  void jz(asmjit::Label l) { je(l); }
+  void jnz(asmjit::Label l) { jne(l); }
+  void jb(asmjit::Label l) { jcc(CC_B, l); }
+  void jae(asmjit::Label l) { jcc(CC_AE, l); }
+  void jbe(asmjit::Label l) { jcc(CC_BE, l); }
+  void jo(asmjit::Label l) { jcc(CC_O, l); }
+  void jno(asmjit::Label l) { jcc(CC_NO, l); }
+  void js(asmjit::Label l) { jcc(CC_S, l); }
+  void jns(asmjit::Label l) { jcc(CC_NS, l); }
+  void jl(asmjit::Label l) { jcc(CC_L, l); }
+  void jge(asmjit::Label l) { jcc(CC_GE, l); }
+  void jle(asmjit::Label l) { jcc(CC_LE, l); }
+  void jg(asmjit::Label l) { jcc(CC_G, l); }
 
   void add_fixup(u32 disp, asmjit::Label label) {
     if (fixup_count_ >= MAX_FIXUPS) {
@@ -570,13 +604,14 @@ public:
     put8((u8)(0x90 + cc));
     modrm(3, 0, (u8)dst.id());
   }
-  void sete(Gp dst) { setcc(4, dst); }
-  void setne(Gp dst) { setcc(5, dst); }
-  void setl(Gp dst) { setcc(12, dst); }
-  void setb(Gp dst) { setcc(2, dst); }
-  void setle(Gp dst) { setcc(14, dst); }
-  void setg(Gp dst) { setcc(15, dst); }
-  void sets(Gp dst) { setcc(8, dst); }
+  void sete(Gp dst) { setcc(CC_E, dst); }
+  void setne(Gp dst) { setcc(CC_NE, dst); }
+  void setl(Gp dst) { setcc(CC_L, dst); }
+  void setb(Gp dst) { setcc(CC_B, dst); }
+  void setle(Gp dst) { setcc(CC_LE, dst); }
+  void setg(Gp dst) { setcc(CC_G, dst); }
+  void sets(Gp dst) { setcc(CC_S, dst); }
+  void setns(Gp dst) { setcc(CC_NS, dst); }
 
   void cmovcc(u8 cc, Gp dst, Gp src) {
     u32 size = dst.size();
@@ -586,12 +621,12 @@ public:
     put8((u8)(0x40 + cc));
     modrm(3, (u8)dst.id(), (u8)src.id());
   }
-  void cmove(Gp dst, Gp src) { cmovcc(4, dst, src); }
-  void cmovne(Gp dst, Gp src) { cmovcc(5, dst, src); }
-  void cmova(Gp dst, Gp src) { cmovcc(7, dst, src); }
-  void cmovbe(Gp dst, Gp src) { cmovcc(6, dst, src); }
-  void cmovz(Gp dst, Gp src) { cmovcc(4, dst, src); }
-  void cmovl(Gp dst, Gp src) { cmovcc(12, dst, src); }
-  void cmovle(Gp dst, Gp src) { cmovcc(14, dst, src); }
-  void cmovg(Gp dst, Gp src) { cmovcc(15, dst, src); }
+  void cmove(Gp dst, Gp src) { cmovcc(CC_E, dst, src); }
+  void cmovne(Gp dst, Gp src) { cmovcc(CC_NE, dst, src); }
+  void cmova(Gp dst, Gp src) { cmovcc(CC_A, dst, src); }
+  void cmovbe(Gp dst, Gp src) { cmovcc(CC_BE, dst, src); }
+  void cmovz(Gp dst, Gp src) { cmove(dst, src); }
+  void cmovl(Gp dst, Gp src) { cmovcc(CC_L, dst, src); }
+  void cmovle(Gp dst, Gp src) { cmovcc(CC_LE, dst, src); }
+  void cmovg(Gp dst, Gp src) { cmovcc(CC_G, dst, src); }
 };

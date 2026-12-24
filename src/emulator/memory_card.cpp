@@ -35,14 +35,42 @@ enum : u8 {
   CARD_COMMAND_READ = 'R',
   CARD_COMMAND_WRITE = 'W',
   CARD_COMMAND_ID = 'S',
+  CARD_HEADER_MAGIC_M = 'M',
+  CARD_HEADER_MAGIC_C = 'C',
+  CARD_REPLY_ID1 = 0x5A,
+  CARD_REPLY_ID2 = 0x5D,
+  CARD_REPLY_ACK1 = 0x5C,
+  CARD_REPLY_ACK2 = 0x5D,
+  CARD_REPLY_NONE = 0xFF,
   CARD_END_GOOD = 0x47,
   CARD_END_BAD_CHECKSUM = 0x4E,
   CARD_END_BAD_SECTOR = 0xFF,
   CARD_FLAG_DIRECTORY_UNREAD = 0x08,
+  CARD_DIRECTORY_FREE = 0xA0,
+  CARD_DIRECTORY_UNUSED = 0xFF,
+  CARD_DIRECTORY_SECTORS = 16,
+  CARD_BROKEN_SECTORS_START = 16,
+  CARD_REPLACEMENT_SECTORS_START = 36,
+  CARD_WRITE_TEST_SECTOR = 63,
 };
 
-static u8 const CARD_ID_REPLIES[8] = {0x5A, 0x5D, 0x5C, 0x5D,
-                                      0x04, 0x00, 0x00, 0x80};
+constexpr u8 CARD_ID_REPLIES[] = {CARD_REPLY_ID1,
+                                  CARD_REPLY_ID2,
+                                  CARD_REPLY_ACK1,
+                                  CARD_REPLY_ACK2,
+                                  0x04,
+                                  0x00,
+                                  0x00,
+                                  0x80};
+
+static u8* card_sector(u8* data, u32 address) {
+  return data + (iz)address * MEMORY_CARD_SECTOR_SIZE;
+}
+
+static void card_reply(MemoryCard* card, u8 value) {
+  card->tx = value;
+  card->ack = true;
+}
 
 u8 memory_card_frame_checksum(u8 const* frame) {
   CHECK(frame);
@@ -58,33 +86,36 @@ void memory_card_format(u8* data) {
   mem_zero(data, MEMORY_CARD_SIZE);
 
   // Header frame: "MC", zero fill, checksum (0Eh on an empty card).
-  u8* header = data;
-  header[0] = 'M';
-  header[1] = 'C';
+  u8* header = card_sector(data, 0);
+  header[0] = CARD_HEADER_MAGIC_M;
+  header[1] = CARD_HEADER_MAGIC_C;
   header[MEMORY_CARD_SECTOR_SIZE - 1] = memory_card_frame_checksum(header);
 
   // Directory frames 1..15: free, state A0h.
-  for (u32 i = 1; i < 16; i++) {
-    u8* frame = data + i * MEMORY_CARD_SECTOR_SIZE;
-    frame[0] = 0xA0;
+  for (u32 i = 1; i < CARD_DIRECTORY_SECTORS; i++) {
+    u8* frame = card_sector(data, i);
+    frame[0] = CARD_DIRECTORY_FREE;
     frame[MEMORY_CARD_SECTOR_SIZE - 1] = memory_card_frame_checksum(frame);
   }
 
   // Broken sector list: no broken sectors.
-  for (u32 i = 16; i < 36; i++) {
-    u8* frame = data + i * MEMORY_CARD_SECTOR_SIZE;
-    frame[0] = 0xFF;
-    frame[1] = 0xFF;
-    frame[2] = 0xFF;
-    frame[3] = 0xFF;
+  for (u32 i = CARD_BROKEN_SECTORS_START; i < CARD_REPLACEMENT_SECTORS_START;
+       i++) {
+    u8* frame = card_sector(data, i);
+    frame[0] = CARD_DIRECTORY_UNUSED;
+    frame[1] = CARD_DIRECTORY_UNUSED;
+    frame[2] = CARD_DIRECTORY_UNUSED;
+    frame[3] = CARD_DIRECTORY_UNUSED;
     frame[MEMORY_CARD_SECTOR_SIZE - 1] = memory_card_frame_checksum(frame);
   }
 
   // Replacement data, unused frames, and the write-test frame.
-  for (u32 i = 36; i < 63; i++) {
-    mem_set(data + i * MEMORY_CARD_SECTOR_SIZE, 0xFF, MEMORY_CARD_SECTOR_SIZE);
+  for (u32 i = CARD_REPLACEMENT_SECTORS_START; i < CARD_WRITE_TEST_SECTOR;
+       i++) {
+    mem_set(card_sector(data, i), CARD_DIRECTORY_UNUSED,
+            MEMORY_CARD_SECTOR_SIZE);
   }
-  mem_copy(data + 63 * MEMORY_CARD_SECTOR_SIZE, header,
+  mem_copy(card_sector(data, CARD_WRITE_TEST_SECTOR), header,
            MEMORY_CARD_SECTOR_SIZE);
 }
 
@@ -95,19 +126,19 @@ void memory_card_reset_protocol(MemoryCard* card) {
   card->address = 0;
   card->index = 0;
   card->checksum = 0;
-  card->tx = 0xFF;
+  card->tx = CARD_REPLY_NONE;
   card->ack = false;
 }
 
 static void card_abort(MemoryCard* card) {
   card->phase = CARD_PHASE_IDLE;
-  card->tx = 0xFF;
+  card->tx = CARD_REPLY_NONE;
   card->ack = false;
 }
 
 static u8 card_read_checksum(MemoryCard const* card) {
-  u8 const* sector = card->data + (iz)card->address * MEMORY_CARD_SECTOR_SIZE;
-  u8 sum = (u8)(card->address >> 8) ^ (u8)card->address;
+  u8 const* sector = card_sector(card->data, card->address);
+  u8 sum = (u8)((card->address >> 8) ^ (u8)card->address);
   for (u32 i = 0; i < MEMORY_CARD_SECTOR_SIZE; i++) {
     sum ^= sector[i];
   }
@@ -120,13 +151,12 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
   switch (card->phase) {
   case CARD_PHASE_IDLE:
     if (byte != MEMORY_CARD_ADDRESS) {
-      card->tx = 0xFF;
+      card->tx = CARD_REPLY_NONE;
       card->ack = false;
       return false;
     }
     card->phase = CARD_PHASE_COMMAND;
-    card->tx = card->flag;
-    card->ack = true;
+    card_reply(card, card->flag);
     return true;
 
   case CARD_PHASE_COMMAND:
@@ -152,27 +182,23 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
       card->phase = CARD_PHASE_IDLE;
       return true;
     }
-    card->tx = 0x5A;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ID1);
     return true;
 
   case CARD_PHASE_READ_ID1:
     card->phase = CARD_PHASE_READ_ID2;
-    card->tx = 0x5D;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ID2);
     break;
 
   case CARD_PHASE_READ_ID2:
     card->phase = CARD_PHASE_READ_ADDR_MSB;
-    card->tx = 0x00;
-    card->ack = true;
+    card_reply(card, 0x00);
     break;
 
   case CARD_PHASE_READ_ADDR_MSB:
     card->address = (u16)((u16)byte << 8);
     card->phase = CARD_PHASE_READ_ADDR_LSB;
-    card->tx = byte; // the reply to LSB is the MSB just sent
-    card->ack = true;
+    card_reply(card, byte); // the reply to LSB is the MSB just sent
     break;
 
   case CARD_PHASE_READ_ADDR_LSB:
@@ -185,26 +211,22 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
       card->checksum = card_read_checksum(card);
     }
     card->phase = CARD_PHASE_READ_ACK1;
-    card->tx = 0x5C;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ACK1);
     break;
 
   case CARD_PHASE_READ_ACK1:
     card->phase = CARD_PHASE_READ_ACK2;
-    card->tx = 0x5D;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ACK2);
     break;
 
   case CARD_PHASE_READ_ACK2:
     card->phase = CARD_PHASE_READ_CONFIRM_MSB;
-    card->tx = (u8)(card->address >> 8);
-    card->ack = true;
+    card_reply(card, (u8)(card->address >> 8));
     break;
 
   case CARD_PHASE_READ_CONFIRM_MSB:
     card->phase = CARD_PHASE_READ_CONFIRM_LSB;
-    card->tx = (u8)card->address;
-    card->ack = true;
+    card_reply(card, (u8)card->address);
     break;
 
   case CARD_PHASE_READ_CONFIRM_LSB:
@@ -214,48 +236,41 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     }
     card->index = 0;
     card->phase = CARD_PHASE_READ_DATA;
-    card->tx = card->data[card->address * MEMORY_CARD_SECTOR_SIZE];
-    card->ack = true;
+    card_reply(card, card_sector(card->data, card->address)[0]);
     break;
 
   case CARD_PHASE_READ_DATA: {
     card->index++;
     if (card->index < MEMORY_CARD_SECTOR_SIZE) {
-      card->tx =
-          card->data[card->address * MEMORY_CARD_SECTOR_SIZE + card->index];
+      card_reply(card, card_sector(card->data, card->address)[card->index]);
     } else {
       card->phase = CARD_PHASE_READ_CHECKSUM;
-      card->tx = card->checksum;
+      card_reply(card, card->checksum);
     }
-    card->ack = true;
     break;
   }
 
   case CARD_PHASE_READ_CHECKSUM:
     // Prepare the end byte; the following transfer clocks it out and the
     // card releases /ACK afterwards.
-    card->tx = CARD_END_GOOD;
-    card->ack = true;
     card->phase = CARD_PHASE_IDLE;
+    card_reply(card, CARD_END_GOOD);
     break;
 
   case CARD_PHASE_WRITE_ID1:
     card->phase = CARD_PHASE_WRITE_ID2;
-    card->tx = 0x5D;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ID2);
     break;
 
   case CARD_PHASE_WRITE_ID2:
     card->phase = CARD_PHASE_WRITE_ADDR_MSB;
-    card->tx = 0x00;
-    card->ack = true;
+    card_reply(card, 0x00);
     break;
 
   case CARD_PHASE_WRITE_ADDR_MSB:
     card->address = (u16)((u16)byte << 8);
     card->phase = CARD_PHASE_WRITE_ADDR_LSB;
-    card->tx = byte;
-    card->ack = true;
+    card_reply(card, byte);
     break;
 
   case CARD_PHASE_WRITE_ADDR_LSB:
@@ -263,8 +278,7 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     card->index = 0;
     card->checksum = (u8)(card->address >> 8) ^ (u8)card->address;
     card->phase = CARD_PHASE_WRITE_DATA;
-    card->tx = 0x00;
-    card->ack = true;
+    card_reply(card, 0x00);
     break;
 
   case CARD_PHASE_WRITE_DATA:
@@ -276,15 +290,14 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     if (card->index >= MEMORY_CARD_SECTOR_SIZE) {
       card->phase = CARD_PHASE_WRITE_CHECKSUM;
     }
-    card->tx = 0x00;
-    card->ack = true;
+    card_reply(card, 0x00);
     break;
 
   case CARD_PHASE_WRITE_CHECKSUM: {
     bool valid_sector = card->address < MEMORY_CARD_SECTORS;
     if (valid_sector && byte == card->checksum) {
-      mem_copy(card->data + (iz)card->address * MEMORY_CARD_SECTOR_SIZE,
-               card->buffer, MEMORY_CARD_SECTOR_SIZE);
+      mem_copy(card_sector(card->data, card->address), card->buffer,
+               MEMORY_CARD_SECTOR_SIZE);
       card->flag &= (u8)~CARD_FLAG_DIRECTORY_UNREAD;
       card->end = CARD_END_GOOD;
     } else if (!valid_sector) {
@@ -293,31 +306,27 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
       card->end = CARD_END_BAD_CHECKSUM;
     }
     card->phase = CARD_PHASE_WRITE_ACK1;
-    card->tx = 0x5C;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ACK1);
     break;
   }
 
   case CARD_PHASE_WRITE_ACK1:
     card->phase = CARD_PHASE_WRITE_ACK2;
-    card->tx = 0x5D;
-    card->ack = true;
+    card_reply(card, CARD_REPLY_ACK2);
     break;
 
   case CARD_PHASE_WRITE_ACK2:
     // Prepare the end byte; the following transfer clocks it out and the
     // card releases /ACK afterwards.
-    card->tx = card->end;
-    card->ack = true;
     card->phase = CARD_PHASE_IDLE;
+    card_reply(card, card->end);
     break;
 
   case CARD_PHASE_ID:
-    if (card->index < 8) {
-      card->tx = CARD_ID_REPLIES[card->index];
-      card->ack = true;
+    if (card->index < (u16)countof(CARD_ID_REPLIES)) {
+      card_reply(card, CARD_ID_REPLIES[card->index]);
       card->index++;
-      if (card->index >= 8) {
+      if (card->index >= countof(CARD_ID_REPLIES)) {
         card->phase = CARD_PHASE_IDLE;
       }
     } else {

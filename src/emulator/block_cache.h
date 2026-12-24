@@ -116,12 +116,14 @@ enum : u8 {
   BLOCK_OP_LOCAL = 1u << 5,
 };
 
+inline constexpr u64 BLOCK_LOCAL_OP_MASK = 0x001FDFFFA003FEull;
+inline constexpr u32 BLOCK_LOCAL_OP_BITS = 64;
+
 constexpr bool block_op_is_local(BlockOp op_id) {
-  // BlockOp ids 0..63. The mask is the local set: Nop, the register and
-  // immediate ALU ops, and the branch/jump ops handled by BlockState.
-  constexpr u64 LOCAL_LOW = 0x001FDFFFA003FEull;
+  // The mask is the local set: Nop, the register and immediate ALU ops, and
+  // the branch/jump ops handled by BlockState.
   u32 id = (u32)op_id;
-  return id < 64 && ((LOCAL_LOW >> id) & 1u) != 0;
+  return id < BLOCK_LOCAL_OP_BITS && ((BLOCK_LOCAL_OP_MASK >> id) & 1u) != 0;
 }
 
 // How a load's result reaches its destination, decided from the successor.

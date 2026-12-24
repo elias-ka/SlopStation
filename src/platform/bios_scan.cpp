@@ -7,12 +7,16 @@ static bool bios_file_size_matches(Str path) {
   return os_file_size(path, &size) && size == (u64)BUS_BIOS_SIZE;
 }
 
+static bool bios_name_matches(Arena* arena, Str directory, Str name) {
+  ScratchGuard scratch(arena);
+  return bios_file_size_matches(str_join(arena, directory, name));
+}
+
 static void bios_sort_by_name(BiosFileList* list) {
   for (u32 i = 1; i < list->count; i++) {
     BiosFile key = list->entries[i];
     u32 j = i;
-    while (j > 0 &&
-           str_compare(list->entries[j - 1].name, key.name) > 0) {
+    while (j > 0 && str_compare(list->entries[j - 1].name, key.name) > 0) {
       list->entries[j] = list->entries[j - 1];
       j--;
     }
@@ -37,9 +41,7 @@ void bios_find_in_directory(Arena* arena, Str directory, BiosFileList* out) {
 
   u32 matches = 0;
   for (u32 i = 0; i < name_count; i++) {
-    ScratchGuard scratch(arena);
-    Str path = str_join(arena, directory, names[i]);
-    if (bios_file_size_matches(path)) {
+    if (bios_name_matches(arena, directory, names[i])) {
       matches++;
     }
   }

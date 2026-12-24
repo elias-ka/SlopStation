@@ -7,6 +7,15 @@
 inline constexpr iz RSP_PACKET_MAX = 0x4000;
 inline constexpr iz RSP_ENCODED_MAX = RSP_PACKET_MAX * 2 + 8;
 
+// GDB Remote Serial Protocol framing and binary-escaping bytes.
+inline constexpr char RSP_START = '$';
+inline constexpr char RSP_END = '#';
+inline constexpr char RSP_ACK_OK = '+';
+inline constexpr char RSP_ACK_BAD = '-';
+inline constexpr char RSP_ESCAPE = '}';
+inline constexpr u8 RSP_ESCAPE_XOR = 0x20;
+inline constexpr u8 RSP_INTERRUPT = 0x03;
+
 struct RspCodec {
   bool no_ack = false;
 };

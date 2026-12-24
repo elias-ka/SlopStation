@@ -1,6 +1,15 @@
 #include "rsp.h"
 
 static constexpr char HEX_DIGITS[] = "0123456789abcdef";
+// '$' + payload + '#' + two checksum hex digits.
+static constexpr iz RSP_PACKET_OVERHEAD = 4;
+static constexpr char RSP_XFER_MORE = 'm';
+static constexpr char RSP_XFER_LAST = 'l';
+
+static void write_hex_byte(char* out, u8 value) {
+  out[0] = HEX_DIGITS[value >> 4];
+  out[1] = HEX_DIGITS[value & 0xFu];
+}
 
 static s32 hex_value(char c) {
   if (c >= '0' && c <= '9') {
@@ -36,19 +45,18 @@ bool rsp_ack_required(RspCodec const* codec) {
 iz rsp_encode_packet(char* out, iz cap, char const* payload, iz len) {
   CHECK(out);
   CHECK(payload || len == 0);
-  if (len < 0 || cap < len + 4) {
+  if (len < 0 || cap < len + RSP_PACKET_OVERHEAD) {
     return 0;
   }
   iz at = 0;
-  out[at++] = '$';
+  out[at++] = RSP_START;
   if (len > 0) {
     mem_copy(out + at, payload, len);
     at += len;
   }
-  out[at++] = '#';
-  u8 checksum = rsp_checksum(payload, len);
-  out[at++] = HEX_DIGITS[checksum >> 4];
-  out[at++] = HEX_DIGITS[checksum & 0xFu];
+  out[at++] = RSP_END;
+  write_hex_byte(out + at, rsp_checksum(payload, len));
+  at += 2;
   return at;
 }
 
@@ -58,19 +66,22 @@ bool rsp_decode_packet(char const* data, iz len, char* out, iz cap,
   CHECK(out);
   CHECK(out_len);
   *out_len = 0;
-  if (len < 4 || data[0] != '$' || data[len - 3] != '#') {
+  if (len < RSP_PACKET_OVERHEAD) {
     return false;
   }
-  s32 high = hex_value(data[len - 2]);
-  s32 low = hex_value(data[len - 1]);
+  iz payload_len = len - RSP_PACKET_OVERHEAD;
+  if (data[0] != RSP_START || data[payload_len + 1] != RSP_END) {
+    return false;
+  }
+  s32 high = hex_value(data[payload_len + 2]);
+  s32 low = hex_value(data[payload_len + 3]);
   if (high < 0 || low < 0) {
     return false;
   }
   u8 expected = (u8)((u32)high << 4 | (u32)low);
-  if (rsp_checksum(data + 1, len - 4) != expected) {
+  if (rsp_checksum(data + 1, payload_len) != expected) {
     return false;
   }
-  iz payload_len = len - 4;
   if (payload_len > cap) {
     return false;
   }
@@ -89,8 +100,7 @@ iz rsp_hex_encode(char* out, iz cap, void const* data, iz len) {
   }
   u8 const* bytes = (u8 const*)data;
   for (iz i = 0; i < len; i++) {
-    out[i * 2] = HEX_DIGITS[bytes[i] >> 4];
-    out[i * 2 + 1] = HEX_DIGITS[bytes[i] & 0xFu];
+    write_hex_byte(out + i * 2, bytes[i]);
   }
   return len * 2;
 }
@@ -100,7 +110,8 @@ bool rsp_hex_decode(char const* text, iz len, void* out, iz cap, iz* out_len) {
   CHECK(out);
   CHECK(out_len);
   *out_len = 0;
-  if (len < 0 || (len & 1) != 0 || len / 2 > cap) {
+  iz byte_count = len / 2;
+  if (len < 0 || (len & 1) != 0 || byte_count > cap) {
     return false;
   }
   u8* bytes = (u8*)out;
@@ -112,7 +123,7 @@ bool rsp_hex_decode(char const* text, iz len, void* out, iz cap, iz* out_len) {
     }
     bytes[i / 2] = (u8)((u32)high << 4 | (u32)low);
   }
-  *out_len = len / 2;
+  *out_len = byte_count;
   return true;
 }
 
@@ -122,11 +133,10 @@ iz rsp_unescape(char* data, iz len) {
   iz write = 0;
   while (read < len) {
     char c = data[read++];
-    if (c == '}' && read < len) {
-      data[write++] = (char)(data[read++] ^ 0x20);
-    } else {
-      data[write++] = c;
+    if (c == RSP_ESCAPE && read < len) {
+      c = (char)(data[read++] ^ RSP_ESCAPE_XOR);
     }
+    data[write++] = c;
   }
   return write;
 }
@@ -143,7 +153,7 @@ iz rsp_xfer_chunk(char* out, iz cap, char const* data, iz len, u32 offset,
   if ((iz)take + 1 > cap) {
     take = (u32)(cap - 1);
   }
-  out[0] = remaining > take ? 'm' : 'l';
+  out[0] = remaining > take ? RSP_XFER_MORE : RSP_XFER_LAST;
   if (take > 0) {
     mem_copy(out + 1, data + offset, (iz)take);
   }

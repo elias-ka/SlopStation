@@ -2,11 +2,13 @@
 
 #include <cstdio>
 
+static bool agent_is_separator(char c) { return c == ' ' || c == '\t'; }
+
 u32 agent_tokenize(char* line, char* tokens[], u32 capacity) {
   u32 count = 0;
   char* p = line;
   while (*p && count < capacity) {
-    while (*p == ' ' || *p == '\t') {
+    while (agent_is_separator(*p)) {
       p++;
     }
     if (!*p) {
@@ -22,7 +24,7 @@ u32 agent_tokenize(char* line, char* tokens[], u32 capacity) {
         *p++ = 0;
       }
     } else {
-      while (*p && *p != ' ' && *p != '\t') {
+      while (*p && !agent_is_separator(*p)) {
         p++;
       }
       if (*p) {
@@ -100,8 +102,8 @@ iz agent_help_json(char* out, iz cap) {
   };
   iz at = (iz)std::snprintf(out, (size_t)cap,
                             "{\"ok\":true,\"proto\":1,\"commands\":[");
-  for (u32 i = 0; i < (u32)(sizeof(COMMANDS) / sizeof(COMMANDS[0])) && at > 0 &&
-                  (size_t)at < (size_t)cap;
+  u32 command_count = (u32)countof(COMMANDS);
+  for (u32 i = 0; i < command_count && at > 0 && (size_t)at < (size_t)cap;
        i++) {
     at += (iz)std::snprintf(
         out + at, (size_t)(cap - at),
@@ -160,6 +162,24 @@ iz agent_schema_json(char* out, iz cap) {
       "}}");
 }
 
+// Returns the replacement byte for a single-character JSON escape, or 0 when
+// the byte needs the general control-character path.
+static char agent_json_short_escape(unsigned char c) {
+  switch (c) {
+  case '"':
+  case '\\':
+    return (char)c;
+  case '\n':
+    return 'n';
+  case '\r':
+    return 'r';
+  case '\t':
+    return 't';
+  default:
+    return 0;
+  }
+}
+
 iz agent_json_string(char* out, iz cap, char const* value) {
   iz at = 0;
   if (cap <= 0) {
@@ -170,39 +190,19 @@ iz agent_json_string(char* out, iz cap, char const* value) {
   }
   for (char const* p = value; p && *p && at < cap - 2; p++) {
     unsigned char c = (unsigned char)*p;
-    switch (c) {
-    case '"':
-    case '\\':
+    char escape = agent_json_short_escape(c);
+    if (escape != 0) {
       out[at++] = '\\';
       if (at < cap - 1) {
-        out[at++] = (char)c;
+        out[at++] = escape;
       }
-      break;
-    case '\n':
-      out[at++] = '\\';
-      if (at < cap - 1)
-        out[at++] = 'n';
-      break;
-    case '\r':
-      out[at++] = '\\';
-      if (at < cap - 1)
-        out[at++] = 'r';
-      break;
-    case '\t':
-      out[at++] = '\\';
-      if (at < cap - 1)
-        out[at++] = 't';
-      break;
-    default:
-      if (c < 0x20) {
-        if (at + 6 < cap) {
-          std::snprintf(out + at, (size_t)(cap - at), "\\u%04X", c);
-          at += 6;
-        }
-      } else {
-        out[at++] = (char)c;
+    } else if (c < 0x20) {
+      if (at + 6 < cap) {
+        std::snprintf(out + at, (size_t)(cap - at), "\\u%04X", c);
+        at += 6;
       }
-      break;
+    } else {
+      out[at++] = (char)c;
     }
   }
   if (at < cap - 1) {

@@ -5,6 +5,16 @@
 #include <print>
 #include <string_view>
 
+static constexpr iz COMMAND_LINE_CAPACITY = 4096;
+static constexpr iz RESPONSE_CAPACITY = 16384;
+static constexpr iz JSON_DOCUMENT_CAPACITY = 8192;
+static constexpr iz ADDRESS_HOST_CAPACITY = 64;
+static constexpr u16 DEFAULT_PORT = 1234;
+static constexpr char DEFAULT_HOST[] = "127.0.0.1";
+static constexpr u32 DEFAULT_WAIT_MS = 5000;
+static constexpr u32 RUN_WAIT_MS = 30000;
+static constexpr u32 TIMEOUT_MARGIN_MS = 5000;
+
 static void usage(char const* name) {
   std::println("Usage: {} --connect [ADDR:]PORT [--json] COMMAND [ARGS...]",
                name);
@@ -24,7 +34,7 @@ static void usage(char const* name) {
 
 static bool parse_address(Str address, char* host, iz host_cap, u16* port) {
   mem_set(host, 0, host_cap);
-  *port = 1234;
+  *port = DEFAULT_PORT;
   if (address.len == 0) {
     return false;
   }
@@ -40,7 +50,7 @@ static bool parse_address(Str address, char* host, iz host_cap, u16* port) {
     iz copy = host_part.len < host_cap - 1 ? host_part.len : host_cap - 1;
     mem_copy(host, host_part.data, copy);
   } else {
-    mem_copy(host, "127.0.0.1", 9);
+    mem_copy(host, DEFAULT_HOST, (iz)(sizeof(DEFAULT_HOST) - 1));
   }
   u32 value = 0;
   for (iz i = 0; i < port_part.len; i++) {
@@ -53,21 +63,33 @@ static bool parse_address(Str address, char* host, iz host_cap, u16* port) {
   return true;
 }
 
-static void print_local_help() {
-  char text[8192] = {};
-  agent_help_json(text, (iz)sizeof(text));
+static void print_embedded_json(void (*fill)(char*, iz)) {
+  char text[JSON_DOCUMENT_CAPACITY] = {};
+  fill(text, (iz)sizeof(text));
   std::println("{}", text);
 }
 
-static void print_local_schema() {
-  char text[8192] = {};
-  agent_schema_json(text, (iz)sizeof(text));
-  std::println("{}", text);
+static iz build_command_line(int argc, char** argv, int first_command,
+                             char* line, iz capacity) {
+  iz at = 0;
+  for (int i = first_command; i < argc; i++) {
+    iz len = (iz)std::strlen(argv[i]);
+    if (i > first_command) {
+      if (at + 1 >= capacity) {
+        break;
+      }
+      line[at++] = ' ';
+    }
+    for (iz j = 0; j < len && at + 1 < capacity; j++) {
+      line[at++] = argv[i][j];
+    }
+  }
+  line[at++] = '\n';
+  return at;
 }
 
 int main(int argc, char** argv) {
   char const* connect = nullptr;
-  bool json = false;
   int first_command = argc;
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
@@ -76,7 +98,6 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (arg == "--json") {
-      json = true;
       continue;
     }
     if (arg == "--connect") {
@@ -94,7 +115,6 @@ int main(int argc, char** argv) {
     first_command = i;
     break;
   }
-  (void)json;
   if (first_command >= argc) {
     usage(argv[0]);
     return 2;
@@ -102,11 +122,11 @@ int main(int argc, char** argv) {
   Str command = str_from_cstr(argv[first_command]);
   if (command == "help" && first_command + 1 < argc &&
       std::string_view(argv[first_command + 1]) == "--json") {
-    print_local_help();
+    print_embedded_json(agent_help_json);
     return 0;
   }
   if (command == "schema" && first_command + 1 == argc) {
-    print_local_schema();
+    print_embedded_json(agent_schema_json);
     return 0;
   }
   if (!connect) {
@@ -114,9 +134,10 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  char host[64] = {};
+  char host[ADDRESS_HOST_CAPACITY] = {};
   u16 port = 0;
-  if (!parse_address(str_from_cstr(connect), host, (iz)sizeof(host), &port)) {
+  if (!parse_address(str_from_cstr(connect), host, ADDRESS_HOST_CAPACITY,
+                     &port)) {
     std::println(stderr, "invalid --connect address");
     return 2;
   }
@@ -127,41 +148,30 @@ int main(int argc, char** argv) {
   }
   DEFER({ os_socket_close(socket); });
 
-  char line[4096] = {};
-  iz at = 0;
-  for (int i = first_command; i < argc; i++) {
-    iz len = (iz)std::strlen(argv[i]);
-    if (i > first_command) {
-      if (at + 1 >= (iz)sizeof(line)) {
-        break;
-      }
-      line[at++] = ' ';
-    }
-    for (iz j = 0; j < len && at + 1 < (iz)sizeof(line); j++) {
-      line[at++] = argv[i][j];
-    }
-  }
-  line[at++] = '\n';
+  char line[COMMAND_LINE_CAPACITY] = {};
+  iz at = build_command_line(argc, argv, first_command, line,
+                             COMMAND_LINE_CAPACITY);
   if (os_socket_send(socket, line, at) != at) {
     std::println(stderr, "could not send command");
     return 2;
   }
 
-  char response[16384] = {};
+  char response[RESPONSE_CAPACITY] = {};
   iz response_len = 0;
-  u32 wait_ms = command == "run" || command == "run-to" ? 30000 : 5000;
+  u32 wait_ms =
+      command == "run" || command == "run-to" ? RUN_WAIT_MS : DEFAULT_WAIT_MS;
   for (int i = first_command; i + 1 < argc; i++) {
     if (std::string_view(argv[i]) == "--timeout-ms") {
       u32 value = (u32)std::strtoul(argv[i + 1], nullptr, 0);
-      wait_ms = value + 5000;
+      wait_ms = value + TIMEOUT_MARGIN_MS;
     }
   }
-  while (response_len < (iz)sizeof(response) - 1) {
+  while (response_len < RESPONSE_CAPACITY - 1) {
     if (!os_socket_wait_readable(socket, wait_ms)) {
       std::println(stderr, "timed out waiting for the debug server");
       return 2;
     }
-    iz cap = (iz)sizeof(response) - 1 - response_len;
+    iz cap = RESPONSE_CAPACITY - 1 - response_len;
     iz n = os_socket_recv(socket, response + response_len, cap);
     if (n <= 0) {
       break;

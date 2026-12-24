@@ -9,8 +9,14 @@
 #include "debug_state_schema.inc"
 
 inline constexpr u32 DEBUG_MIRROR_STRIDE = DEBUG_SUBSYSTEM_STRIDE;
+inline constexpr u32 DEBUG_MIRROR_BYTES =
+    (u32)DebugSubsystem::Count * DEBUG_MIRROR_STRIDE;
 inline constexpr u32 DEBUG_STATE_ALL =
     ((u32)1 << (u32)DebugSubsystem::Count) - 1u;
+
+static u32 subsystem_bit(DebugSubsystem subsystem) {
+  return 1u << (u32)subsystem;
+}
 
 struct DebugState {
   Machine* machine;
@@ -20,6 +26,10 @@ struct DebugState {
   u32 dirty_mask;
   DebugSnapshot snapshots[DEBUG_SNAPSHOT_SLOTS];
 };
+
+static u8* mirror_at(DebugState* state, DebugSubsystem subsystem) {
+  return state->mirrors + (u32)subsystem * DEBUG_MIRROR_STRIDE;
+}
 
 static_assert(sizeof(Machine) <= DEBUG_MIRROR_STRIDE,
               "Machine state exceeds its debug region");
@@ -154,13 +164,12 @@ static void copy_struct(u8 const* src, u8* dst, DebugStructDesc const* desc) {
 }
 
 static void build_mirror(DebugState* state, DebugSubsystem subsystem) {
-  u32 index = (u32)subsystem;
   DebugStructDesc const* desc = struct_for_subsystem(subsystem);
   CHECK(desc);
-  u8* dst = state->mirrors + index * DEBUG_MIRROR_STRIDE;
+  u8* dst = mirror_at(state, subsystem);
   mem_zero(dst, (iz)desc->size);
   copy_struct(live_base(state->machine, subsystem), dst, desc);
-  state->dirty_mask &= ~((u32)1 << index);
+  state->dirty_mask &= ~subsystem_bit(subsystem);
 }
 
 static DebugRegionInfo const* region_for_subsystem(DebugSubsystem subsystem) {
@@ -214,8 +223,7 @@ DebugState* debug_state_create(Arena* arena, Machine* machine) {
   DebugState* state = push_struct(arena, DebugState);
   state->machine = machine;
   state->arena = arena;
-  state->mirrors =
-      push_array(arena, u8, (iz)DebugSubsystem::Count * DEBUG_MIRROR_STRIDE);
+  state->mirrors = push_array(arena, u8, (iz)DEBUG_MIRROR_BYTES);
   state->card_fallback = push_array(arena, u8, MEMORY_CARD_SIZE);
   state->dirty_mask = DEBUG_STATE_ALL;
   return state;
@@ -230,7 +238,7 @@ void debug_state_invalidate_subsystem(DebugState* state,
                                       DebugSubsystem subsystem) {
   DCHECK(state);
   if ((u32)subsystem < (u32)DebugSubsystem::Count) {
-    state->dirty_mask |= (u32)1 << (u32)subsystem;
+    state->dirty_mask |= subsystem_bit(subsystem);
   }
 }
 
@@ -270,11 +278,10 @@ bool debug_state_read(DebugState* state, DebugSubsystem subsystem, u32 offset,
   if (!region || offset > region->size || len > region->size - offset) {
     return false;
   }
-  if ((state->dirty_mask & ((u32)1 << (u32)subsystem)) != 0) {
+  if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
     build_mirror(state, subsystem);
   }
-  mem_copy(dst, state->mirrors + (u32)subsystem * DEBUG_MIRROR_STRIDE + offset,
-           (iz)len);
+  mem_copy(dst, mirror_at(state, subsystem) + offset, (iz)len);
   return true;
 }
 
@@ -318,6 +325,25 @@ struct DebugResolved {
   bool array_element;
 };
 
+// Consumes one "[N]" index from `path`, leaving the text after ']'.
+static bool parse_bracket_index(Str* path, u32* out_index) {
+  DCHECK(path->len > 0 && path->data[0] == '[');
+  Str rest = str_cut_head(*path, 1);
+  u32 index = 0;
+  iz digits = 0;
+  while (digits < rest.len && rest.data[digits] >= '0' &&
+         rest.data[digits] <= '9') {
+    index = index * 10u + (u32)(rest.data[digits] - '0');
+    digits++;
+  }
+  if (digits == 0 || digits >= rest.len || rest.data[digits] != ']') {
+    return false;
+  }
+  *out_index = index;
+  *path = str_cut_head(rest, digits + 1);
+  return true;
+}
+
 static bool parse_path(Str path, DebugPathSegment* segments, u32 capacity,
                        u32* count) {
   u32 segment_count = 0;
@@ -339,23 +365,14 @@ static bool parse_path(Str path, DebugPathSegment* segments, u32 capacity,
     path = str_cut_head(path, name_len);
 
     while (path.len > 0 && path.data[0] == '[') {
-      if (segment.index_count >= 2) {
+      if (segment.index_count >= (u8)countof(segment.indices)) {
         return false;
       }
-      path = str_cut_head(path, 1);
       u32 index = 0;
-      iz digits = 0;
-      while (digits < path.len && path.data[digits] >= '0' &&
-             path.data[digits] <= '9') {
-        u32 digit = (u32)(path.data[digits] - '0');
-        index = index * 10u + digit;
-        digits++;
-      }
-      if (digits == 0 || digits >= path.len || path.data[digits] != ']') {
+      if (!parse_bracket_index(&path, &index)) {
         return false;
       }
       segment.indices[segment.index_count++] = index;
-      path = str_cut_head(path, digits + 1);
     }
 
     segment_count++;
@@ -377,7 +394,7 @@ static bool parse_path(Str path, DebugPathSegment* segments, u32 capacity,
 static u32 flat_index(DebugPathSegment const& segment,
                       DebugFieldDesc const* field, bool* ok) {
   *ok = false;
-  if (segment.index_count != field->rank || field->rank == 0) {
+  if (field->rank == 0 || segment.index_count != field->rank) {
     return 0;
   }
   u32 index = 0;
@@ -423,11 +440,7 @@ static bool resolve_path(Str path, DebugResolved* out) {
   DebugResolved resolved = {};
   resolved.subsystem = subsystem;
   resolved.desc = desc;
-  resolved.base = 0;
-  resolved.field = nullptr;
-  resolved.field_offset = 0;
   resolved.element_index = DEBUG_FIELD_NO_INDEX;
-  resolved.array_element = false;
 
   for (u32 i = 1; i < segment_count; i++) {
     DebugFieldDesc const* field = find_field(desc, segments[i].name);
@@ -455,38 +468,30 @@ static bool resolve_path(Str path, DebugResolved* out) {
       continue;
     }
 
-    if (field->kind == DebugFieldKind::Excluded) {
+    if (field->kind == DebugFieldKind::Excluded ||
+        field->kind == DebugFieldKind::Scalar) {
       if (segments[i].index_count != 0 || i + 1 != segment_count) {
         return false;
       }
       resolved.field = field;
       resolved.field_offset = field_offset;
-      return (*out = resolved, true);
-    }
-
-    if (field->kind == DebugFieldKind::Scalar) {
-      if (segments[i].index_count != 0 || i + 1 != segment_count) {
-        return false;
-      }
-      resolved.field = field;
-      resolved.field_offset = field_offset;
-      return (*out = resolved, true);
+      *out = resolved;
+      return true;
     }
 
     if (field->kind == DebugFieldKind::Struct) {
       if (segments[i].index_count != 0) {
         return false;
       }
+      resolved.desc = field->element;
+      resolved.base = field_offset;
       if (i + 1 == segment_count) {
-        resolved.desc = field->element;
-        resolved.base = field_offset;
         resolved.field = field;
         resolved.field_offset = field_offset;
-        return (*out = resolved, true);
+        *out = resolved;
+        return true;
       }
       desc = field->element;
-      resolved.desc = desc;
-      resolved.base = field_offset;
       continue;
     }
 
@@ -498,7 +503,8 @@ static bool resolve_path(Str path, DebugResolved* out) {
         resolved.field = field;
         resolved.field_offset = field_offset;
         resolved.element_index = DEBUG_FIELD_NO_INDEX;
-        return (*out = resolved, true);
+        *out = resolved;
+        return true;
       }
       bool ok = false;
       u32 index = flat_index(segments[i], field, &ok);
@@ -513,7 +519,8 @@ static bool resolve_path(Str path, DebugResolved* out) {
         resolved.field_offset = field_offset;
         resolved.element_index = index;
         resolved.array_element = true;
-        return (*out = resolved, true);
+        *out = resolved;
+        return true;
       }
       desc = field->element;
       resolved.desc = desc;
@@ -528,7 +535,8 @@ static bool resolve_path(Str path, DebugResolved* out) {
         }
         resolved.field = field;
         resolved.field_offset = field_offset;
-        return (*out = resolved, true);
+        *out = resolved;
+        return true;
       }
       bool ok = false;
       u32 index = flat_index(segments[i], field, &ok);
@@ -539,7 +547,8 @@ static bool resolve_path(Str path, DebugResolved* out) {
       resolved.field_offset = field_offset + index * field->size;
       resolved.element_index = index;
       resolved.array_element = true;
-      return (*out = resolved, true);
+      *out = resolved;
+      return true;
     }
   }
 
@@ -547,12 +556,17 @@ static bool resolve_path(Str path, DebugResolved* out) {
   return true;
 }
 
-static void set_path(DebugFieldView* view, Str text) {
-  iz len = text.len < (iz)sizeof(view->path) - 1 ? text.len
-                                                 : (iz)sizeof(view->path) - 1;
+// Copies a path into a fixed buffer, truncating to leave room for the null.
+static iz copy_path(char* dst, iz cap, Str text) {
+  iz len = text.len < cap - 1 ? text.len : cap - 1;
   if (len > 0) {
-    mem_copy(view->path, text.data, len);
+    mem_copy(dst, text.data, len);
   }
+  return len;
+}
+
+static void set_path(DebugFieldView* view, Str text) {
+  iz len = copy_path(view->path, (iz)sizeof(view->path), text);
   view->path[len] = 0;
   view->path_len = (u16)len;
 }
@@ -576,11 +590,11 @@ static u32 field_data_size(DebugFieldDesc const* field, u32 index) {
   return 0;
 }
 
-static void fill_view(DebugState* state, DebugResolved const& resolved,
+static void fill_view(DebugState* state, DebugSubsystem subsystem,
                       DebugFieldDesc const* field, u32 offset, u32 index,
                       bool array_element, Str path, DebugFieldView* view) {
   set_path(view, path);
-  view->subsystem = resolved.subsystem;
+  view->subsystem = subsystem;
   view->type = field ? field->type : DebugValueType::Struct;
   view->kind = field ? field->kind : DebugFieldKind::Struct;
   view->category = field ? field->category : DebugFieldCategory::Guest;
@@ -599,12 +613,11 @@ static void fill_view(DebugState* state, DebugResolved const& resolved,
     return;
   }
 
-  DCHECK(region_for_subsystem(resolved.subsystem) != nullptr);
-  if ((state->dirty_mask & ((u32)1 << (u32)resolved.subsystem)) != 0) {
-    build_mirror(state, resolved.subsystem);
+  DCHECK(region_for_subsystem(subsystem) != nullptr);
+  if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
+    build_mirror(state, subsystem);
   }
-  view->data =
-      state->mirrors + (u32)resolved.subsystem * DEBUG_MIRROR_STRIDE + offset;
+  view->data = mirror_at(state, subsystem) + offset;
   if (field->kind == DebugFieldKind::ArrayOfStruct && array_element) {
     view->kind = DebugFieldKind::Struct;
     view->count = 1;
@@ -625,7 +638,7 @@ bool debug_state_get(DebugState* state, Str path, DebugFieldView* out) {
   if (!resolved.field) {
     return false;
   }
-  fill_view(state, resolved, resolved.field, resolved.field_offset,
+  fill_view(state, resolved.subsystem, resolved.field, resolved.field_offset,
             resolved.element_index, resolved.array_element, path, out);
   return true;
 }
@@ -636,12 +649,7 @@ struct PathBuffer {
 };
 
 static void path_init(PathBuffer* path, Str prefix) {
-  iz len = prefix.len < (iz)sizeof(path->data) - 1 ? prefix.len
-                                                   : (iz)sizeof(path->data) - 1;
-  if (len > 0) {
-    mem_copy(path->data, prefix.data, len);
-  }
-  path->len = (u16)len;
+  path->len = (u16)copy_path(path->data, (iz)sizeof(path->data), prefix);
 }
 
 static bool path_append(PathBuffer* path, Str suffix) {
@@ -675,9 +683,8 @@ static bool path_append_index(PathBuffer* path, u32 index) {
 }
 
 static void list_field(DebugState* state, DebugResolved const& resolved,
-                       DebugStructDesc const* desc, u32 base, PathBuffer* path,
-                       u32 depth, DebugFieldCategory category, u32 limit,
-                       DebugFieldVisitor visitor, void* ctx);
+                       PathBuffer* path, u32 depth, DebugFieldCategory category,
+                       u32 limit, DebugFieldVisitor visitor, void* ctx);
 
 static void list_struct(DebugState* state, DebugSubsystem subsystem,
                         DebugStructDesc const* desc, u32 base, PathBuffer* path,
@@ -692,17 +699,10 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
     if (!path_append(&child_path, str_from_cstr(field->name))) {
       continue;
     }
-    DebugResolved field_resolved = {};
-    field_resolved.subsystem = subsystem;
-    field_resolved.desc = desc;
-    field_resolved.base = base;
-    field_resolved.field = field;
-    field_resolved.field_offset = base + field->offset;
-    field_resolved.element_index = DEBUG_FIELD_NO_INDEX;
+    u32 field_offset = base + field->offset;
     DebugFieldView view;
-    fill_view(state, field_resolved, field, field_resolved.field_offset,
-              DEBUG_FIELD_NO_INDEX, false, {child_path.data, child_path.len},
-              &view);
+    fill_view(state, subsystem, field, field_offset, DEBUG_FIELD_NO_INDEX,
+              false, {child_path.data, child_path.len}, &view);
     visitor(ctx, view);
 
     if (depth <= 1) {
@@ -710,8 +710,8 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
     }
 
     if (field->kind == DebugFieldKind::Struct) {
-      list_struct(state, subsystem, field->element, field_resolved.field_offset,
-                  &child_path, depth - 1, category, limit, visitor, ctx);
+      list_struct(state, subsystem, field->element, field_offset, &child_path,
+                  depth - 1, category, limit, visitor, ctx);
     } else if (field->kind == DebugFieldKind::Child) {
       DebugStructDesc const* child_desc = struct_for_subsystem(field->child);
       if (child_desc) {
@@ -726,27 +726,21 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
           break;
         }
         list_struct(state, subsystem, field->element,
-                    field_resolved.field_offset + element * field->size,
-                    &element_path, depth - 1, category, limit, visitor, ctx);
+                    field_offset + element * field->size, &element_path,
+                    depth - 1, category, limit, visitor, ctx);
       }
     }
   }
 }
 
 static void list_field(DebugState* state, DebugResolved const& resolved,
-                       DebugStructDesc const* desc, u32 base, PathBuffer* path,
-                       u32 depth, DebugFieldCategory category, u32 limit,
-                       DebugFieldVisitor visitor, void* ctx) {
-  if (!resolved.field) {
-    list_struct(state, resolved.subsystem, desc, base, path, depth, category,
-                limit, visitor, ctx);
-    return;
-  }
-
+                       PathBuffer* path, u32 depth, DebugFieldCategory category,
+                       u32 limit, DebugFieldVisitor visitor, void* ctx) {
   DebugFieldDesc const* field = resolved.field;
+  DCHECK(field);
   if (field->kind == DebugFieldKind::Child) {
     DebugFieldView view;
-    fill_view(state, resolved, field, resolved.field_offset,
+    fill_view(state, resolved.subsystem, field, resolved.field_offset,
               DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
     visitor(ctx, view);
     if (depth > 1) {
@@ -759,25 +753,18 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
     return;
   }
 
-  if (field->kind == DebugFieldKind::Struct) {
+  if (field->kind == DebugFieldKind::Struct ||
+      (field->kind == DebugFieldKind::ArrayOfStruct &&
+       resolved.element_index != DEBUG_FIELD_NO_INDEX)) {
     list_struct(state, resolved.subsystem, field->element,
                 resolved.field_offset, path, depth, category, limit, visitor,
                 ctx);
     return;
   }
 
-  if (field->kind == DebugFieldKind::ArrayOfStruct &&
-      resolved.element_index != DEBUG_FIELD_NO_INDEX) {
-    list_struct(state, resolved.subsystem, field->element,
-                resolved.field_offset, path, depth, category, limit, visitor,
-                ctx);
-    return;
-  }
-
-  if (field->kind == DebugFieldKind::ArrayOfStruct &&
-      resolved.element_index == DEBUG_FIELD_NO_INDEX) {
+  if (field->kind == DebugFieldKind::ArrayOfStruct) {
     DebugFieldView view;
-    fill_view(state, resolved, field, resolved.field_offset,
+    fill_view(state, resolved.subsystem, field, resolved.field_offset,
               DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
     visitor(ctx, view);
     if (depth > 1 && limit > 0) {
@@ -796,7 +783,7 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
   }
 
   DebugFieldView view;
-  fill_view(state, resolved, field, resolved.field_offset,
+  fill_view(state, resolved.subsystem, field, resolved.field_offset,
             resolved.element_index, resolved.array_element,
             {path->data, path->len}, &view);
   visitor(ctx, view);
@@ -816,18 +803,12 @@ void debug_state_list(DebugState* state, Str path, u32 depth,
   }
   PathBuffer prefix = {};
   path_init(&prefix, path);
-  if (!resolved.field) {
+  if (!resolved.field || resolved.field->kind == DebugFieldKind::Struct) {
     list_struct(state, resolved.subsystem, resolved.desc, resolved.base,
                 &prefix, depth, category, limit, visitor, ctx);
     return;
   }
-  if (resolved.field->kind == DebugFieldKind::Struct) {
-    list_struct(state, resolved.subsystem, resolved.desc, resolved.base,
-                &prefix, depth, category, limit, visitor, ctx);
-    return;
-  }
-  list_field(state, resolved, resolved.desc, resolved.base, &prefix, depth,
-             category, limit, visitor, ctx);
+  list_field(state, resolved, &prefix, depth, category, limit, visitor, ctx);
 }
 
 static void decode_emit(DebugDecodeVisitor visitor, void* ctx, char const* name,
@@ -1033,6 +1014,8 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "port", (value & (1u << 13)) != 0);
     return true;
   case DebugDecoder::PadButtons:
+    // Controller button bits are active low
+    // (ps1_docs/sio/controllersandmemorycards/index.md).
     for (u32 bit = 0; bit < (u32)countof(PAD_BUTTON_NAMES); bit++) {
       decode_bit(visitor, ctx, PAD_BUTTON_NAMES[bit],
                  (value & (1u << bit)) == 0);
@@ -1053,28 +1036,27 @@ bool debug_state_snapshot_save(DebugState* state, u32 slot,
     return false;
   }
   u32 mask = subsystem_mask & DEBUG_STATE_ALL;
-  u32 data_size = (u32)DebugSubsystem::Count * DEBUG_MIRROR_STRIDE;
   DebugSnapshot& snapshot = state->snapshots[slot];
   if (!snapshot.data) {
-    snapshot.data = push_array_no_zero(state->arena, u8, data_size);
+    snapshot.data = push_array_no_zero(state->arena, u8, DEBUG_MIRROR_BYTES);
   }
   u8* data = (u8*)snapshot.data;
-  mem_zero(data, data_size);
+  mem_zero(data, DEBUG_MIRROR_BYTES);
   for (u32 subsystem = 0; subsystem < (u32)DebugSubsystem::Count; subsystem++) {
-    if ((mask & ((u32)1 << subsystem)) == 0) {
+    DebugSubsystem id = (DebugSubsystem)subsystem;
+    if ((mask & subsystem_bit(id)) == 0) {
       continue;
     }
-    if ((state->dirty_mask & ((u32)1 << subsystem)) != 0) {
-      build_mirror(state, (DebugSubsystem)subsystem);
+    if ((state->dirty_mask & subsystem_bit(id)) != 0) {
+      build_mirror(state, id);
     }
-    mem_copy(data + subsystem * DEBUG_MIRROR_STRIDE,
-             state->mirrors + subsystem * DEBUG_MIRROR_STRIDE,
+    mem_copy(data + subsystem * DEBUG_MIRROR_STRIDE, mirror_at(state, id),
              DEBUG_MIRROR_STRIDE);
   }
   snapshot.schema_version = DEBUG_STATE_SCHEMA_VERSION;
   snapshot.build_tag = DEBUG_STATE_BUILD_TAG;
   snapshot.subsystem_mask = mask;
-  snapshot.data_size = data_size;
+  snapshot.data_size = DEBUG_MIRROR_BYTES;
   return true;
 }
 
@@ -1091,11 +1073,7 @@ static void emit_diff(DebugDiffVisitor visitor, void* ctx,
                       DebugValueType type, u32 offset, u32 size,
                       u8 const* before, u8 const* after) {
   DebugDiffView view;
-  iz len = path.len < (iz)sizeof(view.path) - 1 ? path.len
-                                                : (iz)sizeof(view.path) - 1;
-  if (len > 0) {
-    mem_copy(view.path, path.data, len);
-  }
+  iz len = copy_path(view.path, (iz)sizeof(view.path), {path.data, path.len});
   view.path[len] = 0;
   view.path_len = (u16)len;
   view.subsystem = subsystem;
@@ -1174,116 +1152,65 @@ bool debug_state_diff(DebugSnapshot const* before, DebugSnapshot const* after,
     return false;
   }
   for (u32 subsystem = 0; subsystem < (u32)DebugSubsystem::Count; subsystem++) {
-    if ((before->subsystem_mask & ((u32)1 << subsystem)) == 0) {
+    DebugSubsystem id = (DebugSubsystem)subsystem;
+    if ((before->subsystem_mask & subsystem_bit(id)) == 0) {
       continue;
     }
-    DebugStructDesc const* desc =
-        struct_for_subsystem((DebugSubsystem)subsystem);
+    DebugStructDesc const* desc = struct_for_subsystem(id);
     if (!desc) {
       continue;
     }
     u8 const* before_base = before->data + subsystem * DEBUG_MIRROR_STRIDE;
     u8 const* after_base = after->data + subsystem * DEBUG_MIRROR_STRIDE;
     PathBuffer prefix = {};
-    path_init(&prefix, debug_subsystem_name((DebugSubsystem)subsystem));
-    diff_struct(before_base, after_base, (DebugSubsystem)subsystem, desc, 0,
-                &prefix, visitor, ctx);
+    path_init(&prefix, debug_subsystem_name(id));
+    diff_struct(before_base, after_base, id, desc, 0, &prefix, visitor, ctx);
   }
   return true;
 }
 
+struct SubsystemName {
+  DebugSubsystem subsystem;
+  char const* name;
+};
+
+// Canonical names first; aliases follow for CLI and debug paths.
+static constexpr SubsystemName SUBSYSTEM_NAMES[] = {
+    {DebugSubsystem::Machine, "machine"},
+    {DebugSubsystem::Bus, "bus"},
+    {DebugSubsystem::Cache, "cache"},
+    {DebugSubsystem::Cpu, "cpu"},
+    {DebugSubsystem::Gpu, "gpu"},
+    {DebugSubsystem::Timers, "timers"},
+    {DebugSubsystem::Dma, "dma"},
+    {DebugSubsystem::Interrupts, "interrupts"},
+    {DebugSubsystem::Spu, "spu"},
+    {DebugSubsystem::Cdrom, "cdrom"},
+    {DebugSubsystem::Mdec, "mdec"},
+    {DebugSubsystem::Sio0, "sio0"},
+    {DebugSubsystem::Disc, "disc"},
+    {DebugSubsystem::Gte, "gte"},
+    {DebugSubsystem::Interrupts, "irq"},
+    {DebugSubsystem::Interrupts, "interrupt"},
+    {DebugSubsystem::Cdrom, "cd"},
+};
+
 Str debug_subsystem_name(DebugSubsystem subsystem) {
-  switch (subsystem) {
-  case DebugSubsystem::Machine:
-    return "machine";
-  case DebugSubsystem::Bus:
-    return "bus";
-  case DebugSubsystem::Cache:
-    return "cache";
-  case DebugSubsystem::Cpu:
-    return "cpu";
-  case DebugSubsystem::Gpu:
-    return "gpu";
-  case DebugSubsystem::Timers:
-    return "timers";
-  case DebugSubsystem::Dma:
-    return "dma";
-  case DebugSubsystem::Interrupts:
-    return "interrupts";
-  case DebugSubsystem::Spu:
-    return "spu";
-  case DebugSubsystem::Cdrom:
-    return "cdrom";
-  case DebugSubsystem::Mdec:
-    return "mdec";
-  case DebugSubsystem::Sio0:
-    return "sio0";
-  case DebugSubsystem::Disc:
-    return "disc";
-  case DebugSubsystem::Gte:
-    return "gte";
-  default:
-    return "all";
+  for (SubsystemName const& entry : SUBSYSTEM_NAMES) {
+    if (entry.subsystem == subsystem) {
+      return str_from_cstr(entry.name);
+    }
   }
+  return "all";
 }
 
 bool debug_subsystem_from_name(Str name, DebugSubsystem* out) {
   CHECK(out);
-  if (name == "machine") {
-    *out = DebugSubsystem::Machine;
-    return true;
-  }
-  if (name == "bus") {
-    *out = DebugSubsystem::Bus;
-    return true;
-  }
-  if (name == "cache") {
-    *out = DebugSubsystem::Cache;
-    return true;
-  }
-  if (name == "cpu") {
-    *out = DebugSubsystem::Cpu;
-    return true;
-  }
-  if (name == "gpu") {
-    *out = DebugSubsystem::Gpu;
-    return true;
-  }
-  if (name == "timers") {
-    *out = DebugSubsystem::Timers;
-    return true;
-  }
-  if (name == "dma") {
-    *out = DebugSubsystem::Dma;
-    return true;
-  }
-  if (name == "interrupts" || name == "irq" || name == "interrupt") {
-    *out = DebugSubsystem::Interrupts;
-    return true;
-  }
-  if (name == "spu") {
-    *out = DebugSubsystem::Spu;
-    return true;
-  }
-  if (name == "cdrom" || name == "cd") {
-    *out = DebugSubsystem::Cdrom;
-    return true;
-  }
-  if (name == "mdec") {
-    *out = DebugSubsystem::Mdec;
-    return true;
-  }
-  if (name == "sio0") {
-    *out = DebugSubsystem::Sio0;
-    return true;
-  }
-  if (name == "disc") {
-    *out = DebugSubsystem::Disc;
-    return true;
-  }
-  if (name == "gte") {
-    *out = DebugSubsystem::Gte;
-    return true;
+  for (SubsystemName const& entry : SUBSYSTEM_NAMES) {
+    if (name == str_from_cstr(entry.name)) {
+      *out = entry.subsystem;
+      return true;
+    }
   }
   return false;
 }

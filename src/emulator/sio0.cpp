@@ -14,6 +14,25 @@
 
 enum : u8 {
   PAD_ADDRESS = 0x01,
+  SIO0_REPLY_NONE = 0xFF,
+  PAD_ACTUATOR_UNMAPPED = 0xFF,
+  PAD_ACTUATOR_SMALL = 0x00,
+  PAD_ACTUATOR_LARGE = 0x01,
+  PAD_CONFIG_ENTER = 0x01,
+  PAD_CONFIG_EXIT = 0x00,
+  PAD_LEGACY_RUMBLE_MASK = 0xC0,
+  PAD_LEGACY_RUMBLE_CODE = 0x40,
+  PAD_PHASE_IDLE = 0,
+  PAD_PHASE_WAIT_COMMAND = 1,
+  PAD_PHASE_WAIT_SECOND = 2,
+  PAD_PHASE_FIRST_DATA = 3,
+  PAD_PHASE_LAST = 8,
+};
+
+constexpr u32 SIO0_OFFSET_BAUD_BUS = 0xC;
+constexpr u32 SIO0_NO_EVENT_CYCLES = 0xFFFFFFFFu;
+
+enum : u8 {
   PAD_CMD_READ = 0x42,
   PAD_CMD_CONFIG = 0x43,
   PAD_CMD_SET_MAIN_MODE = 0x44,
@@ -40,8 +59,8 @@ static u8 pad_id(Pad const* pad) {
 }
 
 static void pad_finish(Pad* pad) {
-  pad->phase = 0;
-  pad->tx = 0xFF;
+  pad->phase = PAD_PHASE_IDLE;
+  pad->tx = SIO0_REPLY_NONE;
   pad->ack = false;
   pad->command = 0;
   pad->pending_mode_valid = false;
@@ -50,8 +69,7 @@ static void pad_finish(Pad* pad) {
 
 static void pad_commit_output(Sio0* sio0, u32 port, Pad* pad, u8 large,
                               bool small) {
-  PadOutput next{large, small, pad->mode == PadMode::Analog,
-                 pad_locked(pad)};
+  PadOutput next{large, small, pad->mode == PadMode::Analog, pad_locked(pad)};
   if (pad_output_equal(next, pad->output)) {
     return;
   }
@@ -75,12 +93,11 @@ static void pad_reset_controller(Sio0* sio0, u32 port, Pad* pad) {
   pad->legacy_rumble = true;
   pad->pending_mode = 0;
   pad->pending_lock = 0;
-  for (u32 i = 0; i < countof(pad->actuator_map); i++) {
-    pad->actuator_map[i] = 0xFF;
-    pad->align_pending[i] = 0;
-    pad->reply_data[i] = 0;
-    pad->motor_bytes[i] = 0;
-  }
+  mem_set(pad->actuator_map, PAD_ACTUATOR_UNMAPPED,
+          (iz)sizeof(pad->actuator_map));
+  mem_zero(pad->align_pending, (iz)sizeof(pad->align_pending));
+  mem_zero(pad->motor_bytes, (iz)sizeof(pad->motor_bytes));
+  mem_zero(pad->reply_data, (iz)sizeof(pad->reply_data));
   pad->generation_valid = false;
   pad->seen_generation = 0;
   pad->output = {};
@@ -100,13 +117,14 @@ static void pad_decode_motors(Sio0* sio0, u32 port, Pad* pad, u32 count) {
   if (pad->legacy_rumble) {
     u8 mot_low = pad->motor_bytes[0];
     u8 mot_high = pad->motor_bytes[1];
-    small = (mot_low & 0xC0u) == 0x40u && (mot_high & 1u) != 0;
+    small = (mot_low & PAD_LEGACY_RUMBLE_MASK) == PAD_LEGACY_RUMBLE_CODE &&
+            (mot_high & 1u) != 0;
   } else {
     for (u32 i = 0; i < count && i < countof(pad->actuator_map); i++) {
       u8 actuator = pad->actuator_map[i];
-      if (actuator == 0x00) {
+      if (actuator == PAD_ACTUATOR_SMALL) {
         small = (pad->motor_bytes[i] & 1u) != 0;
-      } else if (actuator == 0x01) {
+      } else if (actuator == PAD_ACTUATOR_LARGE) {
         large = pad->motor_bytes[i];
       }
     }
@@ -172,69 +190,56 @@ static void pad_prepare_config_reply(Pad* pad) {
   }
 }
 
+static void pad_set_param_reply(Pad* pad, u8 b2, u8 b3, u8 b4, u8 b5) {
+  pad->reply_data[0] = 0;
+  pad->reply_data[1] = 0;
+  pad->reply_data[2] = b2;
+  pad->reply_data[3] = b3;
+  pad->reply_data[4] = b4;
+  pad->reply_data[5] = b5;
+}
+
 static void pad_fill_config_param_reply(Pad* pad, u8 param) {
   switch (pad->command) {
   case PAD_CMD_QUERY_ACT:
-    pad->reply_data[0] = 0;
-    pad->reply_data[1] = 0;
     if (param == 0x00) {
-      pad->reply_data[2] = 0x01; // actuator function
-      pad->reply_data[3] = 0x02; // small motor
-      pad->reply_data[4] = 0x00; // 1-bit on/off
-      pad->reply_data[5] = 0x0A; // 10 units
+      pad_set_param_reply(pad, 0x01, 0x02, 0x00, 0x0A); // small motor
     } else if (param == 0x01) {
-      pad->reply_data[2] = 0x01;
-      pad->reply_data[3] = 0x01; // large motor
-      pad->reply_data[4] = 0x01; // one byte
-      pad->reply_data[5] = 0x14; // 20 units
+      pad_set_param_reply(pad, 0x01, 0x01, 0x01, 0x14); // large motor
     } else {
-      pad->reply_data[2] = 0;
-      pad->reply_data[3] = 0;
-      pad->reply_data[4] = 0;
-      pad->reply_data[5] = 0;
+      pad_set_param_reply(pad, 0, 0, 0, 0);
     }
     break;
   case PAD_CMD_QUERY_COMB:
-    pad->reply_data[0] = 0;
-    pad->reply_data[1] = 0;
     if (param == 0x00) {
-      pad->reply_data[2] = 0x02;
-      pad->reply_data[3] = 0x00;
-      pad->reply_data[4] = 0x01;
-      pad->reply_data[5] = 0x00;
+      pad_set_param_reply(pad, 0x02, 0x00, 0x01, 0x00);
     } else {
-      pad->reply_data[2] = 0;
-      pad->reply_data[3] = 0;
-      pad->reply_data[4] = 0;
-      pad->reply_data[5] = 0;
+      pad_set_param_reply(pad, 0, 0, 0, 0);
     }
     break;
   case PAD_CMD_QUERY_MODE:
-    pad->reply_data[0] = 0;
-    pad->reply_data[1] = 0;
-    pad->reply_data[2] = 0;
-    pad->reply_data[3] = param == 0x00 ? 0x04 : (param == 0x01 ? 0x07 : 0);
-    pad->reply_data[4] = 0;
-    pad->reply_data[5] = 0;
+    pad_set_param_reply(pad, 0, 0,
+                        param == 0x00 ? 0x04 : (param == 0x01 ? 0x07 : 0), 0);
     break;
   case PAD_CMD_QUERY_MODEL_ALT:
-    pad->reply_data[0] = 0;
-    pad->reply_data[1] = 0;
-    pad->reply_data[2] = 0;
-    pad->reply_data[3] = 0;
-    pad->reply_data[4] = param <= 0x01 ? 0x01 : 0x00;
-    pad->reply_data[5] = 0;
+    pad_set_param_reply(pad, 0, 0, 0, param <= 0x01 ? 0x01 : 0x00);
     break;
   default:
     break;
   }
 }
 
+static void pad_send_reply(Pad* pad, u8 next_phase, u8 reply_index) {
+  pad->phase = next_phase;
+  pad->tx = pad->reply_data[reply_index];
+  pad->ack = true;
+}
+
 static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
   u8 phase = pad->phase;
   u8 command = pad->command;
 
-  if (phase == 3) {
+  if (phase == PAD_PHASE_FIRST_DATA) {
     switch (command) {
     case PAD_CMD_SET_MAIN_MODE:
       pad->pending_mode = byte;
@@ -247,7 +252,7 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
       pad->motor_bytes[0] = byte;
       break;
     case PAD_CMD_CONFIG:
-      pad->config_exit_pending = byte == 0x00;
+      pad->config_exit_pending = byte == PAD_CONFIG_EXIT;
       break;
     case PAD_CMD_QUERY_ACT:
     case PAD_CMD_QUERY_COMB:
@@ -258,18 +263,18 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     default:
       break;
     }
-    pad->phase = 4;
-    pad->tx = pad->reply_data[1];
-    pad->ack = true;
+    pad_send_reply(pad, PAD_PHASE_FIRST_DATA + 1, 1);
     return;
   }
 
-  if (phase == 4) {
+  if (phase == PAD_PHASE_FIRST_DATA + 1) {
     switch (command) {
     case PAD_CMD_SET_MAIN_MODE:
       pad->pending_lock = byte;
       pad->reply_data[2] =
-          (pad->pending_mode_valid && pad->pending_mode <= 0x01) ? 0x00 : 0xFF;
+          (pad->pending_mode_valid && pad->pending_mode <= 0x01)
+              ? 0x00
+              : SIO0_REPLY_NONE;
       break;
     case PAD_CMD_SET_ACT_ALIGN:
       pad->align_pending[1] = byte;
@@ -280,21 +285,17 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     default:
       break;
     }
-    pad->phase = 5;
-    pad->tx = pad->reply_data[2];
-    pad->ack = true;
+    pad_send_reply(pad, PAD_PHASE_FIRST_DATA + 2, 2);
     return;
   }
 
-  if (phase < 8) {
+  if (phase < PAD_PHASE_LAST) {
     if (command == PAD_CMD_SET_ACT_ALIGN) {
-      pad->align_pending[phase - 3] = byte;
+      pad->align_pending[phase - PAD_PHASE_FIRST_DATA] = byte;
     } else if (command == PAD_CMD_READ) {
-      pad->motor_bytes[phase - 3] = byte;
+      pad->motor_bytes[phase - PAD_PHASE_FIRST_DATA] = byte;
     }
-    pad->phase = (u8)(phase + 1);
-    pad->tx = pad->reply_data[phase - 2];
-    pad->ack = true;
+    pad_send_reply(pad, (u8)(phase + 1), (u8)(phase - 2));
     return;
   }
 
@@ -324,14 +325,14 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
 }
 
 static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
-  if (pad->phase == 0) {
+  if (pad->phase == PAD_PHASE_IDLE) {
     if (byte != PAD_ADDRESS) {
-      pad->tx = 0xFF;
+      pad->tx = SIO0_REPLY_NONE;
       pad->ack = false;
       return;
     }
     pad_latch_host(sio0, port, pad);
-    pad->phase = 1;
+    pad->phase = PAD_PHASE_WAIT_COMMAND;
     pad->command = 0;
     pad->config_packet = pad->config_mode;
     pad->tx = pad_id(pad);
@@ -339,21 +340,21 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     return;
   }
 
-  if (pad->phase == 1) {
+  if (pad->phase == PAD_PHASE_WAIT_COMMAND) {
     pad->config_packet = pad->config_mode;
     pad->pending_mode_valid = false;
     pad->config_exit_pending = false;
     mem_zero(pad->motor_bytes, (iz)sizeof(pad->motor_bytes));
     if (pad->config_packet) {
       pad->command = byte;
-      pad->phase = 2;
+      pad->phase = PAD_PHASE_WAIT_SECOND;
       pad->tx = PAD_ID_HIGH;
       pad->ack = true;
       return;
     }
     if (byte == PAD_CMD_READ || byte == PAD_CMD_CONFIG) {
       pad->command = byte;
-      pad->phase = 2;
+      pad->phase = PAD_PHASE_WAIT_SECOND;
       pad->tx = PAD_ID_HIGH;
       pad->ack = true;
       return;
@@ -363,11 +364,9 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
   }
 
   if (pad->config_packet) {
-    if (pad->phase == 2) {
+    if (pad->phase == PAD_PHASE_WAIT_SECOND) {
       pad_prepare_config_reply(pad);
-      pad->phase = 3;
-      pad->tx = pad->reply_data[0];
-      pad->ack = true;
+      pad_send_reply(pad, PAD_PHASE_FIRST_DATA, 0);
       return;
     }
     pad_config_phase(sio0, port, pad, byte);
@@ -377,34 +376,28 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
   // Normal-mode read (42h) or enter-configuration (43h). Both return the
   // current mode's button/analog reply; 43h consumes its fourth byte as the
   // enter flag and has no motor parameters.
-  if (pad->phase == 2) {
+  if (pad->phase == PAD_PHASE_WAIT_SECOND) {
     pad_fill_read_reply(pad);
-    pad->phase = 3;
-    pad->tx = pad->reply_data[0];
-    pad->ack = true;
+    pad_send_reply(pad, PAD_PHASE_FIRST_DATA, 0);
     return;
   }
 
-  if (pad->phase == 3) {
+  if (pad->phase == PAD_PHASE_FIRST_DATA) {
     if (pad->command == PAD_CMD_READ) {
       pad->motor_bytes[0] = byte;
-    } else if (pad->command == PAD_CMD_CONFIG && byte == 0x01) {
+    } else if (pad->command == PAD_CMD_CONFIG && byte == PAD_CONFIG_ENTER) {
       pad->config_mode = true;
     }
-    pad->phase = 4;
-    pad->tx = pad->reply_data[1];
-    pad->ack = true;
+    pad_send_reply(pad, PAD_PHASE_FIRST_DATA + 1, 1);
     return;
   }
 
-  if (pad->phase == 4) {
+  if (pad->phase == PAD_PHASE_FIRST_DATA + 1) {
     if (pad->command == PAD_CMD_READ) {
       pad->motor_bytes[1] = byte;
     }
     if (pad->mode == PadMode::Analog) {
-      pad->phase = 5;
-      pad->tx = pad->reply_data[2];
-      pad->ack = true;
+      pad_send_reply(pad, PAD_PHASE_FIRST_DATA + 2, 2);
       return;
     }
     if (pad->command == PAD_CMD_READ) {
@@ -415,12 +408,12 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
   }
 
   // Analog-mode tail bytes (right X/Y, left X/Y).
-  if (pad->phase < 8) {
+  if (pad->phase < PAD_PHASE_LAST) {
     if (pad->command == PAD_CMD_READ) {
-      pad->motor_bytes[pad->phase - 3] = byte;
+      pad->motor_bytes[pad->phase - PAD_PHASE_FIRST_DATA] = byte;
     }
     pad->phase = (u8)(pad->phase + 1);
-    pad->tx = pad->reply_data[pad->phase - 3];
+    pad->tx = pad->reply_data[pad->phase - PAD_PHASE_FIRST_DATA];
     pad->ack = true;
     return;
   }
@@ -436,7 +429,7 @@ static void sio0_begin_packet(Sio0* sio0) {
   sio0->ack = false;
   sio0->active = Sio0Device::None;
 
-  for (u32 i = 0; i < 2; i++) {
+  for (u32 i = 0; i < (u32)countof(sio0->port); i++) {
     pad_finish(&sio0->port[i].pad);
     memory_card_reset_protocol(&sio0->port[i].card);
   }
@@ -450,13 +443,13 @@ void sio0_reset(Sio0* sio0) {
   sio0->irq = false;
   sio0->ack = false;
   sio0->rx_pending = false;
-  sio0->rx = 0xFF;
+  sio0->rx = SIO0_REPLY_NONE;
   sio0->irq_wait_cycles = 0;
   sio0->active = Sio0Device::None;
 
   // Inserted devices and the card image survive a machine reset; controller
   // mode, rumble, and protocol state return to power-on.
-  for (u32 i = 0; i < 2; i++) {
+  for (u32 i = 0; i < (u32)countof(sio0->port); i++) {
     pad_reset_controller(sio0, i, &sio0->port[i].pad);
     memory_card_reset_protocol(&sio0->port[i].card);
   }
@@ -495,7 +488,7 @@ u32 sio0_read(Sio0* sio0, u32 offset, u32 width) {
     // MODE at 48h, CTRL at 4Ah, in one bus word.
     value = (u32)sio0->mode | ((u32)sio0->control.value << 16);
     break;
-  case 0xC:
+  case SIO0_OFFSET_BAUD_BUS:
     // BAUD at 4Eh occupies the high half of the 4Ch bus word.
     value = (u32)sio0->baud << 16;
     break;
@@ -514,6 +507,14 @@ u32 sio0_read(Sio0* sio0, u32 offset, u32 width) {
   return result;
 }
 
+static void sio0_finish_exchange(Sio0* sio0) {
+  if (!sio0->ack) {
+    sio0->active = Sio0Device::None;
+    return;
+  }
+  sio0->irq_wait_cycles = SIO0_TRANSFER_CYCLES;
+}
+
 // The byte exchange happens in the same service pass: the reply is the
 // device's pending byte, and the device advances to its next state.
 static void sio0_exchange(Sio0* sio0, u8 byte) {
@@ -523,50 +524,40 @@ static void sio0_exchange(Sio0* sio0, u8 byte) {
   sio0->rx_pending = true;
 
   if (sio0->active == Sio0Device::None) {
-    if (byte == 0x01) {
+    if (byte == PAD_ADDRESS) {
       sio0->active = Sio0Device::Pad;
-    } else if (byte == 0x81) {
+    } else if (byte == MEMORY_CARD_ADDRESS) {
       sio0->active = Sio0Device::Card;
     }
   }
 
   if (sio0->active == Sio0Device::Pad) {
     if (!port->pad.present) {
-      sio0->rx = 0xFF;
+      sio0->rx = SIO0_REPLY_NONE;
       sio0->active = Sio0Device::None;
       return;
     }
     sio0->rx = port->pad.tx;
     pad_receive(sio0, port_index, &port->pad, byte);
     sio0->ack = port->pad.ack;
-    if (sio0->ack) {
-      sio0->irq_wait_cycles = SIO0_TRANSFER_CYCLES;
-    }
-    if (!sio0->ack) {
-      sio0->active = Sio0Device::None;
-    }
+    sio0_finish_exchange(sio0);
     return;
   }
 
   if (sio0->active == Sio0Device::Card) {
     if (!port->card.data) {
-      sio0->rx = 0xFF;
+      sio0->rx = SIO0_REPLY_NONE;
       sio0->active = Sio0Device::None;
       return;
     }
     sio0->rx = port->card.tx;
     memory_card_receive(&port->card, byte);
     sio0->ack = port->card.ack;
-    if (sio0->ack) {
-      sio0->irq_wait_cycles = SIO0_TRANSFER_CYCLES;
-    }
-    if (!sio0->ack) {
-      sio0->active = Sio0Device::None;
-    }
+    sio0_finish_exchange(sio0);
     return;
   }
 
-  sio0->rx = 0xFF;
+  sio0->rx = SIO0_REPLY_NONE;
 }
 
 static void sio0_write_ctrl(Sio0* sio0, u16 value) {
@@ -647,5 +638,6 @@ bool sio0_step(Sio0* sio0, u32 cycles) {
 
 u32 sio0_next_event_cycles(Sio0 const* sio0) {
   DCHECK(sio0);
-  return sio0->irq_wait_cycles != 0 ? sio0->irq_wait_cycles : 0xFFFFFFFFu;
+  return sio0->irq_wait_cycles != 0 ? sio0->irq_wait_cycles
+                                    : SIO0_NO_EVENT_CYCLES;
 }

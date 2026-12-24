@@ -41,6 +41,7 @@ enum : u32 {
   // A drive-generated cause waits this long after the previous response; the
   // exact value comes from reference emulator measurements.
   CDROM_INTERRUPT_SPACING = 1000,
+  CDROM_NO_EVENT = 0xFFFFFFFFu,
 };
 
 enum : u8 {
@@ -229,7 +230,7 @@ void cdrom_write(Cdrom* cdrom, u32 offset, u32 value, u32 width);
 void cdrom_step(Cdrom* cdrom, u32 cycles);
 
 // Cycles until the earliest CD-ROM timer expiry or zero when queued work is
-// runnable at the current cycle. Returns 0xFFFFFFFFu when the drive is idle.
+// runnable at the current cycle. Returns CDROM_NO_EVENT when the drive is idle.
 u32 cdrom_next_event_cycles(Cdrom const* cdrom);
 // Advances the drive across every timer and state transition in `cycles` with
 // exact per-event accounting; used when materializing the CD-ROM to now.

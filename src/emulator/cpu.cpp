@@ -266,7 +266,7 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   refresh_irq_pending(cpu);
 
   cpu->pc = CPU_EXCEPTION_VECTOR;
-  cpu->next_pc = CPU_EXCEPTION_VECTOR + INSTRUCTION_BYTES;
+  cpu->next_pc = (u32)CPU_EXCEPTION_VECTOR + INSTRUCTION_BYTES;
   cpu->in_delay_slot = false;
   cpu->delay_next = false;
   cpu->exception_taken = true;
@@ -1282,7 +1282,7 @@ void cpu_reset(Cpu* cpu) {
   mem_zero(cpu, (iz)sizeof(*cpu));
   gte_reset(&cpu->gte);
   cpu->pc = CPU_RESET_PC;
-  cpu->next_pc = CPU_RESET_PC + INSTRUCTION_BYTES;
+  cpu->next_pc = (u32)CPU_RESET_PC + INSTRUCTION_BYTES;
   cpu->current_pc = CPU_RESET_PC;
 }
 

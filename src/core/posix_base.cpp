@@ -24,6 +24,18 @@
 #define MFD_CLOEXEC 1
 #endif
 
+static constexpr iz PATH_BUFFER_CAPACITY = 4096;
+static constexpr int SOCKET_LISTEN_BACKLOG = 4;
+
+static bool posix_path(Str path, char* out, iz capacity) {
+  if (path.len <= 0 || path.len >= capacity) {
+    return false;
+  }
+  mem_copy(out, path.data, path.len);
+  out[path.len] = '\0';
+  return true;
+}
+
 iz os_page_size() {
   static iz page = (iz)sysconf(_SC_PAGESIZE);
   return page;
@@ -32,7 +44,7 @@ iz os_page_size() {
 u64 os_time_ns() {
   timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
-  return (u64)now.tv_sec * 1'000'000'000ull + (u64)now.tv_nsec;
+  return (u64)now.tv_sec * NS_PER_SECOND + (u64)now.tv_nsec;
 }
 
 void* os_reserve(iz cap) {
@@ -61,7 +73,8 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   if (reserve_size <= 0 || backing_size <= 0) {
     return nullptr;
   }
-  if (os_page_size() != 4096 || (backing_size % os_page_size()) != 0) {
+  if ((iz)os_page_size() != (iz)GUEST_WINDOW_PAGE_SIZE ||
+      (backing_size % os_page_size()) != 0) {
     return nullptr;
   }
 
@@ -85,7 +98,6 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   }
 
   GuestWindow* window = push_struct(arena, GuestWindow);
-  mem_zero(window, (iz)sizeof(*window));
   window->base = (u8*)base;
   window->size = reserve_size;
   window->backing_size = backing_size;
@@ -124,12 +136,8 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
     return false;
   }
   iz page = (iz)os_page_size();
-  if ((backing_offset % page) != 0 || (guest_offset % page) != 0 ||
-      (size % page) != 0) {
-    return false;
-  }
-  if ((iz)guest_offset + size > window->size ||
-      backing_offset + size > window->backing_size) {
+  if (!guest_window_map_range_valid(window, backing_offset, guest_offset, size,
+                                    page)) {
     return false;
   }
 
@@ -141,9 +149,9 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
     return false;
   }
   window->maps[window->map_count++] = {guest_offset, size};
-  window->views[window->view_count++] = {guest_offset, size,
-                                         writable ? GuestWindowAccess::ReadWrite
-                                                  : GuestWindowAccess::Read};
+  guest_window_add_view(window, guest_offset, size,
+                        writable ? GuestWindowAccess::ReadWrite
+                                 : GuestWindowAccess::Read);
   return true;
 }
 
@@ -153,11 +161,7 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
     return false;
   }
   iz page = (iz)os_page_size();
-  if ((guest_offset % page) != 0 || (size % page) != 0) {
-    return false;
-  }
-  if ((iz)guest_offset + size > window->size ||
-      !guest_window_is_mapped(window, guest_offset, size)) {
+  if (!guest_window_protect_range_valid(window, guest_offset, size, page)) {
     return false;
   }
 
@@ -173,13 +177,10 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
 bool file_map(Str path, FileMap* out) {
   CHECK(out);
   *out = {};
-  if (path.len <= 0 || path.len >= 4096) {
+  char buffer[PATH_BUFFER_CAPACITY];
+  if (!posix_path(path, buffer, PATH_BUFFER_CAPACITY)) {
     return false;
   }
-
-  char buffer[4096];
-  mem_copy(buffer, path.data, path.len);
-  buffer[path.len] = 0;
 
   int fd = open(buffer, O_RDONLY);
   if (fd < 0) {
@@ -205,7 +206,7 @@ bool file_map(Str path, FileMap* out) {
       munmap(data, (uz)st.st_size);
   });
 
-  out->mapping = (void*)(iz)fd;
+  out->mapping = (void*)(intptr_t)fd;
   out->data = (u8 const*)data;
   out->size = (uz)st.st_size;
   keep = true;
@@ -220,7 +221,7 @@ void file_unmap(FileMap* map) {
     munmap((void*)map->data, map->size);
   }
   if (map->mapping) {
-    close((int)(iz)map->mapping);
+    close((int)(intptr_t)map->mapping);
   }
   *map = {};
 }
@@ -251,7 +252,7 @@ OsSocket os_socket_listen(char const* host, u16 port, u16* bound_port) {
 
   sockaddr_in address = socket_address(host, port);
   if (bind(listener, (sockaddr const*)&address, sizeof(address)) != 0 ||
-      listen(listener, 4) != 0) {
+      listen(listener, SOCKET_LISTEN_BACKLOG) != 0) {
     close(listener);
     return OS_SOCKET_INVALID;
   }
@@ -277,6 +278,13 @@ OsSocket os_socket_connect(char const* host, u16 port) {
   return (OsSocket)socket_handle;
 }
 
+static timeval socket_timeout(u32 timeout_ms) {
+  timeval timeout = {};
+  timeout.tv_sec = (time_t)(timeout_ms / 1000);
+  timeout.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);
+  return timeout;
+}
+
 OsSocket os_socket_accept(OsSocket listener, u32 timeout_ms) {
   if (listener == OS_SOCKET_INVALID) {
     return OS_SOCKET_INVALID;
@@ -284,9 +292,7 @@ OsSocket os_socket_accept(OsSocket listener, u32 timeout_ms) {
   fd_set set;
   FD_ZERO(&set);
   FD_SET((int)listener, &set);
-  timeval timeout = {};
-  timeout.tv_sec = (time_t)(timeout_ms / 1000);
-  timeout.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);
+  timeval timeout = socket_timeout(timeout_ms);
   int ready = select((int)listener + 1, &set, nullptr, nullptr, &timeout);
   if (ready <= 0) {
     return OS_SOCKET_INVALID;
@@ -302,9 +308,7 @@ bool os_socket_wait_readable(OsSocket socket_handle, u32 timeout_ms) {
   fd_set set;
   FD_ZERO(&set);
   FD_SET((int)socket_handle, &set);
-  timeval timeout = {};
-  timeout.tv_sec = (time_t)(timeout_ms / 1000);
-  timeout.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);
+  timeval timeout = socket_timeout(timeout_ms);
   return select((int)socket_handle + 1, &set, nullptr, nullptr, &timeout) > 0;
 }
 
@@ -337,7 +341,7 @@ void os_socket_close(OsSocket socket_handle) {
 // Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
 #if defined(__linux__)
-  char buffer[4096];
+  char buffer[PATH_BUFFER_CAPACITY];
   ssize_t written = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
   if (written <= 0) {
     return false;
@@ -349,7 +353,7 @@ bool os_executable_dir(Arena* arena, Str* out) {
   }
   *slash = '\0';
 
-  iz len = (iz)strlen(buffer);
+  iz len = (iz)(slash - buffer);
   char* text = push_array(arena, char, len + 1);
   mem_copy(text, buffer, len + 1);
   out->data = text;
@@ -362,19 +366,11 @@ bool os_executable_dir(Arena* arena, Str* out) {
 #endif
 }
 
-static bool posix_path(Str path, char* out, iz capacity) {
-  if (path.len <= 0 || path.len >= capacity) {
-    return false;
-  }
-  mem_copy(out, path.data, path.len);
-  out[path.len] = '\0';
-  return true;
-}
-
 bool os_file_replace(Str from, Str to) {
-  char from_text[4096];
-  char to_text[4096];
-  if (!posix_path(from, from_text, 4096) || !posix_path(to, to_text, 4096)) {
+  char from_text[PATH_BUFFER_CAPACITY];
+  char to_text[PATH_BUFFER_CAPACITY];
+  if (!posix_path(from, from_text, PATH_BUFFER_CAPACITY) ||
+      !posix_path(to, to_text, PATH_BUFFER_CAPACITY)) {
     return false;
   }
   return std::rename(from_text, to_text) == 0;
@@ -385,13 +381,18 @@ static bool posix_skip_dir_entry(char const* name) {
 }
 
 static bool posix_regular_file(char const* dir, char const* name) {
-  char full[4096];
+  char full[PATH_BUFFER_CAPACITY];
   int written = std::snprintf(full, sizeof(full), "%s/%s", dir, name);
   if (written <= 0 || written >= (int)sizeof(full)) {
     return false;
   }
   struct stat info;
   return stat(full, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+static bool posix_regular_entry(char const* dir, dirent const* entry) {
+  return !posix_skip_dir_entry(entry->d_name) &&
+         posix_regular_file(dir, entry->d_name);
 }
 
 bool os_list_files(Arena* arena, Str directory, Str** out_names,
@@ -405,8 +406,8 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     return false;
   }
 
-  char dir[4096];
-  if (!posix_path(directory, dir, 4096)) {
+  char dir[PATH_BUFFER_CAPACITY];
+  if (!posix_path(directory, dir, PATH_BUFFER_CAPACITY)) {
     return false;
   }
 
@@ -420,11 +421,9 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     if (!entry) {
       break;
     }
-    if (posix_skip_dir_entry(entry->d_name) ||
-        !posix_regular_file(dir, entry->d_name)) {
-      continue;
+    if (posix_regular_entry(dir, entry)) {
+      count++;
     }
-    count++;
   }
   closedir(stream);
   if (count == 0) {
@@ -442,8 +441,7 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     if (!entry) {
       break;
     }
-    if (posix_skip_dir_entry(entry->d_name) ||
-        !posix_regular_file(dir, entry->d_name) || index >= count) {
+    if (!posix_regular_entry(dir, entry) || index >= count) {
       continue;
     }
     iz len = (iz)std::strlen(entry->d_name);
@@ -458,8 +456,8 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
 }
 
 bool os_file_size(Str path, u64* out) {
-  char text[4096];
-  if (!out || !posix_path(path, text, 4096)) {
+  char text[PATH_BUFFER_CAPACITY];
+  if (!out || !posix_path(path, text, PATH_BUFFER_CAPACITY)) {
     return false;
   }
   struct stat info;

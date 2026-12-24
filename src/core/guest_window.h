@@ -27,6 +27,7 @@ struct GuestWindowMapping {
 enum : u32 {
   GUEST_WINDOW_MAX_VIEWS = 96,
   GUEST_WINDOW_MAX_MAPS = 96,
+  GUEST_WINDOW_PAGE_SIZE = 4096,
 };
 
 struct GuestWindow {
@@ -58,6 +59,38 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
 bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
                           GuestWindowAccess access);
 
+// True when the range is covered by records of `count` guest intervals with
+// contiguous spans; `is_covered` filters by access level.
+template <typename Record, typename Predicate>
+static inline bool guest_window_range_covered(iz begin, iz end,
+                                              Record const* records, u32 count,
+                                              Predicate is_covered) {
+  iz cursor = begin;
+  while (cursor < end) {
+    bool found = false;
+    for (u32 i = 0; i < count; i++) {
+      Record const& record = records[i];
+      iz record_end = (iz)record.guest_offset + record.size;
+      if (cursor >= record.guest_offset && cursor < record_end &&
+          is_covered(record)) {
+        cursor = record_end;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static inline bool guest_window_view_allows(GuestWindowAccess access,
+                                            bool write) {
+  return write ? access == GuestWindowAccess::ReadWrite
+               : access != GuestWindowAccess::None;
+}
+
 // True when every byte of the guest range is mapped with at least `write ?
 // ReadWrite : Read` access. Gaps are guards in the reservation.
 // ps1_docs/system/memorymap.md
@@ -71,26 +104,11 @@ static inline bool guest_window_contains(GuestWindow const* window,
   if (end > window->size) {
     return false;
   }
-  iz cursor = guest_offset;
-  while (cursor < end) {
-    bool found = false;
-    for (u32 i = 0; i < window->view_count; i++) {
-      GuestWindowView const& view = window->views[i];
-      iz view_end = (iz)view.guest_offset + view.size;
-      bool readable = view.access != GuestWindowAccess::None;
-      bool accessible =
-          write ? view.access == GuestWindowAccess::ReadWrite : readable;
-      if (cursor >= view.guest_offset && cursor < view_end && accessible) {
-        cursor = view_end;
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      return false;
-    }
-  }
-  return true;
+  return guest_window_range_covered(
+      guest_offset, end, window->views, window->view_count,
+      [write](GuestWindowView const& view) {
+        return guest_window_view_allows(view.access, write);
+      });
 }
 
 // True when the range is covered by OS mappings. Protection ranges must stay
@@ -101,22 +119,52 @@ static inline bool guest_window_is_mapped(GuestWindow const* window,
     return false;
   }
   iz end = (iz)guest_offset + size;
-  iz cursor = guest_offset;
-  while (cursor < end) {
-    bool found = false;
-    for (u32 i = 0; i < window->map_count; i++) {
-      GuestWindowMapping const& map = window->maps[i];
-      iz map_end = (iz)map.guest_offset + map.size;
-      if (cursor >= map.guest_offset && cursor < map_end) {
-        cursor = map_end;
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      return false;
-    }
+  return guest_window_range_covered(
+      guest_offset, end, window->maps, window->map_count,
+      [](GuestWindowMapping const&) { return true; });
+}
+
+// Validation shared by the platform mapping/protection paths.
+static inline bool guest_window_map_range_valid(GuestWindow const* window,
+                                                iz backing_offset,
+                                                u32 guest_offset, iz size,
+                                                iz page) {
+  if ((backing_offset % page) != 0 || (guest_offset % page) != 0 ||
+      (size % page) != 0) {
+    return false;
   }
+  if ((iz)guest_offset + size > window->size ||
+      backing_offset + size > window->backing_size) {
+    return false;
+  }
+  return true;
+}
+
+static inline bool guest_window_protect_range_valid(GuestWindow const* window,
+                                                    u32 guest_offset, iz size,
+                                                    iz page) {
+  if ((guest_offset % page) != 0 || (size % page) != 0) {
+    return false;
+  }
+  if ((iz)guest_offset + size > window->size ||
+      !guest_window_is_mapped(window, guest_offset, size)) {
+    return false;
+  }
+  return true;
+}
+
+static inline void guest_window_add_view(GuestWindow* window, u32 guest_offset,
+                                         iz size, GuestWindowAccess access) {
+  window->views[window->view_count++] = {guest_offset, size, access};
+}
+
+static inline bool guest_window_append_view(GuestWindowView* views,
+                                            u32* count,
+                                            GuestWindowView view) {
+  if (*count >= GUEST_WINDOW_MAX_VIEWS) {
+    return false;
+  }
+  views[(*count)++] = view;
   return true;
 }
 
@@ -133,31 +181,31 @@ static inline bool guest_window_set_access(GuestWindow* window,
     GuestWindowView const& view = window->views[i];
     iz view_end = (iz)view.guest_offset + view.size;
     if (view_end <= guest_offset || view.guest_offset >= end) {
-      if (count >= GUEST_WINDOW_MAX_VIEWS) {
+      if (!guest_window_append_view(next, &count, view)) {
         return false;
       }
-      next[count++] = view;
       continue;
     }
     if (view.guest_offset < guest_offset) {
-      if (count >= GUEST_WINDOW_MAX_VIEWS) {
+      GuestWindowView head{view.guest_offset,
+                           (iz)guest_offset - view.guest_offset, view.access};
+      if (!guest_window_append_view(next, &count, head)) {
         return false;
       }
-      next[count++] = {view.guest_offset, (iz)guest_offset - view.guest_offset,
-                       view.access};
     }
     iz overlap_start =
         view.guest_offset > guest_offset ? view.guest_offset : guest_offset;
     iz overlap_end = view_end < end ? view_end : end;
-    if (count >= GUEST_WINDOW_MAX_VIEWS) {
+    GuestWindowView overlap{(u32)overlap_start, overlap_end - overlap_start,
+                            access};
+    if (!guest_window_append_view(next, &count, overlap)) {
       return false;
     }
-    next[count++] = {(u32)overlap_start, overlap_end - overlap_start, access};
     if (view_end > end) {
-      if (count >= GUEST_WINDOW_MAX_VIEWS) {
+      GuestWindowView tail{(u32)end, view_end - end, view.access};
+      if (!guest_window_append_view(next, &count, tail)) {
         return false;
       }
-      next[count++] = {(u32)end, view_end - end, view.access};
     }
   }
 

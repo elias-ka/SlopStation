@@ -8,6 +8,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <cwchar>
+
+static constexpr iz PATH_BUFFER_CAPACITY = 4096;
+static constexpr iz WIN32_ALLOC_GRANULARITY = 64 * 1024;
+static constexpr int SOCKET_LISTEN_BACKLOG = 4;
+
 iz os_page_size() {
   static iz page = []() -> iz {
     SYSTEM_INFO info;
@@ -26,8 +32,8 @@ u64 os_time_ns() {
   LARGE_INTEGER counter;
   QueryPerformanceCounter(&counter);
   u64 ticks = (u64)counter.QuadPart;
-  return ticks / frequency * 1'000'000'000ull +
-         ticks % frequency * 1'000'000'000ull / frequency;
+  return ticks / frequency * NS_PER_SECOND +
+         ticks % frequency * NS_PER_SECOND / frequency;
 }
 
 void* os_reserve(iz cap) {
@@ -105,10 +111,10 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   if (reserve_size <= 0 || backing_size <= 0) {
     return nullptr;
   }
-  if (os_page_size() != 4096) {
+  if (os_page_size() != (iz)GUEST_WINDOW_PAGE_SIZE) {
     return nullptr;
   }
-  if ((reserve_size & 0xFFFF) != 0 ||
+  if ((reserve_size & (WIN32_ALLOC_GRANULARITY - 1)) != 0 ||
       (backing_size & (os_page_size() - 1)) != 0 ||
       backing_size > (iz)0xFFFFFFFFu) {
     return nullptr;
@@ -133,7 +139,6 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   }
 
   GuestWindow* window = push_struct(arena, GuestWindow);
-  mem_zero(window, (iz)sizeof(*window));
   window->base = (u8*)base;
   window->size = reserve_size;
   window->backing_size = backing_size;
@@ -197,12 +202,8 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
     return false;
   }
   iz page = os_page_size();
-  if ((backing_offset % page) != 0 || (guest_offset % page) != 0 ||
-      (size % page) != 0) {
-    return false;
-  }
-  if ((iz)guest_offset + size > window->size ||
-      backing_offset + size > window->backing_size) {
+  if (!guest_window_map_range_valid(window, backing_offset, guest_offset, size,
+                                    page)) {
     return false;
   }
 
@@ -218,9 +219,9 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
     return false;
   }
   window->maps[window->map_count++] = {guest_offset, size};
-  window->views[window->view_count++] = {guest_offset, size,
-                                         writable ? GuestWindowAccess::ReadWrite
-                                                  : GuestWindowAccess::Read};
+  guest_window_add_view(window, guest_offset, size,
+                        writable ? GuestWindowAccess::ReadWrite
+                                 : GuestWindowAccess::Read);
   return true;
 }
 
@@ -230,11 +231,7 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
     return false;
   }
   iz page = os_page_size();
-  if ((guest_offset % page) != 0 || (size % page) != 0) {
-    return false;
-  }
-  if ((iz)guest_offset + size > window->size ||
-      !guest_window_is_mapped(window, guest_offset, size)) {
+  if (!guest_window_protect_range_valid(window, guest_offset, size, page)) {
     return false;
   }
 
@@ -252,11 +249,11 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
 bool file_map(Str path, FileMap* out) {
   CHECK(out);
   *out = {};
-  if (path.len <= 0 || path.len >= 4096) {
+  if (path.len <= 0 || path.len >= PATH_BUFFER_CAPACITY) {
     return false;
   }
 
-  char buffer[4096];
+  char buffer[PATH_BUFFER_CAPACITY];
   mem_copy(buffer, path.data, path.len);
   buffer[path.len] = 0;
 
@@ -352,7 +349,7 @@ OsSocket os_socket_listen(char const* host, u16 port, u16* bound_port) {
 
   sockaddr_in address = socket_address(host, port);
   if (bind(listener, (sockaddr const*)&address, sizeof(address)) != 0 ||
-      listen(listener, 4) != 0) {
+      listen(listener, SOCKET_LISTEN_BACKLOG) != 0) {
     closesocket(listener);
     return OS_SOCKET_INVALID;
   }
@@ -382,6 +379,13 @@ OsSocket os_socket_connect(char const* host, u16 port) {
   return (OsSocket)(uintptr_t)socket_handle;
 }
 
+static timeval socket_timeout(u32 timeout_ms) {
+  timeval timeout = {};
+  timeout.tv_sec = (long)(timeout_ms / 1000);
+  timeout.tv_usec = (long)((timeout_ms % 1000) * 1000);
+  return timeout;
+}
+
 OsSocket os_socket_accept(OsSocket listener, u32 timeout_ms) {
   if (listener == OS_SOCKET_INVALID) {
     return OS_SOCKET_INVALID;
@@ -389,9 +393,7 @@ OsSocket os_socket_accept(OsSocket listener, u32 timeout_ms) {
   fd_set set;
   FD_ZERO(&set);
   FD_SET((SOCKET)listener, &set);
-  timeval timeout = {};
-  timeout.tv_sec = (long)(timeout_ms / 1000);
-  timeout.tv_usec = (long)((timeout_ms % 1000) * 1000);
+  timeval timeout = socket_timeout(timeout_ms);
   int ready = select(0, &set, nullptr, nullptr, &timeout);
   if (ready <= 0) {
     return OS_SOCKET_INVALID;
@@ -408,9 +410,7 @@ bool os_socket_wait_readable(OsSocket socket_handle, u32 timeout_ms) {
   fd_set set;
   FD_ZERO(&set);
   FD_SET((SOCKET)socket_handle, &set);
-  timeval timeout = {};
-  timeout.tv_sec = (long)(timeout_ms / 1000);
-  timeout.tv_usec = (long)((timeout_ms % 1000) * 1000);
+  timeval timeout = socket_timeout(timeout_ms);
   return select(0, &set, nullptr, nullptr, &timeout) > 0;
 }
 
@@ -436,9 +436,24 @@ void os_socket_close(OsSocket socket_handle) {
   }
 }
 
+static bool win32_wide_to_utf8(Arena* arena, wchar_t const* wide, Str* out) {
+  int bytes =
+      WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+  if (bytes <= 0) {
+    return false;
+  }
+  char* text = push_array(arena, char, (iz)bytes);
+  if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, bytes, nullptr,
+                           nullptr)) {
+    return false;
+  }
+  *out = {text, (iz)bytes - 1};
+  return true;
+}
+
 // Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
-  wchar_t buffer[4096];
+  wchar_t buffer[PATH_BUFFER_CAPACITY];
   DWORD written = GetModuleFileNameW(
       nullptr, buffer, (DWORD)(sizeof(buffer) / sizeof(buffer[0])));
   if (written == 0 || written >= sizeof(buffer) / sizeof(buffer[0])) {
@@ -449,20 +464,7 @@ bool os_executable_dir(Arena* arena, Str* out) {
     return false;
   }
   *slash = L'\0';
-
-  int bytes =
-      WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
-  if (bytes <= 0) {
-    return false;
-  }
-  char* text = push_array(arena, char, (iz)bytes);
-  if (!WideCharToMultiByte(CP_UTF8, 0, buffer, -1, text, bytes, nullptr,
-                           nullptr)) {
-    return false;
-  }
-  out->data = text;
-  out->len = (iz)bytes - 1;
-  return true;
+  return win32_wide_to_utf8(arena, buffer, out);
 }
 
 static bool win32_wide_path(Str path, wchar_t* out, iz capacity) {
@@ -479,10 +481,10 @@ static bool win32_wide_path(Str path, wchar_t* out, iz capacity) {
 }
 
 bool os_file_replace(Str from, Str to) {
-  wchar_t wide_from[4096];
-  wchar_t wide_to[4096];
-  if (!win32_wide_path(from, wide_from, 4096) ||
-      !win32_wide_path(to, wide_to, 4096)) {
+  wchar_t wide_from[PATH_BUFFER_CAPACITY];
+  wchar_t wide_to[PATH_BUFFER_CAPACITY];
+  if (!win32_wide_path(from, wide_from, PATH_BUFFER_CAPACITY) ||
+      !win32_wide_path(to, wide_to, PATH_BUFFER_CAPACITY)) {
     return false;
   }
   return MoveFileExW(wide_from, wide_to,
@@ -490,8 +492,8 @@ bool os_file_replace(Str from, Str to) {
 }
 
 bool os_file_size(Str path, u64* out) {
-  wchar_t wide[4096];
-  if (!out || !win32_wide_path(path, wide, 4096)) {
+  wchar_t wide[PATH_BUFFER_CAPACITY];
+  if (!out || !win32_wide_path(path, wide, PATH_BUFFER_CAPACITY)) {
     return false;
   }
   WIN32_FILE_ATTRIBUTE_DATA data;
@@ -510,6 +512,11 @@ static bool win32_skip_dir_entry(wchar_t const* name) {
          (name[0] == L'.' && name[1] == L'.' && name[2] == L'\0');
 }
 
+static bool win32_is_regular_entry(WIN32_FIND_DATAW const& data) {
+  return (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+         !win32_skip_dir_entry(data.cFileName);
+}
+
 bool os_list_files(Arena* arena, Str directory, Str** out_names,
                    u32* out_count) {
   if (!out_names || !out_count) {
@@ -521,22 +528,19 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     return false;
   }
 
-  wchar_t wide_dir[4096];
-  if (!win32_wide_path(directory, wide_dir, 4096)) {
+  wchar_t wide_dir[PATH_BUFFER_CAPACITY];
+  if (!win32_wide_path(directory, wide_dir, PATH_BUFFER_CAPACITY)) {
     return false;
   }
-  iz dir_len = 0;
-  while (wide_dir[dir_len] != L'\0') {
-    dir_len++;
-  }
+  iz dir_len = (iz)wcslen(wide_dir);
   if (dir_len > 0 &&
       (wide_dir[dir_len - 1] == L'\\' || wide_dir[dir_len - 1] == L'/')) {
     dir_len--;
   }
-  if (dir_len + 3 >= 4096) {
+  if (dir_len + 3 >= PATH_BUFFER_CAPACITY) {
     return false;
   }
-  wchar_t pattern[4096];
+  wchar_t pattern[PATH_BUFFER_CAPACITY];
   mem_copy(pattern, wide_dir, dir_len * (iz)sizeof(wchar_t));
   pattern[dir_len] = L'\\';
   pattern[dir_len + 1] = L'*';
@@ -552,8 +556,7 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
   u32 count = 0;
   bool ok = true;
   for (;;) {
-    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
-        !win32_skip_dir_entry(data.cFileName)) {
+    if (win32_is_regular_entry(data)) {
       count++;
     }
     if (!FindNextFileW(find, &data)) {
@@ -575,16 +578,10 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
   }
   u32 index = 0;
   for (;;) {
-    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
-        !win32_skip_dir_entry(data.cFileName) && index < count) {
-      int bytes = WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, nullptr,
-                                      0, nullptr, nullptr);
-      if (bytes > 0) {
-        char* text = push_array(arena, char, (iz)bytes);
-        if (WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, text, bytes,
-                                nullptr, nullptr)) {
-          names[index++] = {text, (iz)bytes - 1};
-        }
+    if (win32_is_regular_entry(data) && index < count) {
+      Str name;
+      if (win32_wide_to_utf8(arena, data.cFileName, &name)) {
+        names[index++] = name;
       }
     }
     if (!FindNextFileW(find, &data)) {

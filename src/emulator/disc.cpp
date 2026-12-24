@@ -32,8 +32,7 @@ bool disc_msf_to_lba(DiscMsf msf, u32* lba) {
   return true;
 }
 
-DiscMsf disc_lba_to_msf(u32 lba) {
-  u32 sectors = lba + DISC_LEAD_IN_SECTORS;
+static DiscMsf relative_msf(u32 sectors) {
   DiscMsf out{};
   out.frame = disc_to_bcd((u8)(sectors % 75u));
   sectors /= 75u;
@@ -41,6 +40,10 @@ DiscMsf disc_lba_to_msf(u32 lba) {
   sectors /= 60u;
   out.minute = disc_to_bcd((u8)sectors);
   return out;
+}
+
+DiscMsf disc_lba_to_msf(u32 lba) {
+  return relative_msf(lba + DISC_LEAD_IN_SECTORS);
 }
 
 // Cue parsing -------------------------------------------------------------
@@ -335,7 +338,6 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
       }
 
       DiscTrack* track = &disc->tracks[disc->track_count++];
-      mem_zero(track, (iz)sizeof(*track));
       track->number = (u8)number;
       track->mode = mode;
       track->file_index = (u8)file_index;
@@ -590,7 +592,6 @@ bool disc_load(Disc* disc, Str path, DiscRegion default_region, Str* error) {
   disc->file_count = 1;
 
   DiscTrack* track = &disc->tracks[disc->track_count++];
-  mem_zero(track, (iz)sizeof(*track));
   track->number = 1;
   track->mode = user_data_image ? DiscTrackMode::Mode1 : DiscTrackMode::Mode2;
   track->file_index = 0;
@@ -714,16 +715,6 @@ bool disc_read_sector(Disc const* disc, u32 lba, DiscSector* out) {
   return true;
 }
 
-static DiscMsf relative_msf(u32 sectors) {
-  DiscMsf out{};
-  out.frame = disc_to_bcd((u8)(sectors % 75u));
-  sectors /= 75u;
-  out.second = disc_to_bcd((u8)(sectors % 60u));
-  sectors /= 60u;
-  out.minute = disc_to_bcd((u8)sectors);
-  return out;
-}
-
 bool disc_position(Disc const* disc, u32 lba, DiscPosition* out) {
   DCHECK(disc);
   DCHECK(out);
@@ -754,7 +745,7 @@ bool disc_position(Disc const* disc, u32 lba, DiscPosition* out) {
 DiscRegion disc_detect_region(Disc const* disc, DiscRegion fallback) {
   CHECK(disc);
 
-  DiscSector sector{};
+  DiscSector sector;
   if (!disc_read_sector(disc, 4, &sector) || sector.mode == 0) {
     return fallback;
   }

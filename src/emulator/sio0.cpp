@@ -50,11 +50,8 @@ static void pad_finish(Pad* pad) {
 
 static void pad_commit_output(Sio0* sio0, u32 port, Pad* pad, u8 large,
                               bool small) {
-  PadOutput next = pad->output;
-  next.large = large;
-  next.small = small;
-  next.analog = pad->mode == PadMode::Analog;
-  next.mode_locked = pad_locked(pad);
+  PadOutput next{large, small, pad->mode == PadMode::Analog,
+                 pad_locked(pad)};
   if (pad_output_equal(next, pad->output)) {
     return;
   }
@@ -140,17 +137,21 @@ static void pad_latch_host(Sio0* sio0, u32 port, Pad* pad) {
   pad_sync_output(sio0, port, pad);
 }
 
+static void pad_fill_read_reply(Pad* pad) {
+  pad->reply_data[0] = (u8)(pad->state.buttons & 0xFF);
+  pad->reply_data[1] = (u8)(pad->state.buttons >> 8);
+  pad->reply_data[2] = pad->state.right_x;
+  pad->reply_data[3] = pad->state.right_y;
+  pad->reply_data[4] = pad->state.left_x;
+  pad->reply_data[5] = pad->state.left_y;
+}
+
 static void pad_prepare_config_reply(Pad* pad) {
   u8 mode_index = pad->mode == PadMode::Analog ? 1 : 0;
   mem_zero(pad->reply_data, (iz)sizeof(pad->reply_data));
   switch (pad->command) {
   case PAD_CMD_READ:
-    pad->reply_data[0] = (u8)(pad->state.buttons & 0xFF);
-    pad->reply_data[1] = (u8)(pad->state.buttons >> 8);
-    pad->reply_data[2] = pad->state.right_x;
-    pad->reply_data[3] = pad->state.right_y;
-    pad->reply_data[4] = pad->state.left_x;
-    pad->reply_data[5] = pad->state.left_y;
+    pad_fill_read_reply(pad);
     break;
   case PAD_CMD_QUERY_MODEL:
     pad->reply_data[0] = 0x01; // PSX analog pad (not DualShock 2)
@@ -377,12 +378,7 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
   // current mode's button/analog reply; 43h consumes its fourth byte as the
   // enter flag and has no motor parameters.
   if (pad->phase == 2) {
-    pad->reply_data[0] = (u8)(pad->state.buttons & 0xFF);
-    pad->reply_data[1] = (u8)(pad->state.buttons >> 8);
-    pad->reply_data[2] = pad->state.right_x;
-    pad->reply_data[3] = pad->state.right_y;
-    pad->reply_data[4] = pad->state.left_x;
-    pad->reply_data[5] = pad->state.left_y;
+    pad_fill_read_reply(pad);
     pad->phase = 3;
     pad->tx = pad->reply_data[0];
     pad->ack = true;

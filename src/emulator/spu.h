@@ -39,6 +39,21 @@
 //     shift and step rather than at the exact eighth-of-period positions.
 // `openspec/changes/spu-core/design.md` records the reasoning for each.
 
+// Decoded nibble base value for each block shift, ps1_docs/cdr/cdromformat.md,
+// Sample Data (BRR/SPU-ADPCM): ((s16)(nibble << 12)) >> shift. Shared with the
+// CD-ROM XA-ADPCM decoder for its equivalent signed-nibble scaling.
+struct SpuNibbleTable {
+  s16 values[16][16];
+  constexpr SpuNibbleTable() : values{} {
+    for (u32 shift = 0; shift < 16; shift++) {
+      for (u32 nibble = 0; nibble < 16; nibble++) {
+        values[shift][nibble] = (s16)(((s16)(nibble << 12)) >> shift);
+      }
+    }
+  }
+};
+inline constexpr SpuNibbleTable SPU_NIBBLE{};
+
 enum : u32 {
   SPU_BASE = 0x1F801C00,
   SPU_SIZE = 0x400,

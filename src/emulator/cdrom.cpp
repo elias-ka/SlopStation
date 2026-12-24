@@ -1,6 +1,7 @@
 #include "cdrom.h"
 
 #include "log.h"
+#include "spu.h"
 #include "str_format.h"
 
 // CD-ROM decoder host interface. Register banks and bit layouts follow
@@ -441,14 +442,13 @@ void cdrom_write(Cdrom* cdrom, u32 offset, u32 value, u32 width) {
 
 void cdrom_reset(Cdrom* cdrom) {
   DCHECK(cdrom);
-  Disc disc = cdrom->disc;
-  bool trace = cdrom->trace;
-  ConsoleRegion region = cdrom->region;
 
-  mem_zero(cdrom, (iz)sizeof(*cdrom));
-  cdrom->disc = disc;
+  // `disc` and `region` are configuration before `bank`; everything after
+  // `bank` is drive decoder state, except `trace` which is a host option.
+  bool const trace = cdrom->trace;
+  iz const state_offset = (iz)((u8*)&cdrom->bank - (u8*)cdrom);
+  mem_zero(&cdrom->bank, (iz)sizeof(*cdrom) - state_offset);
   cdrom->trace = trace;
-  cdrom->region = region;
   cdrom->stat = 0;
   cdrom->last_data_lba = 0xFFFFFFFFu;
   cdrom->atv[0] = 0x80;
@@ -457,11 +457,12 @@ void cdrom_reset(Cdrom* cdrom) {
 
 void cdrom_init(Cdrom* cdrom, Disc const* disc, ConsoleRegion region) {
   CHECK(cdrom);
-  mem_zero(cdrom, (iz)sizeof(*cdrom));
+  mem_zero(&cdrom->disc, (iz)sizeof(cdrom->disc));
   if (disc && disc->present) {
     cdrom->disc = *disc;
   }
   cdrom->region = region;
+  cdrom->trace = false;
   cdrom_reset(cdrom);
 }
 
@@ -684,7 +685,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     u32 lba = (cdrom->reading && cdrom->last_data_lba != 0xFFFFFFFFu)
                   ? cdrom->last_data_lba
                   : cdrom->position_lba;
-    DiscSector sector{};
+    DiscSector sector;
     if (!disc_read_sector(&cdrom->disc, lba, &sector) || sector.mode == 0) {
       cdrom_error(cdrom, cdrom->stat, 0x80);
       break;
@@ -1078,20 +1079,17 @@ static void xa_decode_block(Cdrom* cdrom, u8 const* portion, u32 block,
   if (shift_field > 12u) {
     shift_field = 9u;
   }
-  u32 const shift = 12u - shift_field;
   u32 const filter = (header >> 4) & 3u;
   s32 const f0 = XA_POS_TABLE[filter];
   s32 const f1 = XA_NEG_TABLE[filter];
+  s16 const* samples = SPU_NIBBLE.values[shift_field];
   s32 old = cdrom->xa_old[state];
   s32 older = cdrom->xa_older[state];
 
   for (u32 j = 0; j < 28; j++) {
     u8 const byte = portion[16 + block + j * 4];
-    s32 t = (s32)((byte >> (nibble * 4)) & 0x0Fu);
-    if (t >= 8) {
-      t -= 16;
-    }
-    s32 s = (t << shift) + ((old * f0 + older * f1 + 32) / 64);
+    s32 s = (s32)samples[(byte >> (nibble * 4)) & 0x0Fu] +
+            ((old * f0 + older * f1 + 32) / 64);
     if (s > 0x7FFF) {
       s = 0x7FFF;
     } else if (s < -0x8000) {
@@ -1214,7 +1212,7 @@ static void cdrom_deliver_sector(Cdrom* cdrom) {
     return;
   }
 
-  DiscSector sector{};
+  DiscSector sector;
   if (!disc_read_sector(&cdrom->disc, cdrom->position_lba, &sector)) {
     cdrom->reading = false;
     cdrom->stat_reading = 0;
@@ -1342,7 +1340,7 @@ static SLOP_FORCEINLINE void cdrom_cdda_step(Cdrom* cdrom, s16* left,
       cdrom_end_playback(cdrom);
       return;
     }
-    DiscSector sector{};
+    DiscSector sector;
     if (!disc_read_sector(&cdrom->disc, cdrom->position_lba, &sector) ||
         sector.mode != 0) {
       cdrom_end_playback(cdrom);

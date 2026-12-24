@@ -527,7 +527,19 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
 
   // VRAM and SPU RAM are zeroed by gpu_init/spu_init's reset below.
   u16* vram = push_array_no_zero(persistent, u16, GPU_VRAM_PIXELS);
-  u8* card_data = push_array(persistent, u8, MEMORY_CARD_SIZE * 2);
+  u32 card_count = 0;
+  for (u32 i = 0; i < 2; i++) {
+    if (config.card_present[i]) {
+      card_count++;
+    }
+  }
+  // Each present card is fully initialized by the load or format below, so
+  // only present cards need storage and do not need zeroing here.
+  u8* card_data = nullptr;
+  if (card_count != 0) {
+    card_data = push_array_no_zero(persistent, u8,
+                                   (iz)card_count * MEMORY_CARD_SIZE);
+  }
   u8* spu_ram = push_array_no_zero(persistent, u8, SPU_RAM_SIZE);
   u32* mdec_input = push_array(persistent, u32, MDEC_INPUT_WORDS);
   u8* mdec_output = push_array(persistent, u8, MDEC_OUTPUT_BYTES);
@@ -573,13 +585,14 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   machine->sio0.pad_input_ctx = config.pad_input_ctx;
   machine->sio0.pad_output = config.pad_output;
   machine->sio0.pad_output_ctx = config.pad_output_ctx;
+  u32 card_slot = 0;
   for (u32 i = 0; i < 2; i++) {
     Sio0Port* port = &machine->sio0.port[i];
     machine->card_path[i] = config.card_path[i];
     port->pad.present = config.pad_present[i];
     port->pad.state.buttons = PAD_BUTTONS_RELEASED;
     if (config.card_present[i]) {
-      port->card.data = card_data + (iz)i * MEMORY_CARD_SIZE;
+      port->card.data = card_data + (iz)(card_slot++) * MEMORY_CARD_SIZE;
       port->card.flag = 0x08;
       bool loaded = false;
       if (config.card_path[i].len > 0) {
@@ -838,7 +851,7 @@ static void sync_sio_irqs(Machine* machine) {
   if (machine->sio0.irq) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_CONTROLLER);
   }
-  if (machine->sio1.irq && sio1_step(&machine->sio1, 0)) {
+  if (machine->sio1.irq) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_SIO);
   }
 }
@@ -1151,7 +1164,7 @@ u32 machine_step(Machine* machine) {
       sio0_step(&machine->sio0, cycles)) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_CONTROLLER);
   }
-  if (machine->sio1.irq && sio1_step(&machine->sio1, cycles)) {
+  if (machine->sio1.irq) {
     interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_SIO);
   }
   if (machine->dma.delay_active || machine->dma.mdec_wait_active ||

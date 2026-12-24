@@ -239,11 +239,6 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     card->phase = CARD_PHASE_IDLE;
     break;
 
-  case CARD_PHASE_READ_END:
-    card->tx = 0xFF;
-    card->ack = false;
-    break;
-
   case CARD_PHASE_WRITE_ID1:
     card->phase = CARD_PHASE_WRITE_ID2;
     card->tx = 0x5D;
@@ -315,11 +310,6 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     card->tx = card->end;
     card->ack = true;
     card->phase = CARD_PHASE_IDLE;
-    break;
-
-  case CARD_PHASE_WRITE_END:
-    card->tx = 0xFF;
-    card->ack = false;
     break;
 
   case CARD_PHASE_ID:

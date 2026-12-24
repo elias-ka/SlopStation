@@ -3,7 +3,6 @@
 #include "cpu.h"
 
 enum : u32 {
-  INTERRUPTS_STAT_OFFSET = 0x0,
   INTERRUPTS_MASK_OFFSET = 0x4,
 };
 
@@ -49,6 +48,10 @@ void interrupts_raise(Interrupts* interrupts, u32 source) {
       (interrupts->status | (1u << source)) & INTERRUPTS_SOURCE_MASK;
 }
 
+static u32 interrupt_line(Interrupts const* interrupts) {
+  return (interrupts->status & interrupts->mask) != 0 ? CAUSE_IP2 : 0u;
+}
+
 void interrupts_update_cpu(Interrupts* interrupts, Cpu* cpu) {
   DCHECK(interrupts);
   DCHECK(cpu);
@@ -61,7 +64,7 @@ void interrupts_update_cpu(Interrupts* interrupts, Cpu* cpu) {
   // unchanged line is the common case; the scheduled path calls it at
   // device-service boundaries. Both return without touching CAUSE when the
   // live line is unchanged.
-  u32 line = (interrupts->status & interrupts->mask) != 0 ? CAUSE_IP2 : 0u;
+  u32 line = interrupt_line(interrupts);
   if (interrupts->cpu_line == line) {
     return;
   }

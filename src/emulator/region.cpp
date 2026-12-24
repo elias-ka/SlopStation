@@ -10,17 +10,21 @@ ConsoleRegion region_from_exe(Str exe_data, ConsoleRegion fallback) {
   // The documented PS-X EXE marker starts at offset 4Ch with one of these
   // exact case-sensitive strings. ps1_docs/cdr/cdromfileformats/executables.md
   Str marker{exe_data.data + MARKER_OFFSET, HEADER_SIZE - MARKER_OFFSET};
-  if (str_starts_with(
-          marker, "Sony Computer Entertainment Inc. for North America area")) {
-    return ConsoleRegion::America;
-  }
-  if (str_starts_with(
-          marker, "Sony Computer Entertainment Inc. for Japan area")) {
-    return ConsoleRegion::Japan;
-  }
-  if (str_starts_with(
-          marker, "Sony Computer Entertainment Inc. for Europe area")) {
-    return ConsoleRegion::Europe;
+  struct RegionMarker {
+    Str prefix;
+    ConsoleRegion region;
+  };
+  static constexpr RegionMarker REGION_MARKERS[] = {
+      {"Sony Computer Entertainment Inc. for North America area",
+       ConsoleRegion::America},
+      {"Sony Computer Entertainment Inc. for Japan area", ConsoleRegion::Japan},
+      {"Sony Computer Entertainment Inc. for Europe area",
+       ConsoleRegion::Europe},
+  };
+  for (RegionMarker const& entry : REGION_MARKERS) {
+    if (str_starts_with(marker, entry.prefix)) {
+      return entry.region;
+    }
   }
   return fallback;
 }

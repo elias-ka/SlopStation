@@ -15,22 +15,28 @@ static constexpr u8 SHELL_LAUNCH_PATTERN[32] = {
 };
 
 static constexpr u8 SHELL_LAUNCH_MASK[32] = {
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
-    0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
-    0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00,
+    0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF,
 };
+
+static_assert(sizeof(SHELL_LAUNCH_MASK) == sizeof(SHELL_LAUNCH_PATTERN),
+              "shell launch pattern and mask must pair up");
+static constexpr iz SHELL_LAUNCH_PATTERN_SIZE =
+    (iz)sizeof(SHELL_LAUNCH_PATTERN);
 
 // lui at, 0x1F80; lui t2, 0x0300; sw t2, 0x1814(at) (GP1(03h)=0 display
 // enable); jr ra; nop.
 static constexpr u8 SHELL_RETURN_STUB[FAST_BOOT_STUB_SIZE] = {
-    0x80, 0x1F, 0x01, 0x3C, 0x00, 0x03, 0x0A, 0x3C,
-    0x14, 0x18, 0x2A, 0xAC, 0x08, 0x00, 0xE0, 0x03,
-    0x00, 0x00, 0x00, 0x00,
+    0x80, 0x1F, 0x01, 0x3C, 0x00, 0x03, 0x0A, 0x3C, 0x14, 0x18,
+    0x2A, 0xAC, 0x08, 0x00, 0xE0, 0x03, 0x00, 0x00, 0x00, 0x00,
 };
 
+static_assert((iz)sizeof(SHELL_RETURN_STUB) == FAST_BOOT_STUB_SIZE,
+              "fast-boot stub size mismatch");
+
 static bool shell_launch_at(u8 const* p) {
-  for (iz i = 0; i < (iz)sizeof(SHELL_LAUNCH_PATTERN); i++) {
+  for (iz i = 0; i < SHELL_LAUNCH_PATTERN_SIZE; i++) {
     if ((p[i] & SHELL_LAUNCH_MASK[i]) !=
         (SHELL_LAUNCH_PATTERN[i] & SHELL_LAUNCH_MASK[i])) {
       return false;
@@ -40,10 +46,10 @@ static bool shell_launch_at(u8 const* p) {
 }
 
 bool fast_boot_find_shell_routine(u8 const* bios, iz len, iz* offset) {
-  if (!bios || len < (iz)sizeof(SHELL_LAUNCH_PATTERN)) {
+  if (!bios || len < SHELL_LAUNCH_PATTERN_SIZE) {
     return false;
   }
-  iz const last = len - (iz)sizeof(SHELL_LAUNCH_PATTERN);
+  iz const last = len - SHELL_LAUNCH_PATTERN_SIZE;
   for (iz i = 0; i <= last; i++) {
     if (shell_launch_at(bios + i)) {
       if (offset) {
@@ -58,6 +64,6 @@ bool fast_boot_find_shell_routine(u8 const* bios, iz len, iz* offset) {
 void fast_boot_patch_stub(u8* bios, iz len, iz offset) {
   CHECK(bios);
   CHECK(offset >= 0);
-  CHECK(offset + (iz)sizeof(SHELL_RETURN_STUB) <= len);
-  mem_copy(bios + offset, SHELL_RETURN_STUB, sizeof(SHELL_RETURN_STUB));
+  CHECK(offset + (iz)FAST_BOOT_STUB_SIZE <= len);
+  mem_copy(bios + offset, SHELL_RETURN_STUB, (iz)FAST_BOOT_STUB_SIZE);
 }

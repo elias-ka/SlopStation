@@ -43,12 +43,25 @@ constexpr u32 GTE_FLAG_SZ3 = 0x00040000u;
 constexpr u32 GTE_FLAG_DIVIDE = 0x00020000u;
 constexpr u32 GTE_FLAG_MAC0_POS = 0x00010000u;
 constexpr u32 GTE_FLAG_MAC0_NEG = 0x00008000u;
+constexpr u32 GTE_FLAG_SXY1 = 0x00004000u;
 constexpr u32 GTE_FLAG_IR0 = 0x00001000u;
 constexpr u32 GTE_FLAG_ERROR = 0x80000000u;
+constexpr u32 GTE_FLAG_WRITABLE = 0x7FFFF000u;
+constexpr u32 GTE_FLAG_ERROR_SOURCES = 0x7F87E000u;
 constexpr s64 GTE_MAC_MAX = 0x7FFFFFFFFFFll;
 constexpr s64 GTE_MAC_MIN = -0x80000000000ll;
 constexpr s64 GTE_MAC0_MAX = 0x7FFFFFFFll;
 constexpr s64 GTE_MAC0_MIN = -0x80000000ll;
+constexpr s32 GTE_IR_MIN = -0x8000;
+constexpr s32 GTE_IR_MAX = 0x7FFF;
+constexpr s32 GTE_IR0_MAX = 0x1000;
+constexpr s64 GTE_SXY_MIN = -0x400;
+constexpr s64 GTE_SXY_MAX = 0x3FF;
+constexpr s32 GTE_SZ3_MAX = 0xFFFF;
+constexpr s32 GTE_RGB_MAX = 0xFF;
+constexpr s32 GTE_IRGB_MAX = 0x1F;
+constexpr u32 GTE_REG_MAC0 = 24;
+constexpr u32 GTE_REG_MAC3 = 27;
 
 struct GteVec3 {
   s64 x;
@@ -111,11 +124,7 @@ static inline void clamp_mac0_flag(u32* flag, s64 value) {
 
 static inline s64 clamp_mac0(Gte* gte, s64 value) {
   gte->s_mac0 = value;
-  if (value < GTE_MAC0_MIN) {
-    gte->flag_mac0_underflow = 1;
-  } else if (value > GTE_MAC0_MAX) {
-    gte->flag_mac0_overflow = 1;
-  }
+  clamp_mac0_flag(&gte->flag, value);
   return value;
 }
 
@@ -128,10 +137,11 @@ static inline s32 clamp_mac(Gte* gte, u32 index, s64 value) {
 }
 
 static inline s32 clamp_ir(Gte* gte, u32 index, s32 value, s32 lm) {
-  s32 minimum = lm ? 0 : -0x8000;
-  s32 clamped = value < minimum ? minimum : (value > 0x7FFF ? 0x7FFF : value);
+  s32 minimum = lm ? 0 : GTE_IR_MIN;
+  s32 clamped =
+      value < minimum ? minimum : (value > GTE_IR_MAX ? GTE_IR_MAX : value);
   if (clamped != value) [[unlikely]] {
-    gte->flag |= 0x1000000u >> (index - 1);
+    gte->flag |= GTE_FLAG_IR1 >> (index - 1);
   }
   return clamped;
 }
@@ -141,16 +151,16 @@ static inline s32 clamp_ir(Gte* gte, u32 index, s32 value, s32 lm) {
 static inline s32 clamp_ir3(Gte* gte, s64 value) {
   s32 value_sf = (s32)(value >> gte->sf);
   s32 value_12 = (s32)(value >> 12);
-  s32 minimum = gte->lm ? 0 : -0x8000;
+  s32 minimum = gte->lm ? 0 : GTE_IR_MIN;
 
-  if (value_12 < -0x8000 || value_12 > 0x7FFF) {
+  if (value_12 < GTE_IR_MIN || value_12 > GTE_IR_MAX) {
     gte->flag_ir3_overflow = 1;
   }
   if (value_sf < minimum) {
     return minimum;
   }
-  if (value_sf > 0x7FFF) {
-    return 0x7FFF;
+  if (value_sf > GTE_IR_MAX) {
+    return GTE_IR_MAX;
   }
   return value_sf;
 }
@@ -160,43 +170,31 @@ static inline s32 clamp_ir0_flag(u32* flag, s32 value) {
     *flag |= GTE_FLAG_IR0;
     return 0;
   }
-  if (value > 0x1000) {
+  if (value > GTE_IR0_MAX) {
     *flag |= GTE_FLAG_IR0;
-    return 0x1000;
+    return GTE_IR0_MAX;
   }
   return value;
 }
 
 static inline s32 clamp_ir0(Gte* gte, s32 value) {
-  if (value < 0) {
-    gte->flag_ir0_overflow = 1;
-    return 0;
-  }
-  if (value > 0x1000) {
-    gte->flag_ir0_overflow = 1;
-    return 0x1000;
-  }
-  return value;
+  return clamp_ir0_flag(&gte->flag, value);
 }
 
 static inline s32 clamp_sxy_flag(u32* flag, u32 index, s64 value) {
-  if (value < -0x400) {
-    *flag |= 0x4000u >> (index - 1);
-    return -0x400;
+  if (value < GTE_SXY_MIN) {
+    *flag |= GTE_FLAG_SXY1 >> (index - 1);
+    return (s32)GTE_SXY_MIN;
   }
-  if (value > 0x3FF) {
-    *flag |= 0x4000u >> (index - 1);
-    return 0x3FF;
+  if (value > GTE_SXY_MAX) {
+    *flag |= GTE_FLAG_SXY1 >> (index - 1);
+    return (s32)GTE_SXY_MAX;
   }
   return (s32)value;
 }
 
 static inline s32 clamp_sxy(Gte* gte, u32 index, s64 value) {
-  s32 clamped = value < -0x400 ? -0x400 : (value > 0x3FF ? 0x3FF : (s32)value);
-  if ((s64)clamped != value) [[unlikely]] {
-    gte->flag |= 0x4000u >> (index - 1);
-  }
-  return clamped;
+  return clamp_sxy_flag(&gte->flag, index, value);
 }
 
 static inline s32 clamp_sz3(Gte* gte, s32 value) {
@@ -204,9 +202,9 @@ static inline s32 clamp_sz3(Gte* gte, s32 value) {
     gte->flag_sz3_overflow = 1;
     return 0;
   }
-  if (value > 0xFFFF) {
+  if (value > GTE_SZ3_MAX) {
     gte->flag_sz3_overflow = 1;
-    return 0xFFFF;
+    return GTE_SZ3_MAX;
   }
   return value;
 }
@@ -216,15 +214,22 @@ static inline u8 clamp_rgb_flag(u32* flag, u32 index, s32 value) {
     *flag |= GTE_FLAG_COLOR_R >> (index - 1);
     return 0;
   }
-  if (value > 0xFF) {
+  if (value > GTE_RGB_MAX) {
     *flag |= GTE_FLAG_COLOR_R >> (index - 1);
-    return 0xFF;
+    return (u8)GTE_RGB_MAX;
   }
   return (u8)value;
 }
 
-static inline u8 clamp_rgb(Gte* gte, u32 index, s32 value) {
-  return clamp_rgb_flag(&gte->flag, index, value);
+static inline s64 gte_accumulate_mac(Gte* gte, u32 index, s64 accumulator,
+                                     s16 coefficient, s64 value) {
+  return check_mac(gte, index, accumulator + (s64)coefficient * value);
+}
+
+static inline void gte_update_ir(Gte* gte) {
+  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
+  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
+  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
 }
 
 // Unsigned Newton-Raphson division used by RTPS/RTPT. The result is saturated
@@ -254,14 +259,7 @@ static inline u32 gte_divide(Gte* gte, u32 h, u32 sz3) {
 }
 
 static inline void gte_sxy_shift(Gte* gte) {
-  gte->sxy[0][0] = gte->sxy[1][0];
-  gte->sxy[0][1] = gte->sxy[1][1];
-  gte->sxy[1][0] = gte->sxy[2][0];
-  gte->sxy[1][1] = gte->sxy[2][1];
-}
-
-static inline u32 sxy_read(Gte const* gte, u32 index) {
-  return (u32)(u16)gte->sxy[index][0] | ((u32)(u16)gte->sxy[index][1] << 16);
+  mem_move(&gte->sxy[0][0], &gte->sxy[1][0], 2 * 2 * (iz)sizeof(s16));
 }
 
 static inline void sxy_write(Gte* gte, u32 index, u32 value) {
@@ -269,25 +267,20 @@ static inline void sxy_write(Gte* gte, u32 index, u32 value) {
   gte->sxy[index][1] = (s16)(value >> 16);
 }
 
+static inline s32 clamp_irgb_channel(s32 value) {
+  if (value < 0) {
+    return 0;
+  }
+  if (value > GTE_IRGB_MAX) {
+    return GTE_IRGB_MAX;
+  }
+  return value;
+}
+
 static inline u32 irgb_value(Gte* gte) {
-  s32 r = gte->ir[1] >> 7;
-  s32 g = gte->ir[2] >> 7;
-  s32 b = gte->ir[3] >> 7;
-  if (r < 0) {
-    r = 0;
-  } else if (r > 0x1F) {
-    r = 0x1F;
-  }
-  if (g < 0) {
-    g = 0;
-  } else if (g > 0x1F) {
-    g = 0x1F;
-  }
-  if (b < 0) {
-    b = 0;
-  } else if (b > 0x1F) {
-    b = 0x1F;
-  }
+  s32 r = clamp_irgb_channel(gte->ir[1] >> 7);
+  s32 g = clamp_irgb_channel(gte->ir[2] >> 7);
+  s32 b = clamp_irgb_channel(gte->ir[3] >> 7);
   gte->irgb = (u16)((u32)r | ((u32)g << 5) | ((u32)b << 10));
   return gte->irgb;
 }
@@ -304,7 +297,7 @@ static void gte_write_color_fifo(Gte* gte) {
 }
 
 // [MAC1,MAC2,MAC3] = (LLM * V) SAR (sf*12)
-static GteVec3 gte_apply_light(Gte* gte, u32 vector) {
+static void gte_apply_light(Gte* gte, u32 vector) {
   s64 vx = gte->v[vector].x;
   s64 vy = gte->v[vector].y;
   s64 vz = gte->v[vector].z;
@@ -323,46 +316,40 @@ static GteVec3 gte_apply_light(Gte* gte, u32 vector) {
   gte->mac[1] = clamp_mac(gte, 1, mac.x);
   gte->mac[2] = clamp_mac(gte, 2, mac.y);
   gte->mac[3] = clamp_mac(gte, 3, mac.z);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
-  return mac;
+  gte_update_ir(gte);
 }
 
 // [MAC1,MAC2,MAC3] = (BK*1000h + LCM*IR) SAR (sf*12)
-static GteVec3 gte_apply_color_matrix(Gte* gte) {
+static void gte_apply_color_matrix(Gte* gte) {
   GteVec3 mac;
   mac.x = (s64)gte->bk[0] << 12;
   mac.x =
-      check_mac(gte, 1, mac.x + (s64)matrix_element(gte->lr, 0) * gte->ir[1]);
+      gte_accumulate_mac(gte, 1, mac.x, matrix_element(gte->lr, 0), gte->ir[1]);
   mac.x =
-      check_mac(gte, 1, mac.x + (s64)matrix_element(gte->lr, 1) * gte->ir[2]);
+      gte_accumulate_mac(gte, 1, mac.x, matrix_element(gte->lr, 1), gte->ir[2]);
   mac.x =
-      check_mac(gte, 1, mac.x + (s64)matrix_element(gte->lr, 2) * gte->ir[3]);
+      gte_accumulate_mac(gte, 1, mac.x, matrix_element(gte->lr, 2), gte->ir[3]);
 
   mac.y = (s64)gte->bk[1] << 12;
   mac.y =
-      check_mac(gte, 2, mac.y + (s64)matrix_element(gte->lr, 3) * gte->ir[1]);
+      gte_accumulate_mac(gte, 2, mac.y, matrix_element(gte->lr, 3), gte->ir[1]);
   mac.y =
-      check_mac(gte, 2, mac.y + (s64)matrix_element(gte->lr, 4) * gte->ir[2]);
+      gte_accumulate_mac(gte, 2, mac.y, matrix_element(gte->lr, 4), gte->ir[2]);
   mac.y =
-      check_mac(gte, 2, mac.y + (s64)matrix_element(gte->lr, 5) * gte->ir[3]);
+      gte_accumulate_mac(gte, 2, mac.y, matrix_element(gte->lr, 5), gte->ir[3]);
 
   mac.z = (s64)gte->bk[2] << 12;
   mac.z =
-      check_mac(gte, 3, mac.z + (s64)matrix_element(gte->lr, 6) * gte->ir[1]);
+      gte_accumulate_mac(gte, 3, mac.z, matrix_element(gte->lr, 6), gte->ir[1]);
   mac.z =
-      check_mac(gte, 3, mac.z + (s64)matrix_element(gte->lr, 7) * gte->ir[2]);
+      gte_accumulate_mac(gte, 3, mac.z, matrix_element(gte->lr, 7), gte->ir[2]);
   mac.z =
-      check_mac(gte, 3, mac.z + (s64)matrix_element(gte->lr, 8) * gte->ir[3]);
+      gte_accumulate_mac(gte, 3, mac.z, matrix_element(gte->lr, 8), gte->ir[3]);
 
   gte->mac[1] = clamp_mac(gte, 1, mac.x);
   gte->mac[2] = clamp_mac(gte, 2, mac.y);
   gte->mac[3] = clamp_mac(gte, 3, mac.z);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
-  return mac;
+  gte_update_ir(gte);
 }
 
 // [MAC1,MAC2,MAC3] = [R*IR1,G*IR2,B*IR3] SHL 4
@@ -394,44 +381,17 @@ static void gte_apply_depth_cue(Gte* gte, GteVec3 mac) {
   gte->mac[1] = clamp_mac(gte, 1, mac.x + (s64)gte->ir[0] * ir1);
   gte->mac[2] = clamp_mac(gte, 2, mac.y + (s64)gte->ir[0] * ir2);
   gte->mac[3] = clamp_mac(gte, 3, mac.z + (s64)gte->ir[0] * ir3);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
-static void gte_rtp(Gte* gte, u32 vector, bool depth_cue) {
-  s64 vx = gte->v[vector].x;
-  s64 vy = gte->v[vector].y;
-  s64 vz = gte->v[vector].z;
-
-  s64 m1 = (s64)gte->tr[0] << 12;
-  m1 = check_mac(gte, 1, m1 + (s64)matrix_element(gte->rt, 0) * vx);
-  m1 = check_mac(gte, 1, m1 + (s64)matrix_element(gte->rt, 1) * vy);
-  m1 = check_mac(gte, 1, m1 + (s64)matrix_element(gte->rt, 2) * vz);
-
-  s64 m2 = (s64)gte->tr[1] << 12;
-  m2 = check_mac(gte, 2, m2 + (s64)matrix_element(gte->rt, 3) * vx);
-  m2 = check_mac(gte, 2, m2 + (s64)matrix_element(gte->rt, 4) * vy);
-  m2 = check_mac(gte, 2, m2 + (s64)matrix_element(gte->rt, 5) * vz);
-
-  s64 m3 = (s64)gte->tr[2] << 12;
-  m3 = check_mac(gte, 3, m3 + (s64)matrix_element(gte->rt, 6) * vx);
-  m3 = check_mac(gte, 3, m3 + (s64)matrix_element(gte->rt, 7) * vy);
-  m3 = check_mac(gte, 3, m3 + (s64)matrix_element(gte->rt, 8) * vz);
-
-  gte->mac[1] = clamp_mac(gte, 1, m1);
-  gte->mac[2] = clamp_mac(gte, 2, m2);
-  gte->mac[3] = clamp_mac(gte, 3, m3);
-
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir3(gte, gte->s_mac3);
-
+static void gte_update_sz(Gte* gte, s64 mac3) {
   gte->sz[0] = gte->sz[1];
   gte->sz[1] = gte->sz[2];
   gte->sz[2] = gte->sz[3];
-  gte->sz[3] = (u16)clamp_sz3(gte, (s32)(gte->s_mac3 >> 12));
+  gte->sz[3] = (u16)clamp_sz3(gte, (s32)(mac3 >> 12));
+}
 
+static void gte_project(Gte* gte, bool depth_cue) {
   u32 div = gte_divide(gte, gte->h & 0xFFFFu, gte->sz[3]);
   gte_sxy_shift(gte);
   gte->sxy[2][0] = (s16)clamp_sxy(
@@ -448,6 +408,38 @@ static void gte_rtp(Gte* gte, u32 vector, bool depth_cue) {
     gte->mac[0] = (s32)mac0;
     gte->ir[0] = (s16)clamp_ir0(gte, (s32)(mac0 >> 12));
   }
+}
+
+static void gte_rtp(Gte* gte, u32 vector, bool depth_cue) {
+  s64 vx = gte->v[vector].x;
+  s64 vy = gte->v[vector].y;
+  s64 vz = gte->v[vector].z;
+
+  s64 m1 = (s64)gte->tr[0] << 12;
+  m1 = gte_accumulate_mac(gte, 1, m1, matrix_element(gte->rt, 0), vx);
+  m1 = gte_accumulate_mac(gte, 1, m1, matrix_element(gte->rt, 1), vy);
+  m1 = gte_accumulate_mac(gte, 1, m1, matrix_element(gte->rt, 2), vz);
+
+  s64 m2 = (s64)gte->tr[1] << 12;
+  m2 = gte_accumulate_mac(gte, 2, m2, matrix_element(gte->rt, 3), vx);
+  m2 = gte_accumulate_mac(gte, 2, m2, matrix_element(gte->rt, 4), vy);
+  m2 = gte_accumulate_mac(gte, 2, m2, matrix_element(gte->rt, 5), vz);
+
+  s64 m3 = (s64)gte->tr[2] << 12;
+  m3 = gte_accumulate_mac(gte, 3, m3, matrix_element(gte->rt, 6), vx);
+  m3 = gte_accumulate_mac(gte, 3, m3, matrix_element(gte->rt, 7), vy);
+  m3 = gte_accumulate_mac(gte, 3, m3, matrix_element(gte->rt, 8), vz);
+
+  gte->mac[1] = clamp_mac(gte, 1, m1);
+  gte->mac[2] = clamp_mac(gte, 2, m2);
+  gte->mac[3] = clamp_mac(gte, 3, m3);
+
+  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
+  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
+  gte->ir[3] = (s16)clamp_ir3(gte, gte->s_mac3);
+
+  gte_update_sz(gte, gte->s_mac3);
+  gte_project(gte, depth_cue);
 }
 
 static inline __m128i gte_clamp_epi32(__m128i value, __m128i minimum,
@@ -542,7 +534,7 @@ static bool gte_rtpt_fast(Gte* gte) {
       }
     } else {
       bool ir3_saturated = false;
-      (void)gte_clamp_epi32(raw2_sar12, _mm_set1_epi32(-0x8000), ir_max,
+      (void)gte_clamp_epi32(raw2_sar12, _mm_set1_epi32(GTE_IR_MIN), ir_max,
                             &ir3_saturated);
       if (ir3_saturated) {
         flag |= GTE_FLAG_IR3;
@@ -553,7 +545,7 @@ static bool gte_rtpt_fast(Gte* gte) {
   __m128i szv;
   bool sz_saturated = false;
   szv = gte_clamp_epi32(raw2_sar12, _mm_setzero_si128(),
-                        _mm_set1_epi32(0xFFFF), &sz_saturated);
+                        _mm_set1_epi32(GTE_SZ3_MAX), &sz_saturated);
   if (sz_saturated) {
     flag |= GTE_FLAG_SZ3;
   }
@@ -661,25 +653,8 @@ static bool gte_rtps_fast(Gte* gte) {
   gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
   gte->ir[3] = (s16)clamp_ir3(gte, m3);
 
-  gte->sz[0] = gte->sz[1];
-  gte->sz[1] = gte->sz[2];
-  gte->sz[2] = gte->sz[3];
-  gte->sz[3] = (u16)clamp_sz3(gte, (s32)(m3 >> 12));
-
-  u32 div = gte_divide(gte, gte->h & 0xFFFFu, gte->sz[3]);
-  gte_sxy_shift(gte);
-  gte->sxy[2][0] = (s16)clamp_sxy(
-      gte, 1,
-      clamp_mac0(gte, (s64)(s32)gte->ofx + (s64)gte->ir[1] * (s64)(s32)div) >>
-          16);
-  gte->sxy[2][1] = (s16)clamp_sxy(
-      gte, 2,
-      clamp_mac0(gte, (s64)(s32)gte->ofy + (s64)gte->ir[2] * (s64)(s32)div) >>
-          16);
-
-  s64 mac0 = clamp_mac0(gte, (s64)gte->dqb + (s64)gte->dqa * (s64)(s32)div);
-  gte->mac[0] = (s32)mac0;
-  gte->ir[0] = (s16)clamp_ir0(gte, (s32)(mac0 >> 12));
+  gte_update_sz(gte, m3);
+  gte_project(gte, true);
   return true;
 }
 
@@ -698,10 +673,7 @@ static void gte_op(Gte* gte) {
   gte->mac[1] = clamp_mac(gte, 1, rt22 * gte->ir[3] - rt33 * gte->ir[2]);
   gte->mac[2] = clamp_mac(gte, 2, rt33 * gte->ir[1] - rt11 * gte->ir[3]);
   gte->mac[3] = clamp_mac(gte, 3, rt11 * gte->ir[2] - rt22 * gte->ir[1]);
-
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
 static void gte_mvmva(Gte* gte) {
@@ -773,77 +745,71 @@ static void gte_mvmva(Gte* gte) {
   if (far_color) {
     // The far-color translation is not added correctly by the hardware,
     // but the overflow flags still reflect the full operation.
-    m1 = check_mac(gte, 1, (s64)mx[1] * vy);
-    m2 = check_mac(gte, 2, (s64)mx[4] * vy);
-    m3 = check_mac(gte, 3, (s64)mx[7] * vy);
-    m1 = check_mac(gte, 1, m1 + (s64)mx[2] * vz);
-    m2 = check_mac(gte, 2, m2 + (s64)mx[5] * vz);
-    m3 = check_mac(gte, 3, m3 + (s64)mx[8] * vz);
+    m1 = gte_accumulate_mac(gte, 1, 0, mx[1], vy);
+    m2 = gte_accumulate_mac(gte, 2, 0, mx[4], vy);
+    m3 = gte_accumulate_mac(gte, 3, 0, mx[7], vy);
+    m1 = gte_accumulate_mac(gte, 1, m1, mx[2], vz);
+    m2 = gte_accumulate_mac(gte, 2, m2, mx[5], vz);
+    m3 = gte_accumulate_mac(gte, 3, m3, mx[8], vz);
 
     (void)clamp_ir(gte, 1, clamp_mac(gte, 1, (tx << 12) + (s64)mx[0] * vx), 0);
     (void)clamp_ir(gte, 2, clamp_mac(gte, 2, (ty << 12) + (s64)mx[3] * vx), 0);
     (void)clamp_ir(gte, 3, clamp_mac(gte, 3, (tz << 12) + (s64)mx[6] * vx), 0);
   } else {
-    m1 = check_mac(gte, 1, (tx << 12) + (s64)mx[0] * vx);
-    m1 = check_mac(gte, 1, m1 + (s64)mx[1] * vy);
-    m1 = check_mac(gte, 1, m1 + (s64)mx[2] * vz);
+    m1 = gte_accumulate_mac(gte, 1, tx << 12, mx[0], vx);
+    m1 = gte_accumulate_mac(gte, 1, m1, mx[1], vy);
+    m1 = gte_accumulate_mac(gte, 1, m1, mx[2], vz);
 
-    m2 = check_mac(gte, 2, (ty << 12) + (s64)mx[3] * vx);
-    m2 = check_mac(gte, 2, m2 + (s64)mx[4] * vy);
-    m2 = check_mac(gte, 2, m2 + (s64)mx[5] * vz);
+    m2 = gte_accumulate_mac(gte, 2, ty << 12, mx[3], vx);
+    m2 = gte_accumulate_mac(gte, 2, m2, mx[4], vy);
+    m2 = gte_accumulate_mac(gte, 2, m2, mx[5], vz);
 
-    m3 = check_mac(gte, 3, (tz << 12) + (s64)mx[6] * vx);
-    m3 = check_mac(gte, 3, m3 + (s64)mx[7] * vy);
-    m3 = check_mac(gte, 3, m3 + (s64)mx[8] * vz);
+    m3 = gte_accumulate_mac(gte, 3, tz << 12, mx[6], vx);
+    m3 = gte_accumulate_mac(gte, 3, m3, mx[7], vy);
+    m3 = gte_accumulate_mac(gte, 3, m3, mx[8], vz);
   }
 
   gte->mac[1] = clamp_mac(gte, 1, m1);
   gte->mac[2] = clamp_mac(gte, 2, m2);
   gte->mac[3] = clamp_mac(gte, 3, m3);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
 static void gte_ncs(Gte* gte) {
-  (void)gte_apply_light(gte, 0);
-  (void)gte_apply_color_matrix(gte);
+  gte_apply_light(gte, 0);
+  gte_apply_color_matrix(gte);
   gte_write_color_fifo(gte);
 }
 
 static void gte_nct(Gte* gte) {
   for (u32 vector = 0; vector < 3; vector++) {
-    (void)gte_apply_light(gte, vector);
-    (void)gte_apply_color_matrix(gte);
+    gte_apply_light(gte, vector);
+    gte_apply_color_matrix(gte);
     gte_write_color_fifo(gte);
   }
 }
 
 static void gte_nccs(Gte* gte) {
-  (void)gte_apply_light(gte, 0);
-  (void)gte_apply_color_matrix(gte);
+  gte_apply_light(gte, 0);
+  gte_apply_color_matrix(gte);
   (void)gte_apply_primary(gte);
   gte_write_color_fifo(gte);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
 static void gte_ncct(Gte* gte) {
   for (u32 vector = 0; vector < 3; vector++) {
-    (void)gte_apply_light(gte, vector);
-    (void)gte_apply_color_matrix(gte);
+    gte_apply_light(gte, vector);
+    gte_apply_color_matrix(gte);
     (void)gte_apply_primary(gte);
     gte_write_color_fifo(gte);
-    gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-    gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-    gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+    gte_update_ir(gte);
   }
 }
 
 static void gte_ncds(Gte* gte) {
-  (void)gte_apply_light(gte, 0);
-  (void)gte_apply_color_matrix(gte);
+  gte_apply_light(gte, 0);
+  gte_apply_color_matrix(gte);
   GteVec3 mac = gte_apply_primary(gte);
   gte_apply_depth_cue(gte, mac);
   gte_write_color_fifo(gte);
@@ -851,8 +817,8 @@ static void gte_ncds(Gte* gte) {
 
 static void gte_ncdt(Gte* gte) {
   for (u32 vector = 0; vector < 3; vector++) {
-    (void)gte_apply_light(gte, vector);
-    (void)gte_apply_color_matrix(gte);
+    gte_apply_light(gte, vector);
+    gte_apply_color_matrix(gte);
     GteVec3 mac = gte_apply_primary(gte);
     gte_apply_depth_cue(gte, mac);
     gte_write_color_fifo(gte);
@@ -860,16 +826,14 @@ static void gte_ncdt(Gte* gte) {
 }
 
 static void gte_cc(Gte* gte) {
-  (void)gte_apply_color_matrix(gte);
+  gte_apply_color_matrix(gte);
   (void)gte_apply_primary(gte);
   gte_write_color_fifo(gte);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
 static void gte_cdp(Gte* gte) {
-  (void)gte_apply_color_matrix(gte);
+  gte_apply_color_matrix(gte);
   GteVec3 mac = gte_apply_primary(gte);
   gte_apply_depth_cue(gte, mac);
   gte_write_color_fifo(gte);
@@ -916,9 +880,7 @@ static void gte_gpf(Gte* gte) {
   gte->mac[1] = clamp_mac(gte, 1, (s64)gte->ir[0] * gte->ir[1]);
   gte->mac[2] = clamp_mac(gte, 2, (s64)gte->ir[0] * gte->ir[2]);
   gte->mac[3] = clamp_mac(gte, 3, (s64)gte->ir[0] * gte->ir[3]);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
   gte_write_color_fifo(gte);
 }
 
@@ -929,9 +891,7 @@ static void gte_gpl(Gte* gte) {
       gte, 2, ((s64)gte->mac[2] << gte->sf) + (s64)gte->ir[0] * gte->ir[2]);
   gte->mac[3] = clamp_mac(
       gte, 3, ((s64)gte->mac[3] << gte->sf) + (s64)gte->ir[0] * gte->ir[3]);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
   gte_write_color_fifo(gte);
 }
 
@@ -952,9 +912,7 @@ static void gte_sqr(Gte* gte) {
   gte->mac[1] = clamp_mac(gte, 1, (s64)gte->ir[1] * gte->ir[1]);
   gte->mac[2] = clamp_mac(gte, 2, (s64)gte->ir[2] * gte->ir[2]);
   gte->mac[3] = clamp_mac(gte, 3, (s64)gte->ir[3] * gte->ir[3]);
-  gte->ir[1] = (s16)clamp_ir(gte, 1, gte->mac[1], gte->lm);
-  gte->ir[2] = (s16)clamp_ir(gte, 2, gte->mac[2], gte->lm);
-  gte->ir[3] = (s16)clamp_ir(gte, 3, gte->mac[3], gte->lm);
+  gte_update_ir(gte);
 }
 
 void gte_reset(Gte* gte) { mem_zero(gte, (iz)sizeof(*gte)); }
@@ -1119,28 +1077,23 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
     gte_write_stored(gte, access, value);
     // Keep the wider intermediates used by the next command in step with
     // what software wrote to MAC0/MAC3.
-    if (reg == 24) {
+    if (reg == GTE_REG_MAC0) {
       gte->s_mac0 = gte->mac[0];
-    } else if (reg == 27) {
+    } else if (reg == GTE_REG_MAC3) {
       gte->s_mac3 = gte->mac[3];
     }
     break;
   case GteRegWrite::SxyFifo: {
     sxy_write(gte, 3, value);
     s16* sxy = &gte->sxy[0][0];
-    sxy[0] = sxy[2];
-    sxy[1] = sxy[3];
-    sxy[2] = sxy[4];
-    sxy[3] = sxy[5];
-    sxy[4] = sxy[6];
-    sxy[5] = sxy[7];
+    mem_move(sxy, sxy + 2, 6 * (iz)sizeof(s16));
     break;
   }
   case GteRegWrite::Irgb:
     gte->irgb = (u16)(value & 0x7FFFu);
-    gte->ir[1] = (s16)((gte->irgb & 0x1Fu) * 0x80u);
-    gte->ir[2] = (s16)(((gte->irgb >> 5) & 0x1Fu) * 0x80u);
-    gte->ir[3] = (s16)(((gte->irgb >> 10) & 0x1Fu) * 0x80u);
+    gte->ir[1] = (s16)((gte->irgb & GTE_IRGB_MAX) * 0x80u);
+    gte->ir[2] = (s16)(((gte->irgb >> 5) & GTE_IRGB_MAX) * 0x80u);
+    gte->ir[3] = (s16)(((gte->irgb >> 10) & GTE_IRGB_MAX) * 0x80u);
     break;
   case GteRegWrite::Lzcs:
     gte->lzcs = (s32)value;
@@ -1163,9 +1116,9 @@ u32 gte_read_control(Gte* gte, u32 reg) {
     return 0;
   }
   if (access->read == GteRegRead::Flag) {
-    u32 flag = gte->flag & 0x7FFFF000u;
-    if ((gte->flag & 0x7F87E000u) != 0) {
-      flag |= 0x80000000u;
+    u32 flag = gte->flag & GTE_FLAG_WRITABLE;
+    if ((gte->flag & GTE_FLAG_ERROR_SOURCES) != 0) {
+      flag |= GTE_FLAG_ERROR;
     }
     return flag;
   }
@@ -1178,7 +1131,7 @@ void gte_write_control(Gte* gte, u32 reg, u32 value) {
     return;
   }
   if (access->write == GteRegWrite::Flag) {
-    gte->flag = value & 0x7FFFF000u;
+    gte->flag = value & GTE_FLAG_WRITABLE;
     return;
   }
   gte_write_stored(gte, access, value);
@@ -1195,6 +1148,31 @@ union GteCommandBits {
   BitField<19, 1, u32> sf;
 };
 
+enum : u32 {
+  GTE_OP_RTPS = 0x01,
+  GTE_OP_NCLIP = 0x06,
+  GTE_OP_OP = 0x0C,
+  GTE_OP_DPCS = 0x10,
+  GTE_OP_INTPL = 0x11,
+  GTE_OP_MVMVA = 0x12,
+  GTE_OP_NCDS = 0x13,
+  GTE_OP_CDP = 0x14,
+  GTE_OP_NCDT = 0x16,
+  GTE_OP_NCCS = 0x1B,
+  GTE_OP_CC = 0x1C,
+  GTE_OP_NCS = 0x1E,
+  GTE_OP_NCT = 0x20,
+  GTE_OP_SQR = 0x28,
+  GTE_OP_DCPL = 0x29,
+  GTE_OP_DPCT = 0x2A,
+  GTE_OP_AVSZ3 = 0x2D,
+  GTE_OP_AVSZ4 = 0x2E,
+  GTE_OP_RTPT = 0x30,
+  GTE_OP_GPF = 0x3D,
+  GTE_OP_GPL = 0x3E,
+  GTE_OP_NCCT = 0x3F,
+};
+
 void gte_execute(Gte* gte, u32 command) {
   GteCommandBits cmd;
   cmd.value = command;
@@ -1206,76 +1184,76 @@ void gte_execute(Gte* gte, u32 command) {
   gte->flag = 0;
 
   switch ((u32)cmd.opcode) {
-  case 0x01:
+  case GTE_OP_RTPS:
     if (!gte_rtps_fast(gte)) {
       gte_rtp(gte, 0, true);
     }
     break;
-  case 0x06:
+  case GTE_OP_NCLIP:
     gte_nclip(gte);
     break;
-  case 0x0C:
+  case GTE_OP_OP:
     gte_op(gte);
     break;
-  case 0x10:
+  case GTE_OP_DPCS:
     gte_dpcs(gte);
     break;
-  case 0x11:
+  case GTE_OP_INTPL:
     gte_intpl(gte);
     break;
-  case 0x12:
+  case GTE_OP_MVMVA:
     gte_mvmva(gte);
     break;
-  case 0x13:
+  case GTE_OP_NCDS:
     gte_ncds(gte);
     break;
-  case 0x14:
+  case GTE_OP_CDP:
     gte_cdp(gte);
     break;
-  case 0x16:
+  case GTE_OP_NCDT:
     gte_ncdt(gte);
     break;
-  case 0x1B:
+  case GTE_OP_NCCS:
     gte_nccs(gte);
     break;
-  case 0x1C:
+  case GTE_OP_CC:
     gte_cc(gte);
     break;
-  case 0x1E:
+  case GTE_OP_NCS:
     gte_ncs(gte);
     break;
-  case 0x20:
+  case GTE_OP_NCT:
     gte_nct(gte);
     break;
-  case 0x28:
+  case GTE_OP_SQR:
     gte_sqr(gte);
     break;
-  case 0x29:
+  case GTE_OP_DCPL:
     gte_dcpl(gte);
     break;
-  case 0x2A:
+  case GTE_OP_DPCT:
     gte_dpct(gte);
     break;
-  case 0x2D:
+  case GTE_OP_AVSZ3:
     gte_avsz3(gte);
     break;
-  case 0x2E:
+  case GTE_OP_AVSZ4:
     gte_avsz4(gte);
     break;
-  case 0x30:
+  case GTE_OP_RTPT:
     if (!gte_rtpt_fast(gte)) {
       gte_rtp(gte, 0, false);
       gte_rtp(gte, 1, false);
       gte_rtp(gte, 2, true);
     }
     break;
-  case 0x3D:
+  case GTE_OP_GPF:
     gte_gpf(gte);
     break;
-  case 0x3E:
+  case GTE_OP_GPL:
     gte_gpl(gte);
     break;
-  case 0x3F:
+  case GTE_OP_NCCT:
     gte_ncct(gte);
     break;
   default:
@@ -1289,50 +1267,50 @@ u32 gte_command_cycles(u32 command) {
   GteCommandBits cmd;
   cmd.value = command;
   switch ((u32)cmd.opcode) {
-  case 0x01:
-    return 15; // RTPS
-  case 0x06:
-    return 8; // NCLIP
-  case 0x0C:
-    return 6; // OP
-  case 0x10:
-    return 8; // DPCS
-  case 0x11:
-    return 8; // INTPL
-  case 0x12:
-    return 8; // MVMVA
-  case 0x13:
-    return 19; // NCDS
-  case 0x14:
-    return 13; // CDP
-  case 0x16:
-    return 44; // NCDT
-  case 0x1B:
-    return 17; // NCCS
-  case 0x1C:
-    return 11; // CC
-  case 0x1E:
-    return 14; // NCS
-  case 0x20:
-    return 30; // NCT
-  case 0x28:
-    return 5; // SQR
-  case 0x29:
-    return 8; // DCPL
-  case 0x2A:
-    return 17; // DPCT
-  case 0x2D:
-    return 5; // AVSZ3
-  case 0x2E:
-    return 6; // AVSZ4
-  case 0x30:
-    return 23; // RTPT
-  case 0x3D:
-    return 5; // GPF
-  case 0x3E:
-    return 5; // GPL
-  case 0x3F:
-    return 39; // NCCT
+  case GTE_OP_RTPS:
+    return 15;
+  case GTE_OP_NCLIP:
+    return 8;
+  case GTE_OP_OP:
+    return 6;
+  case GTE_OP_DPCS:
+    return 8;
+  case GTE_OP_INTPL:
+    return 8;
+  case GTE_OP_MVMVA:
+    return 8;
+  case GTE_OP_NCDS:
+    return 19;
+  case GTE_OP_CDP:
+    return 13;
+  case GTE_OP_NCDT:
+    return 44;
+  case GTE_OP_NCCS:
+    return 17;
+  case GTE_OP_CC:
+    return 11;
+  case GTE_OP_NCS:
+    return 14;
+  case GTE_OP_NCT:
+    return 30;
+  case GTE_OP_SQR:
+    return 5;
+  case GTE_OP_DCPL:
+    return 8;
+  case GTE_OP_DPCT:
+    return 17;
+  case GTE_OP_AVSZ3:
+    return 5;
+  case GTE_OP_AVSZ4:
+    return 6;
+  case GTE_OP_RTPT:
+    return 23;
+  case GTE_OP_GPF:
+    return 5;
+  case GTE_OP_GPL:
+    return 5;
+  case GTE_OP_NCCT:
+    return 39;
   default:
     return 1;
   }

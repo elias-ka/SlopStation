@@ -51,6 +51,23 @@ struct GamepadDevice {
 
 static constexpr u32 FRONTEND_RUMBLE_REFRESH_MS = 250;
 static constexpr u64 FRONTEND_RUMBLE_REFRESH_NS = 100'000'000ull;
+static constexpr u32 FRONTEND_PORT_COUNT = 2;
+static constexpr u32 FRONTEND_DEFAULT_SCALE = 2;
+static constexpr u32 FRONTEND_BASE_WIDTH = 320;
+static constexpr u32 FRONTEND_BASE_HEIGHT = 240;
+static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_FRAMES = 256;
+static constexpr u32 CONTROLLER_GUID_HEX_LEN = 32;
+static constexpr u32 CONTROLLER_SERIAL_MAX_BYTES = 64;
+static constexpr u32 CONTROLLER_SERIAL_HEX_LEN = CONTROLLER_SERIAL_MAX_BYTES * 2;
+static constexpr f32 UI_SCALE_REFERENCE_HEIGHT = 900.0f;
+static constexpr f32 UI_SCALE_MIN = 1.0f;
+static constexpr f32 UI_SCALE_MAX = 3.0f;
+static constexpr u64 FRONTEND_STATS_INTERVAL_NS = 500'000'000ull;
+static constexpr f64 NS_PER_SECOND = 1'000'000'000.0;
+static constexpr Sint16 TRIGGER_PRESS_THRESHOLD = 16384;
+static constexpr f32 STICK_DIGITAL_THRESHOLD = 0.5f;
+static constexpr u32 RUMBLE_LARGE_TO_U16_SCALE = 257u;
+static constexpr Uint16 RUMBLE_HIGH_STRENGTH = 0xFFFFu;
 
 // A mapped keyboard tap can begin and end between two published snapshots
 // while the main thread is blocked presenting. Keep the press in the snapshot
@@ -113,9 +130,9 @@ struct Frontend {
 
   // Controller state sampled on the main thread and read by the worker, plus
   // pad mode/rumble feedback published by the worker.
-  PadSnapshotSlot snapshots[2];
-  PadFeedbackSlot feedback[2];
-  u32 analog_generation[2];
+  PadSnapshotSlot snapshots[FRONTEND_PORT_COUNT];
+  PadFeedbackSlot feedback[FRONTEND_PORT_COUNT];
+  u32 analog_generation[FRONTEND_PORT_COUNT];
   bool rumble_enabled;
   // Ticks deadline per mapped key after a KEY_DOWN edge; zero means no
   // pending latch. Main thread only.
@@ -125,7 +142,7 @@ struct Frontend {
   bool gamepads_ready;
   GamepadDevice devices[FRONTEND_GAMEPAD_LIMIT];
   u32 device_count;
-  Str saved_identity[2];
+  Str saved_identity[FRONTEND_PORT_COUNT];
 
   // Shell overlay. `ui_draw` runs on the main thread once per presented
   // frame, after the game picture, in window coordinates.
@@ -232,11 +249,11 @@ static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
   }
   u32 discard = queued_frames - FRONTEND_AUDIO_TARGET_FRAMES;
   u32 discarded = 0;
-  s16 scratch[256 * FRONTEND_AUDIO_CHANNELS];
+  s16 scratch[FRONTEND_AUDIO_TRIM_CHUNK_FRAMES * FRONTEND_AUDIO_CHANNELS];
   while (discarded < discard) {
     u32 chunk_frames = discard - discarded;
-    if (chunk_frames > 256) {
-      chunk_frames = 256;
+    if (chunk_frames > FRONTEND_AUDIO_TRIM_CHUNK_FRAMES) {
+      chunk_frames = FRONTEND_AUDIO_TRIM_CHUNK_FRAMES;
     }
     int got = SDL_GetAudioStreamData(
         frontend->audio, scratch,
@@ -566,6 +583,30 @@ void frontend_open_file_dialog(Frontend* frontend, char const* title,
                                        pfd_filters);
 }
 
+static void frontend_audio_prime(Frontend* frontend, u32 frames) {
+  static const s16 silence[SPU_STAGE_FRAMES * FRONTEND_AUDIO_CHANNELS] = {};
+  u32 remaining = frames;
+  while (remaining > 0) {
+    u32 chunk = remaining < (u32)SPU_STAGE_FRAMES ? remaining
+                                                  : (u32)SPU_STAGE_FRAMES;
+    SDL_PutAudioStreamData(frontend->audio, silence,
+                           (int)(chunk * FRONTEND_AUDIO_FRAME_BYTES));
+    remaining -= chunk;
+  }
+}
+
+static void frontend_audio_reset_stats(Frontend* frontend) {
+  frontend->audio_min_queued = ~0u;
+  frontend->audio_max_queued = 0;
+  frontend->audio_frames = 0;
+  frontend->audio_empty_pushes = 0;
+  frontend->audio_trims = 0;
+  frontend->audio_trimmed_frames = 0;
+  frontend->audio_requests = 0;
+  frontend->audio_requested_frames = 0;
+  frontend->audio_primed = false;
+}
+
 static void frontend_audio_open(Frontend* frontend, SpuAudioSink* sink) {
   SDL_AudioSpec spec{
       .format = SDL_AUDIO_S16,
@@ -580,25 +621,8 @@ static void frontend_audio_open(Frontend* frontend, SpuAudioSink* sink) {
     return;
   }
 
-  frontend->audio_min_queued = ~0u;
-  frontend->audio_max_queued = 0;
-  frontend->audio_frames = 0;
-  frontend->audio_empty_pushes = 0;
-  frontend->audio_trims = 0;
-  frontend->audio_trimmed_frames = 0;
-  frontend->audio_requests = 0;
-  frontend->audio_requested_frames = 0;
-  frontend->audio_primed = false;
-
-  static const s16 silence[SPU_STAGE_FRAMES * FRONTEND_AUDIO_CHANNELS] = {};
-  static constexpr u32 CHUNK_FRAMES = SPU_STAGE_FRAMES;
-  u32 remaining = FRONTEND_AUDIO_TARGET_FRAMES;
-  while (remaining > 0) {
-    u32 chunk = remaining < CHUNK_FRAMES ? remaining : CHUNK_FRAMES;
-    SDL_PutAudioStreamData(frontend->audio, silence,
-                           (int)(chunk * FRONTEND_AUDIO_FRAME_BYTES));
-    remaining -= chunk;
-  }
+  frontend_audio_reset_stats(frontend);
+  frontend_audio_prime(frontend, FRONTEND_AUDIO_TARGET_FRAMES);
   if (!SDL_ResumeAudioStreamDevice(frontend->audio)) {
     LOG_ERROR(Shell, "SDL_ResumeAudioStreamDevice failed: {}", SDL_GetError());
     SDL_DestroyAudioStream(frontend->audio);
@@ -675,12 +699,12 @@ static bool frontend_ui_init(Frontend* frontend) {
   int pixel_width = 0;
   int pixel_height = 0;
   SDL_GetWindowSizeInPixels(frontend->window, &pixel_width, &pixel_height);
-  f32 ui_scale = (f32)pixel_height / 900.0f;
-  if (ui_scale < 1.0f) {
-    ui_scale = 1.0f;
+  f32 ui_scale = (f32)pixel_height / UI_SCALE_REFERENCE_HEIGHT;
+  if (ui_scale < UI_SCALE_MIN) {
+    ui_scale = UI_SCALE_MIN;
   }
-  if (ui_scale > 3.0f) {
-    ui_scale = 3.0f;
+  if (ui_scale > UI_SCALE_MAX) {
+    ui_scale = UI_SCALE_MAX;
   }
   ui_load_fonts(frontend->arena, ui_scale);
   if (!ImGui_ImplSDL3_InitForSDLRenderer(frontend->window,
@@ -722,52 +746,49 @@ static Str compose_title(Arena* arena, Str title) {
                     title);
 }
 
+// One-writer/one-reader snapshot slots. A writer marks the sequence odd while
+// copying the payload and advances it again when the copy is complete; a
+// reader retries if the sequence changed or was odd.
+template <class T>
+static void seqlock_publish(SDL_AtomicInt* seq, T* payload, T const& value) {
+  int current = SDL_GetAtomicInt(seq);
+  SDL_MemoryBarrierRelease();
+  SDL_SetAtomicInt(seq, current + 1);
+  *payload = value;
+  SDL_MemoryBarrierRelease();
+  SDL_SetAtomicInt(seq, current + 2);
+}
+
+template <class T>
+static T seqlock_read(SDL_AtomicInt* seq, T const* payload) {
+  for (;;) {
+    int first = SDL_GetAtomicInt(seq);
+    if ((first & 1) != 0) {
+      continue;
+    }
+    T value = *payload;
+    SDL_MemoryBarrierAcquire();
+    int second = SDL_GetAtomicInt(seq);
+    if (first == second) {
+      return value;
+    }
+  }
+}
+
 static void snapshot_publish(PadSnapshotSlot* slot, PadState const& state) {
-  int seq = SDL_GetAtomicInt(&slot->seq);
-  SDL_MemoryBarrierRelease();
-  SDL_SetAtomicInt(&slot->seq, seq + 1);
-  slot->state = state;
-  SDL_MemoryBarrierRelease();
-  SDL_SetAtomicInt(&slot->seq, seq + 2);
+  seqlock_publish(&slot->seq, &slot->state, state);
 }
 
 static PadState snapshot_read(PadSnapshotSlot* slot) {
-  for (;;) {
-    int first = SDL_GetAtomicInt(&slot->seq);
-    if ((first & 1) != 0) {
-      continue;
-    }
-    PadState state = slot->state;
-    SDL_MemoryBarrierAcquire();
-    int second = SDL_GetAtomicInt(&slot->seq);
-    if (first == second) {
-      return state;
-    }
-  }
+  return seqlock_read(&slot->seq, &slot->state);
 }
 
 static void feedback_publish(PadFeedbackSlot* slot, PadOutput output) {
-  int seq = SDL_GetAtomicInt(&slot->seq);
-  SDL_MemoryBarrierRelease();
-  SDL_SetAtomicInt(&slot->seq, seq + 1);
-  slot->output = output;
-  SDL_MemoryBarrierRelease();
-  SDL_SetAtomicInt(&slot->seq, seq + 2);
+  seqlock_publish(&slot->seq, &slot->output, output);
 }
 
 static PadOutput feedback_read(PadFeedbackSlot* slot) {
-  for (;;) {
-    int first = SDL_GetAtomicInt(&slot->seq);
-    if ((first & 1) != 0) {
-      continue;
-    }
-    PadOutput output = slot->output;
-    SDL_MemoryBarrierAcquire();
-    int second = SDL_GetAtomicInt(&slot->seq);
-    if (first == second) {
-      return output;
-    }
-  }
+  return seqlock_read(&slot->seq, &slot->output);
 }
 
 static GamepadDevice* frontend_port_device(Frontend* frontend, u32 port) {
@@ -779,14 +800,19 @@ static GamepadDevice* frontend_port_device(Frontend* frontend, u32 port) {
   return nullptr;
 }
 
-static GamepadDevice* frontend_id_device(Frontend* frontend,
-                                         SDL_JoystickID id) {
+static u32 frontend_id_index(Frontend* frontend, SDL_JoystickID id) {
   for (u32 i = 0; i < frontend->device_count; i++) {
     if (frontend->devices[i].id == id) {
-      return &frontend->devices[i];
+      return i;
     }
   }
-  return nullptr;
+  return frontend->device_count;
+}
+
+static GamepadDevice* frontend_id_device(Frontend* frontend,
+                                         SDL_JoystickID id) {
+  u32 index = frontend_id_index(frontend, id);
+  return index < frontend->device_count ? &frontend->devices[index] : nullptr;
 }
 
 static Str frontend_gamepad_identity(Arena* arena, SDL_Gamepad* gamepad,
@@ -794,15 +820,17 @@ static Str frontend_gamepad_identity(Arena* arena, SDL_Gamepad* gamepad,
   // Format: 32 hex digits of the SDL GUID, optionally followed by ':' and
   // hex-encoded serial bytes. The token is restricted to [0-9A-F:] so any
   // valid token survives the settings syntax unchanged.
-  char* buffer = push_array(arena, char, 32 + 1 + 128);
+  char* buffer =
+      push_array(arena, char,
+                 CONTROLLER_GUID_HEX_LEN + 1 + CONTROLLER_SERIAL_HEX_LEN);
   SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
-  SDL_GUIDToString(guid, buffer, 33);
-  iz length = 32;
+  SDL_GUIDToString(guid, buffer, CONTROLLER_GUID_HEX_LEN + 1);
+  iz length = CONTROLLER_GUID_HEX_LEN;
   char const* serial = SDL_GetGamepadSerial(gamepad);
   if (serial && serial[0] != '\0') {
     buffer[length++] = ':';
     char const* hex = "0123456789ABCDEF";
-    for (u32 i = 0; serial[i] != '\0' && i < 64; i++) {
+    for (u32 i = 0; serial[i] != '\0' && i < CONTROLLER_SERIAL_MAX_BYTES; i++) {
       u8 value = (u8)serial[i];
       buffer[length++] = hex[value >> 4];
       buffer[length++] = hex[value & 15u];
@@ -830,9 +858,10 @@ void frontend_stop_rumble(Frontend* frontend) {
 }
 
 static void frontend_auto_assign(Frontend* frontend) {
-  bool used[2] = {false, false};
+  bool used[FRONTEND_PORT_COUNT] = {false, false};
   for (u32 i = 0; i < frontend->device_count; i++) {
-    if (frontend->devices[i].port >= 0 && frontend->devices[i].port < 2) {
+    if (frontend->devices[i].port >= 0 &&
+        frontend->devices[i].port < (s32)FRONTEND_PORT_COUNT) {
       used[frontend->devices[i].port] = true;
     } else {
       frontend->devices[i].port = -1;
@@ -841,7 +870,7 @@ static void frontend_auto_assign(Frontend* frontend) {
 
   // Saved identities claim their port first, then remaining devices fill free
   // ports in enumeration order.
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     if (used[port] || frontend->saved_identity[port].len == 0) {
       continue;
     }
@@ -860,7 +889,7 @@ static void frontend_auto_assign(Frontend* frontend) {
     if (device.port >= 0) {
       continue;
     }
-    for (u32 port = 0; port < 2; port++) {
+    for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
       if (!used[port]) {
         device.port = (s32)port;
         used[port] = true;
@@ -871,7 +900,7 @@ static void frontend_auto_assign(Frontend* frontend) {
 }
 
 static void frontend_save_port_identities(Frontend* frontend) {
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     GamepadDevice* device = frontend_port_device(frontend, port);
     frontend->saved_identity[port] =
         device ? str_clone(frontend->arena, device->identity) : Str{};
@@ -941,13 +970,7 @@ static void frontend_open_gamepads(Frontend* frontend) {
 }
 
 static void frontend_remove_gamepad(Frontend* frontend, SDL_JoystickID id) {
-  u32 index = frontend->device_count;
-  for (u32 i = 0; i < frontend->device_count; i++) {
-    if (frontend->devices[i].id == id) {
-      index = i;
-      break;
-    }
-  }
+  u32 index = frontend_id_index(frontend, id);
   if (index == frontend->device_count) {
     return;
   }
@@ -965,6 +988,12 @@ static void frontend_remove_gamepad(Frontend* frontend, SDL_JoystickID id) {
   frontend_apply_rumble(frontend);
 }
 
+static void frontend_destroy_unless(Frontend* frontend, bool keep) {
+  if (!keep) {
+    frontend_destroy(frontend);
+  }
+}
+
 Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
                           FrontendWindowPlacement const* saved, Str title,
                           SpuAudioSink* sink,
@@ -979,38 +1008,27 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   frontend->base_title = window_title;
   SDL_SetAtomicInt(&frontend->stats_frames, 0);
   frontend->frame = push_array_no_zero(arena, u32, GPU_VRAM_PIXELS);
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     SDL_SetAtomicInt(&frontend->snapshots[port].seq, 0);
-    frontend->snapshots[port].state = {};
     SDL_SetAtomicInt(&frontend->feedback[port].seq, 0);
-    frontend->feedback[port].output = {};
-    frontend->analog_generation[port] = 0;
     frontend->saved_identity[port] =
         controllers.saved_identity[port].len > 0
             ? str_clone(arena, controllers.saved_identity[port])
             : Str{};
   }
   frontend->rumble_enabled = controllers.rumble_enabled;
-  frontend->gamepads_ready = false;
-  frontend->device_count = 0;
   frontend->present_dirty = true;
-  frontend->dialog = nullptr;
-  frontend->dialog_on_file = nullptr;
-  frontend->dialog_ctx = nullptr;
 
   // Before a machine exists the shell is sized against the default 320x240
   // base image; the first published frame adopts the real display area.
-  display_output_size(320, 240, &frontend->output_width,
-                      &frontend->output_height);
+  display_output_size(FRONTEND_BASE_WIDTH, FRONTEND_BASE_HEIGHT,
+                      &frontend->output_width, &frontend->output_height);
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
     LOG_ERROR(Shell, "SDL_Init failed: {}", SDL_GetError());
     return nullptr;
   }
   bool keep = false;
-  DEFER({
-    if (!keep)
-      frontend_destroy(frontend);
-  });
+  DEFER({ frontend_destroy_unless(frontend, keep); });
 
   // Gamepads are optional: a host without the subsystem still runs the
   // window and keyboard play. Mappings load before any device is opened.
@@ -1025,15 +1043,18 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   // Resolve the opening placement. Saved geometry wins unless this run
   // asked for a scale explicitly; the scale path sizes against the 320x240
   // placeholder base image, reduced to fit the usable desktop.
-  u32 initial_width = frontend->output_width * 2;
-  u32 initial_height = frontend->output_height * 2;
+  u32 initial_width = frontend->output_width * FRONTEND_DEFAULT_SCALE;
+  u32 initial_height = frontend->output_height * FRONTEND_DEFAULT_SCALE;
   s32 initial_x = (s32)SDL_WINDOWPOS_CENTERED;
   s32 initial_y = (s32)SDL_WINDOWPOS_CENTERED;
   bool const use_saved = saved && saved->has_geometry && saved->width > 0 &&
                          saved->height > 0 && !scale_requested;
   if (use_saved) {
-    initial_width = saved->width < 320 ? 320 : saved->width;
-    initial_height = saved->height < 240 ? 240 : saved->height;
+    initial_width =
+        saved->width < FRONTEND_BASE_WIDTH ? FRONTEND_BASE_WIDTH : saved->width;
+    initial_height = saved->height < FRONTEND_BASE_HEIGHT
+                         ? FRONTEND_BASE_HEIGHT
+                         : saved->height;
 
     // Keep the saved position only when the rect intersects some display;
     // otherwise recenter on the primary display at the clamped size.
@@ -1067,10 +1088,11 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
     SDL_Rect const* home =
         have_match ? &matched : (have_primary ? &primary : nullptr);
     if (home) {
-      if (initial_width > (u32)home->w && home->w >= 320) {
+      if (initial_width > (u32)home->w && home->w >= (int)FRONTEND_BASE_WIDTH) {
         initial_width = (u32)home->w;
       }
-      if (initial_height > (u32)home->h && home->h >= 240) {
+      if (initial_height > (u32)home->h &&
+          home->h >= (int)FRONTEND_BASE_HEIGHT) {
         initial_height = (u32)home->h;
       }
       if (have_match) {
@@ -1141,7 +1163,8 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   // display-mode change can never grow the window. Below one whole multiple
   // of the base image the picture is fitted fractionally instead (see
   // frontend_present).
-  (void)SDL_SetWindowMinimumSize(frontend->window, 320, 240);
+  (void)SDL_SetWindowMinimumSize(frontend->window, FRONTEND_BASE_WIDTH,
+                                 FRONTEND_BASE_HEIGHT);
   frontend_refresh_window_placement(frontend);
 
   if (!frontend_ui_init(frontend)) {
@@ -1217,32 +1240,36 @@ bool frontend_wait(Frontend* frontend) {
       if (frontend->imgui) {
         ImGui_ImplSDL3_ProcessEvent(&event);
       }
-      if (event.type == SDL_EVENT_KEY_DOWN) {
-        frontend_note_key_down(frontend, event.key.scancode,
-                               event.key.repeat);
-      }
-      if (event.type == SDL_EVENT_DROP_FILE && frontend->on_drop &&
-          event.drop.data) {
-        frontend->on_drop(frontend->drop_ctx, str_from_cstr(event.drop.data));
-      }
-      if (event.type == SDL_EVENT_WINDOW_RESIZED ||
-          event.type == SDL_EVENT_WINDOW_MOVED) {
+      switch (event.type) {
+      case SDL_EVENT_KEY_DOWN:
+        frontend_note_key_down(frontend, event.key.scancode, event.key.repeat);
+        break;
+      case SDL_EVENT_DROP_FILE:
+        if (frontend->on_drop && event.drop.data) {
+          frontend->on_drop(frontend->drop_ctx,
+                            str_from_cstr(event.drop.data));
+        }
+        break;
+      case SDL_EVENT_WINDOW_RESIZED:
+      case SDL_EVENT_WINDOW_MOVED:
         frontend_refresh_window_placement(frontend);
-      }
-      if (event.type == SDL_EVENT_QUIT ||
-          event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        break;
+      case SDL_EVENT_QUIT:
+      case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         return false;
-      }
-      if (event.type == SDL_EVENT_USER) {
+      case SDL_EVENT_USER:
         SDL_SetAtomicInt(&frontend->frame_event_pending, 0);
-      }
-      if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+        break;
+      case SDL_EVENT_GAMEPAD_ADDED:
         if (frontend_add_gamepad(frontend, event.gdevice.which)) {
           frontend_auto_assign(frontend);
         }
-      }
-      if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        break;
+      case SDL_EVENT_GAMEPAD_REMOVED:
         frontend_remove_gamepad(frontend, event.gdevice.which);
+        break;
+      default:
+        break;
       }
       if (!SDL_PollEvent(&event)) {
         break;
@@ -1262,14 +1289,14 @@ bool frontend_wait(Frontend* frontend) {
 }
 
 PadState frontend_pad_state(Frontend* frontend, u32 port) {
-  if (!frontend || port >= 2) {
+  if (!frontend || port >= FRONTEND_PORT_COUNT) {
     return {};
   }
   return snapshot_read(&frontend->snapshots[port]);
 }
 
 void frontend_pad_output(Frontend* frontend, u32 port, PadOutput output) {
-  if (!frontend || port >= 2) {
+  if (!frontend || port >= FRONTEND_PORT_COUNT) {
     return;
   }
   feedback_publish(&frontend->feedback[port], output);
@@ -1336,12 +1363,12 @@ static void frontend_stats_tick(Frontend* frontend) {
     return;
   }
   u64 elapsed_ns = now - frontend->stats_last_ns;
-  if (elapsed_ns < 500'000'000u) {
+  if (elapsed_ns < FRONTEND_STATS_INTERVAL_NS) {
     return;
   }
   u32 frames = (u32)SDL_GetAtomicInt(&frontend->stats_frames);
   u32 delta = frames - frontend->stats_last_frames;
-  f64 seconds = (f64)elapsed_ns / 1e9;
+  f64 seconds = (f64)elapsed_ns / NS_PER_SECOND;
   f64 fps = (f64)delta / seconds;
   f64 ms = delta ? seconds * 1000.0 / (f64)delta : 0.0;
   f64 audio_ms =
@@ -1353,6 +1380,43 @@ static void frontend_stats_tick(Frontend* frontend) {
 
   frontend->stats_last_ns = now;
   frontend->stats_last_frames = frames;
+}
+
+static SDL_FRect fit_destination_rect(u32 base_width, u32 base_height,
+                                      u32 out_width, u32 out_height) {
+  // Fit the picture into the window the user sized: the largest whole multiple
+  // of the base image that fits, centered, or a fractional fit when the
+  // window is smaller than one multiple.
+  u32 const fit_x = out_width / base_width;
+  u32 const fit_y = out_height / base_height;
+  u32 const scale = fit_x < fit_y ? fit_x : fit_y;
+  u32 dest_width = 0;
+  u32 dest_height = 0;
+  if (scale >= 1) {
+    dest_width = base_width * scale;
+    dest_height = base_height * scale;
+  } else {
+    f32 const fit_w = (f32)out_width / (f32)base_width;
+    f32 const fit_h = (f32)out_height / (f32)base_height;
+    f32 const fit = fit_w < fit_h ? fit_w : fit_h;
+    dest_width = (u32)((f32)base_width * fit);
+    dest_height = (u32)((f32)base_height * fit);
+    if (dest_width == 0) {
+      dest_width = 1;
+    }
+    if (dest_height == 0) {
+      dest_height = 1;
+    }
+    if (dest_width > out_width) {
+      dest_width = out_width;
+    }
+    if (dest_height > out_height) {
+      dest_height = out_height;
+    }
+  }
+  return SDL_FRect{(f32)((out_width - dest_width) / 2),
+                   (f32)((out_height - dest_height) / 2), (f32)dest_width,
+                   (f32)dest_height};
 }
 
 bool frontend_present(Frontend* frontend) {
@@ -1428,41 +1492,11 @@ bool frontend_present(Frontend* frontend) {
         out_width > 0 && out_height > 0;
     if (have_output && frontend->output_width > 0 &&
         frontend->output_height > 0) {
-      // Fit the picture into the window the user sized: the largest
-      // whole multiple of the base image that fits, centered, or a
-      // fractional fit when the window is smaller than one multiple.
-      u32 const base_width = frontend->output_width;
-      u32 const base_height = frontend->output_height;
-      u32 const fit_x = (u32)out_width / base_width;
-      u32 const fit_y = (u32)out_height / base_height;
-      u32 const scale = fit_x < fit_y ? fit_x : fit_y;
-      u32 dest_width = 0;
-      u32 dest_height = 0;
-      if (scale >= 1) {
-        dest_width = base_width * scale;
-        dest_height = base_height * scale;
-      } else {
-        f32 const fit_w = (f32)out_width / (f32)base_width;
-        f32 const fit_h = (f32)out_height / (f32)base_height;
-        f32 const fit = fit_w < fit_h ? fit_w : fit_h;
-        dest_width = (u32)((f32)base_width * fit);
-        dest_height = (u32)((f32)base_height * fit);
-        if (dest_width == 0) {
-          dest_width = 1;
-        }
-        if (dest_height == 0) {
-          dest_height = 1;
-        }
-        if (dest_width > (u32)out_width) {
-          dest_width = (u32)out_width;
-        }
-        if (dest_height > (u32)out_height) {
-          dest_height = (u32)out_height;
-        }
-      }
-      SDL_FRect dest_rect{(f32)(((u32)out_width - dest_width) / 2),
-                          (f32)(((u32)out_height - dest_height) / 2),
-                          (f32)dest_width, (f32)dest_height};
+      // Fit the picture into the window the user sized, centered.
+      SDL_FRect dest_rect =
+          fit_destination_rect(frontend->output_width,
+                               frontend->output_height, (u32)out_width,
+                               (u32)out_height);
       SDL_RenderTexture(frontend->renderer, frontend->texture, &src_rect,
                         &dest_rect);
     } else {
@@ -1538,13 +1572,14 @@ struct MappedStick {
 
 static u8 map_stick_axis(f32 direction) {
   // PS1 ADC range is 00h at left/up, 80h centered, FFh at right/down.
+  constexpr s32 PAD_ANALOG_MAX = 255;
   f32 scaled = direction * (direction < 0.0f ? 128.0f : 127.0f);
-  s32 value = 128 + (s32)std::lroundf(scaled);
+  s32 value = PAD_ANALOG_CENTER + (s32)std::lroundf(scaled);
   if (value < 0) {
     value = 0;
   }
-  if (value > 255) {
-    value = 255;
+  if (value > PAD_ANALOG_MAX) {
+    value = PAD_ANALOG_MAX;
   }
   return (u8)value;
 }
@@ -1610,10 +1645,12 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
   press(SDL_GAMEPAD_BUTTON_RIGHT_STICK, PAD_BUTTON_R3);
 
   // Trigger axes are 0..32767; half travel is the digital shoulder press.
-  if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) >= 16384) {
+  if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) >=
+      TRIGGER_PRESS_THRESHOLD) {
     buttons &= (u16)~PAD_BUTTON_L2;
   }
-  if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >= 16384) {
+  if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >=
+      TRIGGER_PRESS_THRESHOLD) {
     buttons &= (u16)~PAD_BUTTON_R2;
   }
 
@@ -1632,16 +1669,16 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
   // playable with the stick; in analog mode directions stay on the D-pad.
   PadOutput output = feedback_read(&frontend->feedback[port]);
   if (!output.analog) {
-    if (left.direction_x <= -0.5f) {
+    if (left.direction_x <= -STICK_DIGITAL_THRESHOLD) {
       buttons &= (u16)~PAD_BUTTON_LEFT;
     }
-    if (left.direction_x >= 0.5f) {
+    if (left.direction_x >= STICK_DIGITAL_THRESHOLD) {
       buttons &= (u16)~PAD_BUTTON_RIGHT;
     }
-    if (left.direction_y <= -0.5f) {
+    if (left.direction_y <= -STICK_DIGITAL_THRESHOLD) {
       buttons &= (u16)~PAD_BUTTON_UP;
     }
-    if (left.direction_y >= 0.5f) {
+    if (left.direction_y >= STICK_DIGITAL_THRESHOLD) {
       buttons &= (u16)~PAD_BUTTON_DOWN;
     }
   }
@@ -1650,14 +1687,14 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
 }
 
 static void frontend_publish_inputs(Frontend* frontend) {
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     PadState state = frontend_sample_pad(frontend, port);
     snapshot_publish(&frontend->snapshots[port], state);
   }
 }
 
 static void frontend_apply_rumble(Frontend* frontend) {
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     GamepadDevice* device = frontend_port_device(frontend, port);
     if (!device || !device->handle) {
       continue;
@@ -1674,8 +1711,8 @@ static void frontend_apply_rumble(Frontend* frontend) {
         now - device->rumble_refresh_ns < FRONTEND_RUMBLE_REFRESH_NS) {
       continue;
     }
-    Uint16 low = (Uint16)((u32)output.large * 257u);
-    Uint16 high = output.small ? 0xFFFFu : 0u;
+    Uint16 low = (Uint16)((u32)output.large * RUMBLE_LARGE_TO_U16_SCALE);
+    Uint16 high = output.small ? RUMBLE_HIGH_STRENGTH : 0u;
     bool ok = SDL_RumbleGamepad(device->handle, low, high,
                                 FRONTEND_RUMBLE_REFRESH_MS);
     device->rumbling = ok;
@@ -1698,7 +1735,7 @@ u32 frontend_gamepad_list(Frontend* frontend, FrontendGamepadInfo* out,
 }
 
 bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
-  if (!frontend || port < -1 || port > 1) {
+  if (!frontend || port < -1 || port >= (s32)FRONTEND_PORT_COUNT) {
     return false;
   }
   GamepadDevice* device =
@@ -1715,21 +1752,12 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
     device->port = -1;
   } else {
     GamepadDevice* occupant = frontend_port_device(frontend, (u32)port);
-    if (old_port >= 0) {
-      if (occupant) {
-        frontend_device_stop_rumble(occupant);
-        occupant->port = old_port;
-      }
-      frontend_device_stop_rumble(device);
-      device->port = port;
-    } else {
-      if (occupant) {
-        frontend_device_stop_rumble(occupant);
-        occupant->port = -1;
-      }
-      frontend_device_stop_rumble(device);
-      device->port = port;
+    if (occupant) {
+      frontend_device_stop_rumble(occupant);
+      occupant->port = old_port >= 0 ? old_port : -1;
     }
+    frontend_device_stop_rumble(device);
+    device->port = port;
   }
   frontend_save_port_identities(frontend);
   frontend_publish_inputs(frontend);
@@ -1739,7 +1767,7 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
 
 bool frontend_pad_status(Frontend* frontend, u32 port,
                          FrontendPadStatus* status) {
-  if (!frontend || !status || port >= 2) {
+  if (!frontend || !status || port >= FRONTEND_PORT_COUNT) {
     return false;
   }
   PadOutput output = feedback_read(&frontend->feedback[port]);
@@ -1749,7 +1777,7 @@ bool frontend_pad_status(Frontend* frontend, u32 port,
 }
 
 void frontend_pad_request_analog(Frontend* frontend, u32 port) {
-  if (!frontend || port >= 2) {
+  if (!frontend || port >= FRONTEND_PORT_COUNT) {
     return;
   }
   frontend->analog_generation[port]++;
@@ -1774,7 +1802,7 @@ void frontend_reset_pad_feedback(Frontend* frontend) {
   }
   frontend_clear_key_latches(frontend);
   frontend_stop_rumble(frontend);
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     feedback_publish(&frontend->feedback[port], PadOutput{});
   }
 }

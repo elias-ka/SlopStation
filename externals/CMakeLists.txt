@@ -17,6 +17,7 @@ CPMAddPackage(
   NAME spdlog
   GIT_REPOSITORY https://github.com/gabime/spdlog
   GIT_TAG v1.17.0
+  GIT_SHALLOW TRUE
   OPTIONS
     "SPDLOG_BUILD_TESTS OFF"
     "SPDLOG_BUILD_EXAMPLE OFF"
@@ -31,6 +32,7 @@ if(SLOPSTATION_BUILD_SDL)
     NAME SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL
     GIT_TAG release-3.4.20
+    GIT_SHALLOW TRUE
     OPTIONS
       "SYSTEM ON"
   )
@@ -49,6 +51,7 @@ if(SLOPSTATION_BUILD_SDL)
     NAME imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui
     GIT_TAG v1.92.9b
+    GIT_SHALLOW TRUE
     DOWNLOAD_ONLY ON
   )
 
@@ -79,6 +82,7 @@ if(SLOPSTATION_BUILD_JIT)
     NAME asmjit
     GIT_REPOSITORY https://github.com/asmjit/asmjit
     GIT_TAG c5e044a02494a0f01c2399940b7cd50e59880d67
+    GIT_SHALLOW TRUE
     OPTIONS
       "ASMJIT_STATIC ON"
       "ASMJIT_NO_BUILDER ON"

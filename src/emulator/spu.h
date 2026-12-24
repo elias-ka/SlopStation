@@ -135,6 +135,10 @@ enum class SpuTransferMode : u8 {
 // ps1_docs/spu/soundprocessingunitspu.md, STATX (SPUSTAT).
 enum : u32 {
   SPU_STAT_MODE_MASK = 0x3F,
+  SPU_STAT_IRQ = 1u << 6,
+  SPU_STAT_TRANSFER_REQUEST = 1u << 7,
+  SPU_STAT_DMA_READ = 1u << 8,
+  SPU_STAT_DMA_WRITE = 1u << 9,
   SPU_STAT_DMA_READ_REQUEST = 1u << 9,
   SPU_STAT_BUSY = 1u << 10,
 };

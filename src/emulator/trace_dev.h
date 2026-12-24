@@ -15,6 +15,9 @@ inline constexpr u32 TRACE_DEV_LAST_PCS = 64;
 inline constexpr u32 TRACE_DEV_TOP_PCS = 16;
 inline constexpr u32 TRACE_DEV_MAX_LINES = 200000;
 
+static_assert((TRACE_DEV_PC_SLOTS & (TRACE_DEV_PC_SLOTS - 1u)) == 0,
+              "PC hash table size must be a power of two");
+
 struct TraceDevPcEntry {
   u32 pc;
   u32 count; // zero marks a free slot

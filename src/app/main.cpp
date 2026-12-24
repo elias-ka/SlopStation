@@ -30,6 +30,15 @@ enum class MediaKind {
   Card1,
 };
 
+static_assert((iz)MediaKind::Bios == 0 && (iz)MediaKind::Disc == 1 &&
+              (iz)MediaKind::Executable == 2 && (iz)MediaKind::Card0 == 3 &&
+              (iz)MediaKind::Card1 == 4);
+static constexpr iz DIALOG_TARGET_COUNT = (iz)MediaKind::Card1 + 1;
+static constexpr u32 CONTROLLER_PORT_COUNT = 2;
+static constexpr u64 SETTINGS_SAVE_DEBOUNCE_NS = 300'000'000ull;
+static constexpr iz APP_ARENA_RESERVE_BYTES = 32 << 20;
+static constexpr iz LOG_FILE_LIMIT_BYTES = 1 << 20;
+
 struct App;
 
 struct DialogTarget {
@@ -61,7 +70,7 @@ struct App {
   bool settings_dirty{};
   bool settings_failed{};
   u64 settings_saved_ns{};
-  DialogTarget dialogs[5]{};
+  DialogTarget dialogs[DIALOG_TARGET_COUNT]{};
   bool dialog_pending{};
   SessionResult result{};
   bool quit{};
@@ -73,7 +82,13 @@ static void app_status(App* app, Str message) {
   app->media.status = str_clone(app->arena, message);
 }
 
-static bool path_ends_with_fold(Str path, char const* extension);
+static bool path_ends_with_fold(Str path, char const* extension) {
+  Str suffix = str_from_cstr(extension);
+  if (path.len < suffix.len) {
+    return false;
+  }
+  return str_equal_fold(str_take_tail(path, suffix.len), suffix);
+}
 
 static PadState app_pad_input(void* ctx, u32 port) {
   return frontend_pad_state(((App*)ctx)->frontend, port);
@@ -109,8 +124,8 @@ static int app_worker(void* data) {
   return 0;
 }
 
-// Stops the worker and the audio device, then releases the machine. Used by
-// every transition out of a running session.
+// Stops the worker and pauses the audio device. Used by every transition out
+// of a running session.
 static void app_stop_session(App* app) {
   frontend_stop_worker(app->frontend);
   frontend_audio_pause(app->frontend);
@@ -147,6 +162,12 @@ static void app_release_launch(App* app) {
   }
 }
 
+static bool app_boot_fail(App* app, Str message) {
+  app_status(app, message);
+  app->state = AppState::Launcher;
+  return false;
+}
+
 // Starts (or restarts) the selected media from power-on.
 static bool app_boot(App* app) {
   if (app->state != AppState::Launcher) {
@@ -161,20 +182,14 @@ static bool app_boot(App* app) {
   options.exe = app->media.exe;
 
   if (options.bios.len == 0) {
-    app_status(app, "no BIOS image selected");
-    app->state = AppState::Launcher;
-    return false;
+    return app_boot_fail(app, "no BIOS image selected");
   }
   if (options.cd.len == 0 && options.exe.len == 0) {
-    app_status(app, "no disc or PS-EXE selected");
-    app->state = AppState::Launcher;
-    return false;
+    return app_boot_fail(app, "no disc or PS-EXE selected");
   }
 
   if (!launch_prepare(options, app->launch_host, &app->launch)) {
-    app_status(app, app->launch.error);
-    app->state = AppState::Launcher;
-    return false;
+    return app_boot_fail(app, app->launch.error);
   }
 
   frontend_set_gpu(app->frontend, &app->launch.machine->gpu);
@@ -392,11 +407,14 @@ static void app_apply_live_settings(App* app) {
 
 // Mirrors the current gamepad-to-port assignment into Options so the next
 // save stores the identities of the controllers on ports 1 and 2.
+static u32 app_gamepad_list(App* app, FrontendGamepadInfo* infos) {
+  return frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
+}
+
 static void app_sync_controller_options(App* app) {
   FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-  u32 count =
-      frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
-  for (u32 port = 0; port < 2; port++) {
+  u32 count = app_gamepad_list(app, infos);
+  for (u32 port = 0; port < CONTROLLER_PORT_COUNT; port++) {
     Str identity{};
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == (s32)port) {
@@ -411,13 +429,12 @@ static void app_sync_controller_options(App* app) {
 }
 
 static void app_assign_controller(App* app, s32 port, u32 device, bool detach) {
-  if (port < 0 || port > 1) {
+  if (port < 0 || port >= (s32)CONTROLLER_PORT_COUNT) {
     return;
   }
   if (detach) {
     FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-    u32 count =
-        frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
+    u32 count = app_gamepad_list(app, infos);
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == port) {
         (void)frontend_assign_gamepad(app->frontend, infos[i].device, -1);
@@ -433,14 +450,13 @@ static void app_assign_controller(App* app, s32 port, u32 device, bool detach) {
 static void app_fill_controllers(App* app, UiControllers* out) {
   *out = {};
   FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
-  u32 count =
-      frontend_gamepad_list(app->frontend, infos, FRONTEND_GAMEPAD_LIMIT);
+  u32 count = app_gamepad_list(app, infos);
   u32 listed = count < UI_CONTROLLER_LIMIT ? count : UI_CONTROLLER_LIMIT;
   out->device_count = listed;
   for (u32 i = 0; i < listed; i++) {
     out->devices[i] = {infos[i].device, infos[i].name, infos[i].port};
   }
-  for (u32 port = 0; port < 2; port++) {
+  for (u32 port = 0; port < CONTROLLER_PORT_COUNT; port++) {
     UiControllerPort& view = out->ports[port];
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == (s32)port) {
@@ -514,7 +530,16 @@ static bool app_sync_window_geometry(App* app) {
   return true;
 }
 
+static void app_persist_window_geometry(App* app) {
+  if (!app_sync_window_geometry(app)) {
+    return;
+  }
+  app_sync_saved_options(app);
+  app->settings_dirty = true;
+}
+
 static void app_save_settings(App* app) {
+  app->settings_dirty = false;
   Str error;
   if (!settings_save(app->arena, app->settings_path, app->saved_options,
                      app->recent, &error)) {
@@ -522,19 +547,9 @@ static void app_save_settings(App* app) {
       app->settings_failed = true;
       app_status(app, error);
     }
-    app->settings_dirty = false;
     return;
   }
-  app->settings_dirty = false;
   app->settings_saved_ns = frontend_now_ns();
-}
-
-static bool path_ends_with_fold(Str path, char const* extension) {
-  Str suffix = str_from_cstr(extension);
-  if (path.len < suffix.len) {
-    return false;
-  }
-  return str_equal_fold(str_take_tail(path, suffix.len), suffix);
 }
 
 static void app_apply_commands(App* app) {
@@ -588,7 +603,7 @@ static void app_apply_commands(App* app) {
   }
   if (command.controller_analog_request &&
       command.controller_analog_port >= 0 &&
-      command.controller_analog_port < 2) {
+      command.controller_analog_port < (s32)CONTROLLER_PORT_COUNT) {
     frontend_pad_request_analog(app->frontend,
                                 (u32)command.controller_analog_port);
   }
@@ -656,7 +671,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  Arena* arena = arena_create(32 << 20);
+  Arena* arena = arena_create(APP_ARENA_RESERVE_BYTES);
   DEFER({ arena_destroy(arena); });
 
   // Diagnostics go to the console and, so a double-click launch leaves a
@@ -667,7 +682,7 @@ int main(int argc, char** argv) {
   if (os_executable_dir(arena, &log_directory)) {
     Str log_path =
         str_join(arena, log_directory, str_from_cstr("slopstation.log"));
-    (void)slop::log::add_file_sink(log_path, 1 << 20);
+    (void)slop::log::add_file_sink(log_path, LOG_FILE_LIMIT_BYTES);
   }
   LOG_INFO(Shell, "slopstation started");
 
@@ -753,16 +768,17 @@ int main(int argc, char** argv) {
     app.media.disc = {};
   }
 
-  FrontendWindowPlacement saved_placement{};
-  saved_placement.has_geometry = options.window_geometry_set;
-  saved_placement.x = options.window_x;
-  saved_placement.y = options.window_y;
-  saved_placement.width = options.window_width;
-  saved_placement.height = options.window_height;
-  FrontendControllerConfig controller_config{};
-  controller_config.saved_identity[0] = options.controller[0];
-  controller_config.saved_identity[1] = options.controller[1];
-  controller_config.rumble_enabled = options.rumble_enabled;
+  FrontendWindowPlacement saved_placement{
+      .has_geometry = options.window_geometry_set,
+      .x = options.window_x,
+      .y = options.window_y,
+      .width = options.window_width,
+      .height = options.window_height,
+  };
+  FrontendControllerConfig controller_config{
+      .saved_identity = {options.controller[0], options.controller[1]},
+      .rumble_enabled = options.rumble_enabled,
+  };
   app.frontend =
       frontend_create(arena, options.scale, options.scale_set, &saved_placement,
                       Str{}, app.launch_host.audio_sink, controller_config);
@@ -797,14 +813,11 @@ int main(int argc, char** argv) {
     frontend_present(app.frontend);
     app_apply_commands(&app);
 
-    if (app_sync_window_geometry(&app)) {
-      app_sync_saved_options(&app);
-      app.settings_dirty = true;
-    }
+    app_persist_window_geometry(&app);
 
     // Coalesce slider drags into one write every few hundred milliseconds.
     if (app.settings_dirty &&
-        frontend_now_ns() - app.settings_saved_ns > 300'000'000ull) {
+        frontend_now_ns() - app.settings_saved_ns > SETTINGS_SAVE_DEBOUNCE_NS) {
       app_save_settings(&app);
     }
   }
@@ -818,7 +831,7 @@ int main(int argc, char** argv) {
     f64 wall = (f64)(emulation_end - app.emulation_start) / 1'000'000'000.0;
     f64 emulated = (f64)machine->cpu.cycles_total / (f64)GPU_CPU_CLOCK_HZ;
     f64 field_ms = (f64)gpu_field_duration_ns(&machine->gpu) / 1'000'000.0;
-    bool pal = (machine->gpu.status & (1u << 20)) != 0;
+    bool pal = machine->gpu.status_pal != 0;
     LOG_INFO(
         Host,
         "emulation: wall={:.2f}s emulated={:.2f}s cpu_rate={:.2f}x clock={} "
@@ -830,10 +843,7 @@ int main(int argc, char** argv) {
   }
 
   app_release_launch(&app);
-  if (app_sync_window_geometry(&app)) {
-    app_sync_saved_options(&app);
-    app.settings_dirty = true;
-  }
+  app_persist_window_geometry(&app);
   if (app.settings_dirty) {
     app_save_settings(&app);
   }

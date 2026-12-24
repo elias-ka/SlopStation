@@ -3,20 +3,21 @@
 #include "base.h"
 
 #include <charconv>
+#include <limits>
 #include <system_error>
 
 // Fail-closed numeric option parsing. std::from_chars rejects leading
 // whitespace and trailing characters; the explicit sign check keeps unsigned
 // options from accepting "+1" or "-1". See the platform/host-cli spec.
 
-[[nodiscard]] inline bool parse_u64(Str text, u64* out) {
+namespace parse_detail {
+
+template <typename T>
+[[nodiscard]] inline bool parse_decimal(Str text, T* out) {
   if (!out || text.len <= 0) {
     return false;
   }
-  if (text.data[0] == '+' || text.data[0] == '-') {
-    return false;
-  }
-  u64 value = 0;
+  T value = 0;
   char const* first = text.data;
   char const* last = text.data + text.len;
   auto [end, ec] = std::from_chars(first, last, value, 10);
@@ -27,9 +28,21 @@
   return true;
 }
 
+} // namespace parse_detail
+
+[[nodiscard]] inline bool parse_u64(Str text, u64* out) {
+  if (!out || text.len <= 0) {
+    return false;
+  }
+  if (text.data[0] == '+' || text.data[0] == '-') {
+    return false;
+  }
+  return parse_detail::parse_decimal(text, out);
+}
+
 [[nodiscard]] inline bool parse_u32(Str text, u32* out) {
   u64 value = 0;
-  if (!parse_u64(text, &value) || value > 0xFFFFFFFFull) {
+  if (!parse_u64(text, &value) || value > std::numeric_limits<u32>::max()) {
     return false;
   }
   *out = (u32)value;
@@ -52,10 +65,8 @@
     return false;
   }
   s32 value = 0;
-  char const* first = text.data;
-  char const* last = text.data + text.len;
-  auto [end, ec] = std::from_chars(first, last, value, 10);
-  if (ec != std::errc{} || end != last || value < minimum || value > maximum) {
+  if (!parse_detail::parse_decimal(text, &value) || value < minimum ||
+      value > maximum) {
     return false;
   }
   *out = value;

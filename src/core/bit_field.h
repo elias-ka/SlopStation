@@ -27,14 +27,19 @@
 // extraction), or an enum class stored through StorageType. StorageType
 // defaults to T for integral types and to the underlying type for enums.
 
+namespace bit_field_detail {
+
+template <typename T>
+using effective_type =
+    std::conditional_t<std::is_enum_v<T>, std::underlying_type<T>,
+                       std::type_identity<T>>::type;
+
+} // namespace bit_field_detail
+
 template <u32 Position, u32 Bits, typename T,
-          typename StorageType =
-              std::conditional_t<std::is_enum_v<T>, std::underlying_type<T>,
-                                 std::type_identity<T>>::type>
+          typename StorageType = bit_field_detail::effective_type<T>>
 struct BitField {
-  using EffectiveT =
-      std::conditional_t<std::is_enum_v<T>, std::underlying_type<T>,
-                         std::type_identity<T>>::type;
+  using EffectiveT = bit_field_detail::effective_type<T>;
   using StorageTypeU = std::make_unsigned_t<StorageType>;
   static constexpr u32 storage_bits = 8 * (u32)sizeof(StorageType);
 

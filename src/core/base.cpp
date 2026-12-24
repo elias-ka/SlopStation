@@ -53,13 +53,22 @@ bool file_read(Arena* arena, Str path, Str* out) {
   return true;
 }
 
-bool file_exists(Str path) {
-  if (path.len <= 0 || path.len >= 1024) {
+static constexpr iz FILE_PATH_CAPACITY = 1024;
+
+static bool path_to_cstr(Str path, char* out) {
+  if (path.len <= 0 || path.len >= FILE_PATH_CAPACITY) {
     return false;
   }
-  char buffer[1024];
-  mem_copy(buffer, path.data, path.len);
-  buffer[path.len] = 0;
+  mem_copy(out, path.data, path.len);
+  out[path.len] = 0;
+  return true;
+}
+
+bool file_exists(Str path) {
+  char buffer[FILE_PATH_CAPACITY];
+  if (!path_to_cstr(path, buffer)) {
+    return false;
+  }
   std::FILE* file = std::fopen(buffer, "rb");
   if (!file) {
     return false;
@@ -69,12 +78,13 @@ bool file_exists(Str path) {
 }
 
 bool file_write(Str path, u8 const* data, iz size) {
-  if (path.len <= 0 || path.len >= 1024 || size < 0) {
+  if (size < 0) {
     return false;
   }
-  char buffer[1024];
-  mem_copy(buffer, path.data, path.len);
-  buffer[path.len] = 0;
+  char buffer[FILE_PATH_CAPACITY];
+  if (!path_to_cstr(path, buffer)) {
+    return false;
+  }
   std::FILE* file = std::fopen(buffer, "wb");
   if (!file) {
     return false;
@@ -102,7 +112,7 @@ static void arena_grow(Arena* a, iz need) {
   DCHECK(a);
   DCHECK(need >= 0);
 
-  iz used = (iz)(a->beg - a->base);
+  iz used = arena_pos(a);
   if (need > a->cap - used) {
     os_oom();
   }

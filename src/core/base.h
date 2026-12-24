@@ -135,6 +135,7 @@ void os_release(void* map, uz cap);
 // Monotonic host time in nanoseconds. Used by diagnostics and benchmarks;
 // never on a hot path.
 u64 os_time_ns();
+inline constexpr u64 NS_PER_SECOND = 1'000'000'000ull;
 
 // Minimal TCP socket layer for the debug server. Handles are opaque; the
 // platform TUs own the OS headers and error mapping.
@@ -395,20 +396,16 @@ inline s32 str_compare(Str a, Str b) {
   return a.len < b.len ? -1 : a.len > b.len;
 }
 
+constexpr u8 ascii_lower(u8 c) {
+  return c >= 'A' && c <= 'Z' ? (u8)(c + ('a' - 'A')) : c;
+}
+
 constexpr bool str_equal_fold(Str a, Str b) {
   if (a.len != b.len) {
     return false;
   }
   for (iz i = 0; i < a.len; i++) {
-    u8 ca = (u8)a[i];
-    u8 cb = (u8)b[i];
-    if (ca >= 'A' && ca <= 'Z') {
-      ca = (u8)(ca + 32);
-    }
-    if (cb >= 'A' && cb <= 'Z') {
-      cb = (u8)(cb + 32);
-    }
-    if (ca != cb) {
+    if (ascii_lower((u8)a[i]) != ascii_lower((u8)b[i])) {
       return false;
     }
   }

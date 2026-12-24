@@ -8,7 +8,7 @@
 // provide that); `ring_clear` returns it to the empty state.
 template <typename T, u32 Capacity>
 struct RingBuffer {
-  static_assert(Capacity > 0);
+  static_assert(Capacity > 0, "RingBuffer capacity must be nonzero");
 
   T items[Capacity];
   u32 head;

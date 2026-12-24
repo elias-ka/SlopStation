@@ -3,13 +3,8 @@
 
 #include "jit_mode.h"
 #include "machine.h"
-#include "parse.h"
 #include "runner.h"
 #include "str_format.h"
-
-#if SLOP_ENABLE_JIT
-#include "jit.h"
-#endif
 
 #include <print>
 #include <string_view>
@@ -88,10 +83,12 @@ int main(int argc, char** argv) {
       }
       options.manifest = argv[++i];
     } else if (arg == "--budget") {
-      if (i + 1 >= argc ||
-          !parse_u32(str_from_cstr(argv[++i]), &options.budget)) {
+      if (i + 1 >= argc) {
         std::println(stderr,
                      "invalid --budget value, expected a non-negative integer");
+        return 1;
+      }
+      if (!runner_parse_budget(str_from_cstr(argv[++i]), &options.budget)) {
         return 1;
       }
     } else if (arg == "--jit") {
@@ -99,15 +96,7 @@ int main(int argc, char** argv) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
         return 1;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        jit = JitMode::Off;
-      } else if (mode == "on") {
-        jit = JitMode::On;
-      } else if (mode == "auto") {
-        jit = JitMode::Auto;
-      } else {
-        std::println(stderr, "invalid --jit mode, expected off, on, or auto");
+      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &jit)) {
         return 1;
       }
     } else if (arg == "--help" || arg == "-h") {
@@ -149,21 +138,8 @@ int main(int argc, char** argv) {
   };
   Machine* machine = machine_create(persistent, config);
 
-  if (jit != JitMode::Off) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
-      return 1;
-    }
-    machine->cache.jit = jit_create(persistent);
-    if (machine->cache.jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return 1;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
+  if (!runner_enable_jit(machine, jit)) {
     return 1;
-#endif
   }
 
   Str manifest_data;
@@ -205,7 +181,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::println("summary: {} ran, {} passed, {} failed", ran, passed, failed);
+  runner_print_summary(ran, passed, failed);
 
   if (ran == 0) {
     return 1;

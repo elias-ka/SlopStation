@@ -4,9 +4,51 @@
 #include "runner.h"
 #include "sideload.h"
 
+namespace {
+
+constexpr iz MANIFEST_FIELDS = 8;
+constexpr iz MANIFEST_MIN_FIELDS = 3;
+constexpr iz MANIFEST_MAX_FIELDS = 4;
+constexpr iz MANIFEST_COMPLETION_FIELD = 3;
+constexpr char OUTPUT_FORBIDDEN_PREFIX = '!';
+constexpr char OUTPUT_LITERAL_PREFIX = '%';
+
+bool is_path_separator(char c) { return c == '/' || c == '\\'; }
+
+// Advances toward the harness cycle budget and polls the BIOS TTY after one
+// scheduled slice. Returns false once the budget is exhausted.
+bool harness_run_slice(TestHarness* harness, u64 start) {
+  u64 elapsed = harness->machine->cpu.cycles_total - start;
+  if (elapsed >= harness->cycle_budget) {
+    return false;
+  }
+  machine_run(harness->machine, harness->cycle_budget - elapsed, false);
+  tty_poll_bios(&harness->tty, &harness->machine->cpu);
+  return true;
+}
+
+// Trims one expected-output line and removes its '!' forbidden or '%' literal
+// prefix. Returns an empty view for blank and comment lines.
+Str output_pattern(Str line, bool* required) {
+  Str text = str_trim(line);
+  *required = true;
+  if (text.len == 0 || text.data[0] == '#') {
+    return {};
+  }
+  if (text.data[0] == OUTPUT_FORBIDDEN_PREFIX) {
+    *required = false;
+    text = str_trim_left(str_cut_head(text, 1));
+  } else if (text.data[0] == OUTPUT_LITERAL_PREFIX) {
+    text = str_trim_left(str_cut_head(text, 1));
+  }
+  return text;
+}
+
+} // namespace
+
 Str path_dir(Str path) {
   iz i = path.len;
-  while (i > 0 && path.data[i - 1] != '/' && path.data[i - 1] != '\\') {
+  while (i > 0 && !is_path_separator(path.data[i - 1])) {
     i--;
   }
   if (i > 0) {
@@ -18,18 +60,13 @@ Str path_dir(Str path) {
 bool manifest_load(TestManifest* manifest, Str manifest_data) {
   manifest->count = 0;
   Str rest = manifest_data;
-  while (rest.len > 0) {
-    Cut line = str_cut(rest, '\n');
-    rest = line.tail;
-
-    Str text = str_trim(line.head);
-    if (text.len == 0 || text.data[0] == '#') {
-      continue;
+  while (true) {
+    Str fields[MANIFEST_FIELDS];
+    iz count = runner_manifest_fields(&rest, fields, MANIFEST_FIELDS);
+    if (count == 0) {
+      break;
     }
-
-    Str fields[8];
-    iz count = split_fields(text, fields, (iz)countof(fields));
-    if (count < 3 || count > 4) {
+    if (count < MANIFEST_MIN_FIELDS || count > MANIFEST_MAX_FIELDS) {
       return false;
     }
 
@@ -37,7 +74,9 @@ bool manifest_load(TestManifest* manifest, Str manifest_data) {
         .name = fields[0],
         .exe_path = fields[1],
         .log_path = fields[2],
-        .completion_marker = count >= 4 ? fields[3] : HARNESS_DEFAULT_MARKER,
+        .completion_marker = count > MANIFEST_COMPLETION_FIELD
+                                 ? fields[MANIFEST_COMPLETION_FIELD]
+                                 : HARNESS_DEFAULT_MARKER,
     };
     if (!entry.name.len || !entry.exe_path.len || !entry.log_path.len ||
         !entry.completion_marker.len) {
@@ -58,10 +97,7 @@ bool harness_boot_bios(TestHarness* harness) {
   }
 
   u64 start = machine->cpu.cycles_total;
-  while (machine->cpu.cycles_total - start < harness->cycle_budget) {
-    u64 remaining = harness->cycle_budget - (machine->cpu.cycles_total - start);
-    machine_run(machine, remaining, false);
-    tty_poll_bios(&harness->tty, &machine->cpu);
+  while (harness_run_slice(harness, start)) {
     if (sideload_at_hook(machine->cpu.pc)) {
       return true;
     }
@@ -84,23 +120,11 @@ bool harness_check_output(Tty* tty, Str expected, Str* mismatch) {
   while (rest.len > 0) {
     Cut line = str_cut(rest, '\n');
     rest = line.tail;
-    Str text = str_trim(line.head);
-    if (text.len == 0 || text.data[0] == '#') {
-      continue;
-    }
-
-    // '!' marks a forbidden line; '%' escapes a required line's prefix.
     bool required = true;
-    if (text.data[0] == '!') {
-      required = false;
-      text = str_trim_left(str_cut_head(text, 1));
-    } else if (text.data[0] == '%') {
-      text = str_trim_left(str_cut_head(text, 1));
-    }
+    Str text = output_pattern(line.head, &required);
     if (text.len == 0) {
       continue;
     }
-
     bool found = str_contains(actual, text);
     if (found != required) {
       *mismatch = text;
@@ -132,26 +156,20 @@ TestResult harness_run_test(TestHarness* harness, TestEntry const* entry) {
     return result;
   }
 
-  bool done = false;
-  Str marker = entry->completion_marker;
   harness->completion_cursor = 0;
   u64 start = harness->machine->cpu.cycles_total;
-  while (harness->machine->cpu.cycles_total - start < harness->cycle_budget) {
-    u64 remaining =
-        harness->cycle_budget - (harness->machine->cpu.cycles_total - start);
-    machine_run(harness->machine, remaining, false);
-    tty_poll_bios(&harness->tty, &harness->machine->cpu);
-    if (tty_contains_from(&harness->tty, marker, &harness->completion_cursor)) {
-      done = true;
+  while (true) {
+    if (!harness_run_slice(harness, start)) {
+      result.timeout = true;
+      return result;
+    }
+    if (tty_contains_from(&harness->tty, entry->completion_marker,
+                          &harness->completion_cursor)) {
       break;
     }
     if (machine_watch_contains(harness->machine, harness->machine->cpu.pc)) {
       machine_ack_watch(harness->machine);
     }
-  }
-  if (!done) {
-    result.timeout = true;
-    return result;
   }
 
   Str expected;

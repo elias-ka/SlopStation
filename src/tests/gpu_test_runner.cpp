@@ -1,16 +1,10 @@
-#include "base.h"
 #include "gpu.h"
 #include "jit_mode.h"
 #include "machine.h"
-#include "parse.h"
 #include "runner.h"
 #include "sideload.h"
 #include "str_format.h"
 #include "test_harness.h"
-
-#if SLOP_ENABLE_JIT
-#include "jit.h"
-#endif
 
 // Reference images are decoded at most once per test; stb's allocator is kept
 // out of the emulator core.
@@ -62,6 +56,7 @@ struct CompareResult {
 // quantization and texture-border flips that a display-transformed reference
 // cannot resolve.
 inline constexpr u32 COVERAGE_NOISE_PERCENT = 10; // 0.1%
+inline constexpr u32 COVERAGE_PERCENT_DENOMINATOR = 1000;
 
 static void usage(char const* program) {
   std::println(
@@ -74,17 +69,12 @@ static bool gpu_manifest_load(GpuManifest* manifest, Str data) {
   manifest->count = 0;
   Str rest = data;
 
-  while (rest.len > 0) {
-    Cut line = str_cut(rest, '\n');
-    rest = line.tail;
-
-    Str text = str_trim(line.head);
-    if (text.len == 0 || text.data[0] == '#') {
-      continue;
-    }
-
+  while (true) {
     Str fields[8];
-    iz count = split_fields(text, fields, (iz)countof(fields));
+    iz count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
+    if (count == 0) {
+      break;
+    }
     if (count < 3 || count > 4) {
       return false;
     }
@@ -147,9 +137,7 @@ static int parse_args(int argc, char** argv, Options* options) {
       options->manifest_path = str_from_cstr(argv[++i]);
     } else if (arg == "--budget") {
       if (i + 1 >= argc ||
-          !parse_u32(str_from_cstr(argv[++i]), &options->budget)) {
-        std::println(stderr,
-                     "invalid --budget value, expected a non-negative integer");
+          !runner_parse_budget(str_from_cstr(argv[++i]), &options->budget)) {
         return -1;
       }
     } else if (arg == "--region") {
@@ -168,15 +156,7 @@ static int parse_args(int argc, char** argv, Options* options) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
         return -1;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options->jit = JitMode::Off;
-      } else if (mode == "on") {
-        options->jit = JitMode::On;
-      } else if (mode == "auto") {
-        options->jit = JitMode::Auto;
-      } else {
-        std::println(stderr, "invalid --jit mode, expected off, on, or auto");
+      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &options->jit)) {
         return -1;
       }
     } else if (arg.starts_with("--")) {
@@ -189,10 +169,6 @@ static int parse_args(int argc, char** argv, Options* options) {
     }
   }
   return 0;
-}
-
-static bool test_selected(Options const* options, Str name) {
-  return runner_name_selected(name, &options->names);
 }
 
 // The reference PNGs are 15-bit colors expanded to 8-bit channels. Reducing a
@@ -249,10 +225,21 @@ static bool coverage_boundary(u8 const* image, u32 width, u32 height, s32 x,
   return left || right || up || down;
 }
 
+static bool exact_pixel_equal(u8 const* a, u8 const* b) {
+  return (a[0] >> 3) == (b[0] >> 3) && (a[1] >> 3) == (b[1] >> 3) &&
+         (a[2] >> 3) == (b[2] >> 3);
+}
+
 static CompareResult compare_images(u8 const* derived, u32 width, u32 height,
                                     u8 const* reference, u32 x, u32 y, u32 w,
                                     u32 h, bool coverage) {
-  CompareResult result = {true, 0, 0, 0, 0};
+  CompareResult result{
+      .ok = true,
+      .diff_count = 0,
+      .tolerated = 0,
+      .first_x = 0,
+      .first_y = 0,
+  };
   for (u32 row = 0; row < h; row++) {
     for (u32 col = 0; col < w; col++) {
       u32 px = x + col;
@@ -276,8 +263,7 @@ static CompareResult compare_images(u8 const* derived, u32 width, u32 height,
           }
         }
       } else {
-        same = (a[0] >> 3) == (b[0] >> 3) && (a[1] >> 3) == (b[1] >> 3) &&
-               (a[2] >> 3) == (b[2] >> 3);
+        same = exact_pixel_equal(a, b);
       }
       if (!same) {
         if (result.ok) {
@@ -291,7 +277,8 @@ static CompareResult compare_images(u8 const* derived, u32 width, u32 height,
   }
 
   if (coverage) {
-    iz budget = (iz)(((s64)w * (s64)h * (s64)COVERAGE_NOISE_PERCENT) / 1000);
+    iz budget = (iz)(((s64)w * (s64)h * (s64)COVERAGE_NOISE_PERCENT) /
+                     (s64)COVERAGE_PERCENT_DENOMINATOR);
     result.ok = result.diff_count <= budget;
   }
   return result;
@@ -344,14 +331,7 @@ static bool run_entry(Options const& options, Str base,
     return false;
   }
 
-  u64 start = machine->cpu.cycles_total;
-  while (machine->cpu.cycles_total - start < options.budget) {
-    u64 remaining = options.budget - (machine->cpu.cycles_total - start);
-    machine_run(machine, remaining, false);
-    if (machine_watch_contains(machine, machine->cpu.pc)) {
-      machine_ack_watch(machine);
-    }
-  }
+  runner_run_machine_budget(machine, options.budget);
 
   int ref_width = 0;
   int ref_height = 0;
@@ -362,18 +342,24 @@ static bool run_entry(Options const& options, Str base,
     std::println("FAIL (reference image decode error)");
     return false;
   }
+  DEFER({ stbi_image_free(reference); });
 
   u32 width = (u32)ref_width;
   u32 height = (u32)ref_height;
-  u32 region_x = options.region_set ? options.region_x : 0;
-  u32 region_y = options.region_set ? options.region_y : 0;
-  u32 region_w = options.region_set ? options.region_w : width;
-  u32 region_h = options.region_set ? options.region_h : height;
+  u32 region_x = 0;
+  u32 region_y = 0;
+  u32 region_w = width;
+  u32 region_h = height;
+  if (options.region_set) {
+    region_x = options.region_x;
+    region_y = options.region_y;
+    region_w = options.region_w;
+    region_h = options.region_h;
+  }
 
   if (region_x + region_w > width || region_y + region_h > height ||
       region_w == 0 || region_h == 0) {
     std::println("FAIL (region outside reference {}x{})", width, height);
-    stbi_image_free(reference);
     return false;
   }
 
@@ -391,7 +377,6 @@ static bool run_entry(Options const& options, Str base,
   CompareResult cmp =
       compare_images(derived, width, height, reference, region_x, region_y,
                      region_w, region_h, entry.coverage);
-  stbi_image_free(reference);
 
   if (cmp.ok) {
     if (cmp.tolerated > 0 || cmp.diff_count > 0) {
@@ -446,20 +431,9 @@ int main(int argc, char** argv) {
   Machine* machine = machine_create(persistent, MachineConfig{});
 
   if (options.jit != JitMode::Off) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
+    if (!runner_enable_jit(machine, options.jit)) {
       return 1;
     }
-    machine->cache.jit = jit_create(persistent);
-    if (machine->cache.jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return 1;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
-    return 1;
-#endif
   }
 
   iz ran = 0;
@@ -468,7 +442,7 @@ int main(int argc, char** argv) {
 
   for (iz i = 0; i < manifest.count; i++) {
     GpuTestEntry const& entry = manifest.entries[i];
-    if (!test_selected(&options, entry.name)) {
+    if (!runner_name_selected(entry.name, &options.names)) {
       continue;
     }
 
@@ -480,7 +454,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::println("summary: {} ran, {} passed, {} failed", ran, passed, failed);
+  runner_print_summary(ran, passed, failed);
 
   if (ran == 0) {
     return 1;

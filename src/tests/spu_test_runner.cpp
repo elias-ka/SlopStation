@@ -13,10 +13,6 @@
 #include "test_harness.h"
 #include "tty.h"
 
-#if SLOP_ENABLE_JIT
-#include "jit.h"
-#endif
-
 #include <cmath>
 #include <cstdio>
 #include <print>
@@ -31,6 +27,17 @@ constexpr iz CAPTURE_SAMPLES = CAPTURE_FRAMES * 2;
 // A capture must be audible but must not be a wall of full-scale samples.
 constexpr f64 MIN_RMS = 100.0;
 constexpr f64 MAX_CLIPPED_RATIO = 0.01;
+constexpr s32 CLIP_SAMPLE_THRESHOLD = 32767;
+// The alternating stereo check requires one channel to dominate the other.
+constexpr f64 PAN_DOMINANCE_RATIO = 2.0;
+
+// WAV parameters: 44.1 kHz signed 16-bit stereo.
+constexpr u32 WAV_SAMPLE_RATE = 44100;
+constexpr u16 WAV_CHANNEL_COUNT = 2;
+constexpr u16 WAV_BITS_PER_SAMPLE = 16;
+constexpr u16 WAV_BLOCK_ALIGN = WAV_CHANNEL_COUNT * (WAV_BITS_PER_SAMPLE / 8);
+constexpr u32 WAV_FORMAT_PCM = 1;
+constexpr u32 WAV_RIFF_HEADER_BYTES = 36;
 
 struct Capture {
   s16* samples;
@@ -70,7 +77,7 @@ AudioStats capture_stats(Capture const* capture) {
     if (magnitude > stats.peak) {
       stats.peak = magnitude;
     }
-    if (magnitude >= 32767) {
+    if (magnitude >= CLIP_SAMPLE_THRESHOLD) {
       stats.clipped++;
     }
   }
@@ -97,14 +104,20 @@ bool capture_is_alternating_stereo(Capture const* capture) {
       right[q] += (f64)(r < 0 ? -r : r);
     }
   }
-  return left[0] > right[0] * 2.0 && right[1] > left[1] * 2.0;
+  return left[0] > right[0] * PAN_DOMINANCE_RATIO &&
+         right[1] > left[1] * PAN_DOMINANCE_RATIO;
 }
+
+enum class AudioCheck : u8 {
+  None,
+  AlternatingStereo,
+};
 
 struct AudioTest {
   Str name;
   Str exe_path;
   u32 frames{};
-  u32 check{}; // 0 = none, 1 = alternating hard-panned stereo
+  AudioCheck check{};
 };
 
 constexpr iz MANIFEST_ENTRIES = 32;
@@ -117,16 +130,12 @@ struct AudioManifest {
 bool audio_manifest_load(AudioManifest* manifest, Str data) {
   manifest->count = 0;
   Str rest = data;
-  while (rest.len > 0) {
-    Cut line = str_cut(rest, '\n');
-    rest = line.tail;
-    Str text = str_trim(line.head);
-    if (text.len == 0 || text.data[0] == '#') {
-      continue;
-    }
-
+  while (true) {
     Str fields[8];
-    iz count = split_fields(text, fields, (iz)countof(fields));
+    iz count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
+    if (count == 0) {
+      break;
+    }
     if (count < 3 || count > 4 || manifest->count >= MANIFEST_ENTRIES) {
       return false;
     }
@@ -140,7 +149,7 @@ bool audio_manifest_load(AudioManifest* manifest, Str data) {
     }
     if (count == 4) {
       if (fields[3] == "stereo") {
-        entry.check = 1;
+        entry.check = AudioCheck::AlternatingStereo;
       } else if (fields[3].len != 0) {
         return false;
       }
@@ -167,34 +176,27 @@ void write_u16_le(std::FILE* file, u16 value) {
 // 44.1 kHz signed 16-bit stereo, so a dump can be compared or listened to.
 bool dump_wav(Arena* arena, Str dir, Str name, Capture const* capture) {
   ScratchGuard scratch{arena};
-  char* path = (char*)arena_push(arena, dir.len + name.len + 8, 1);
-  iz len = 0;
-  mem_copy(path + len, dir.data, dir.len);
-  len += dir.len;
-  path[len++] = '/';
-  mem_copy(path + len, name.data, name.len);
-  len += name.len;
-  mem_copy(path + len, ".wav", 4);
-  len += 4;
-  path[len] = '\0';
+  Str path = str_concat(arena, str_concat(arena, dir, "/"), name);
+  path = str_concat(arena, path, ".wav");
+  char* cpath = str_to_cstr(arena, path);
 
-  std::FILE* file = std::fopen(path, "wb");
+  std::FILE* file = std::fopen(cpath, "wb");
   if (!file) {
     return false;
   }
   DEFER({ std::fclose(file); });
   u32 data_bytes = (u32)(capture->len * (iz)sizeof(s16));
   std::fwrite("RIFF", 1, 4, file);
-  write_u32_le(file, 36u + data_bytes);
+  write_u32_le(file, WAV_RIFF_HEADER_BYTES + data_bytes);
   std::fwrite("WAVE", 1, 4, file);
   std::fwrite("fmt ", 1, 4, file);
   write_u32_le(file, 16);
-  write_u16_le(file, 1); // PCM
-  write_u16_le(file, 2); // channels
-  write_u32_le(file, 44100);
-  write_u32_le(file, 44100u * 4u);
-  write_u16_le(file, 4);
-  write_u16_le(file, 16);
+  write_u16_le(file, WAV_FORMAT_PCM);
+  write_u16_le(file, WAV_CHANNEL_COUNT);
+  write_u32_le(file, WAV_SAMPLE_RATE);
+  write_u32_le(file, WAV_SAMPLE_RATE * WAV_BLOCK_ALIGN);
+  write_u16_le(file, WAV_BLOCK_ALIGN);
+  write_u16_le(file, WAV_BITS_PER_SAMPLE);
   std::fwrite("data", 1, 4, file);
   write_u32_le(file, data_bytes);
   if (capture->len > 0) {
@@ -333,7 +335,8 @@ bool run_test(TestHarness* harness, Capture* capture, AudioTest const* entry,
                  capture->len);
     ok = false;
   }
-  if (ok && entry->check == 1 && !capture_is_alternating_stereo(capture)) {
+  if (ok && entry->check == AudioCheck::AlternatingStereo &&
+      !capture_is_alternating_stereo(capture)) {
     std::println("FAIL (left/right panning does not alternate)");
     ok = false;
   }
@@ -383,10 +386,12 @@ int main(int argc, char** argv) {
       }
       options.manifest = argv[++i];
     } else if (arg == "--budget") {
-      if (i + 1 >= argc ||
-          !parse_u32(str_from_cstr(argv[++i]), &options.budget)) {
+      if (i + 1 >= argc) {
         std::println(stderr,
                      "invalid --budget value, expected a non-negative integer");
+        return 1;
+      }
+      if (!runner_parse_budget(str_from_cstr(argv[++i]), &options.budget)) {
         return 1;
       }
     } else if (arg == "--dump-wav") {
@@ -402,15 +407,7 @@ int main(int argc, char** argv) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
         return 1;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options.jit = JitMode::Off;
-      } else if (mode == "on") {
-        options.jit = JitMode::On;
-      } else if (mode == "auto") {
-        options.jit = JitMode::Auto;
-      } else {
-        std::println(stderr, "invalid --jit mode, expected off, on, or auto");
+      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &options.jit)) {
         return 1;
       }
     } else if (arg == "--help" || arg == "-h") {
@@ -462,21 +459,8 @@ int main(int argc, char** argv) {
   };
   Machine* machine = machine_create(persistent, config);
 
-  if (options.jit != JitMode::Off) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
-      return 1;
-    }
-    machine->cache.jit = jit_create(persistent);
-    if (machine->cache.jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return 1;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
+  if (!runner_enable_jit(machine, options.jit)) {
     return 1;
-#endif
   }
 
   Str manifest_data;
@@ -520,7 +504,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::println("summary: {} ran, {} passed, {} failed", ran, passed, failed);
+  runner_print_summary(ran, passed, failed);
   if (capture_total > 0.0) {
     std::println("throughput: {:.3f} s emulated in {:.3f} s of capture, "
                  "{:.2f}x real time",

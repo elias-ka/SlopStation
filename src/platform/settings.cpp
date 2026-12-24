@@ -11,9 +11,7 @@ static constexpr s32 SETTINGS_WINDOW_COORD_MAX = 16384;
 static constexpr u32 SETTINGS_WINDOW_SIZE_MAX = 16384;
 static constexpr u32 SETTINGS_VOLUME_MAX = 100;
 
-static bool is_trim_char(char c) {
-  return c == ' ' || c == '\t' || c == '\r';
-}
+static bool is_trim_char(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 
 static Str trim(Str s) {
   while (s.len > 0 && is_trim_char(s.data[0])) {
@@ -97,8 +95,7 @@ static bool parse_region(Str value, ConsoleRegion* region, bool* region_set) {
 }
 
 template <class T>
-static bool parse_three_way_mode(Str value, T off, T on, T auto_value,
-                                 T* out) {
+static bool parse_three_way_mode(Str value, T off, T on, T auto_value, T* out) {
   if (str_equal_fold(value, "off")) {
     *out = off;
     return true;
@@ -129,7 +126,8 @@ static bool all_hex_digits(Str s) {
 }
 
 static constexpr iz CONTROLLER_GUID_HEX_LEN = 32;
-static constexpr iz CONTROLLER_IDENTITY_PREFIX_LEN = CONTROLLER_GUID_HEX_LEN + 1;
+static constexpr iz CONTROLLER_IDENTITY_PREFIX_LEN =
+    CONTROLLER_GUID_HEX_LEN + 1;
 static constexpr iz CONTROLLER_SERIAL_MIN_HEX_LEN = 2;
 
 static bool parse_controller_identity(Str value, Str* out) {
@@ -148,7 +146,8 @@ static bool parse_controller_identity(Str value, Str* out) {
     return true;
   }
   if (value.data[CONTROLLER_GUID_HEX_LEN] != ':' ||
-      value.len < CONTROLLER_IDENTITY_PREFIX_LEN + CONTROLLER_SERIAL_MIN_HEX_LEN ||
+      value.len <
+          CONTROLLER_IDENTITY_PREFIX_LEN + CONTROLLER_SERIAL_MIN_HEX_LEN ||
       ((value.len - CONTROLLER_IDENTITY_PREFIX_LEN) & 1) != 0) {
     return false;
   }

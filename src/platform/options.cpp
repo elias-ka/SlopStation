@@ -63,9 +63,7 @@ bool options_version_requested(int argc, char** argv) {
   return false;
 }
 
-char const* options_version_string() {
-  return SLOP_VERSION;
-}
+char const* options_version_string() { return SLOP_VERSION; }
 
 void options_print_version(FrontendKind frontend) {
   char const* program =
@@ -160,8 +158,8 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
     } else if (arg == "--no-fast-boot") {
       options->fast_boot = false;
     } else if (arg == "--jit") {
-      char const* value = take_value(argc, argv, &i, "--jit",
-                                     "a mode (off, on, or auto)");
+      char const* value =
+          take_value(argc, argv, &i, "--jit", "a mode (off, on, or auto)");
       if (!value) {
         return -1;
       }
@@ -170,11 +168,11 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
         return -1;
       }
-      options->jit = mode == 0 ? JitMode::Off
-                               : (mode == 1 ? JitMode::On : JitMode::Auto);
+      options->jit =
+          mode == 0 ? JitMode::Off : (mode == 1 ? JitMode::On : JitMode::Auto);
     } else if (arg == "--fastmem") {
-      char const* value = take_value(argc, argv, &i, "--fastmem",
-                                     "a mode (off, on, or auto)");
+      char const* value =
+          take_value(argc, argv, &i, "--fastmem", "a mode (off, on, or auto)");
       if (!value) {
         return -1;
       }
@@ -184,9 +182,9 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
                      "invalid --fastmem mode, expected off, on, or auto");
         return -1;
       }
-      options->fastmem = mode == 0 ? FastmemMode::Off
-                                   : (mode == 1 ? FastmemMode::On
-                                                : FastmemMode::Auto);
+      options->fastmem =
+          mode == 0 ? FastmemMode::Off
+                    : (mode == 1 ? FastmemMode::On : FastmemMode::Auto);
     } else if (arg == "--trace-cd") {
       options->trace_cd = true;
     } else if (arg == "--trace-gpu") {
@@ -269,8 +267,9 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       Str* target = arg == "--card0" ? &options->card0 : &options->card1;
       *target = str_from_cstr(value);
     } else if (arg == "--region") {
-      char const* value = take_value(
-          argc, argv, &i, "--region", "a mode (auto, america, europe, or japan)");
+      char const* value =
+          take_value(argc, argv, &i, "--region",
+                     "a mode (auto, america, europe, or japan)");
       if (!value) {
         return -1;
       }

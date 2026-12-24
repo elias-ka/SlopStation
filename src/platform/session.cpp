@@ -237,13 +237,12 @@ SessionResult session_run(SessionConfig const& config) {
       if (debug && use_precise && !debug_server_should_step(debug)) {
         continue;
       }
-      u64 cycles = use_precise
-                       ? machine_step(machine)
-                       : machine_run(machine,
-                                     audio.wanted > 0
-                                         ? (u64)HOST_AUDIO_CHUNK_CYCLES
-                                         : SCHEDULED_RUN_CYCLES,
-                                     host.stop_on_frame);
+      u64 cycles = use_precise ? machine_step(machine)
+                               : machine_run(machine,
+                                             audio.wanted > 0
+                                                 ? (u64)HOST_AUDIO_CHUNK_CYCLES
+                                                 : SCHEDULED_RUN_CYCLES,
+                                             host.stop_on_frame);
       if (attached) {
         debug_server_after_step(debug);
       }

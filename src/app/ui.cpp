@@ -91,8 +91,7 @@ void ui_load_fonts(Arena* arena, f32 scale) {
   // Merge the bundled Lucide icon font into the interface face so icon
   // buttons can render a glyph from the same ImGui text pipeline.
   if (have_directory) {
-    Str icons =
-        str_join(arena, directory, str_from_cstr("fonts/Lucide.ttf"));
+    Str icons = str_join(arena, directory, str_from_cstr("fonts/Lucide.ttf"));
     if (file_exists(icons)) {
       static ImWchar const icon_ranges[] = {0xE000, 0xF8FF, 0};
       ImFontConfig config{};
@@ -249,8 +248,7 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
     pos = ImVec2(center.x - half, center.y - (ascent - half));
   } else {
     ImVec2 icon_size = ImGui::CalcTextSize(icon);
-    pos = ImVec2(center.x - icon_size.x * 0.5f,
-                 center.y - icon_size.y * 0.5f);
+    pos = ImVec2(center.x - icon_size.x * 0.5f, center.y - icon_size.y * 0.5f);
   }
   // AddText truncates positions; round to the nearest pixel so centering does
   // not bias the glyph up/left by up to one pixel.
@@ -292,11 +290,9 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
   *open = ImGui::Button("Select...");
   if (value.len > 0) {
     ImGui::SameLine();
-    ImU32 remove_color =
-        ImGui::GetColorU32(ImVec4(0.94f, 0.36f, 0.38f, 1.0f));
+    ImU32 remove_color = ImGui::GetColorU32(ImVec4(0.94f, 0.36f, 0.38f, 1.0f));
     *remove = icon_button("remove", ICON_LUCIDE_X,
-                          ImVec2(ImGui::GetFrameHeight(), 0.0f),
-                          remove_color);
+                          ImVec2(ImGui::GetFrameHeight(), 0.0f), remove_color);
   }
   ImGui::PopID();
 }
@@ -364,8 +360,7 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
   if (locked) {
     ImGui::EndDisabled();
   }
-  draw_pill(draw, pill, TOGGLE_PILL_WIDTH, TOGGLE_PILL_HEIGHT, *value,
-            !locked);
+  draw_pill(draw, pill, TOGGLE_PILL_WIDTH, TOGGLE_PILL_HEIGHT, *value, !locked);
 
   ImGui::SetCursorScreenPos(start);
   ImGui::Dummy(ImVec2(row_width, height));
@@ -432,8 +427,8 @@ static bool region_item(ConsoleRegion* region, bool* region_set, bool locked) {
   if (*region_set) {
     current = 1 + (int)*region;
   }
-  bool changed = combo_row("Region", &current, items, (int)countof(items),
-                           locked);
+  bool changed =
+      combo_row("Region", &current, items, (int)countof(items), locked);
   if (changed) {
     *region_set = current != 0;
     if (current > 0) {
@@ -467,8 +462,8 @@ static bool fastmem_item(FastmemMode* mode, bool locked) {
   } else if (*mode == FastmemMode::On) {
     current = 1;
   }
-  bool changed = combo_row("Fastmem", &current, items, (int)countof(items),
-                           locked);
+  bool changed =
+      combo_row("Fastmem", &current, items, (int)countof(items), locked);
   if (changed) {
     *mode = current == 0 ? FastmemMode::Off
                          : (current == 1 ? FastmemMode::On : FastmemMode::Auto);
@@ -696,8 +691,9 @@ static void draw_status_bar(UiModel const& model, UiCommand* command) {
   ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, height));
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+      ImGuiWindowFlags_NoSavedSettings |
+      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar |
+      ImGuiWindowFlags_NoScrollWithMouse;
   ImGui::PushStyleVar(
       ImGuiStyleVar_WindowPadding,
       ImVec2(style.WindowPadding.x, style.WindowPadding.y * 0.5f));
@@ -725,10 +721,10 @@ static void draw_status_bar(UiModel const& model, UiCommand* command) {
     }
     char const* icon =
         options->no_audio ? ICON_LUCIDE_VOLUME_X : ICON_LUCIDE_VOLUME_2;
-    bool toggled = icon_button(
-        "mute", icon, ImVec2(button_size, button_size),
-        ImGui::GetColorU32(options->no_audio ? ImGuiCol_TextDisabled
-                                             : ImGuiCol_Text));
+    bool toggled =
+        icon_button("mute", icon, ImVec2(button_size, button_size),
+                    ImGui::GetColorU32(options->no_audio ? ImGuiCol_TextDisabled
+                                                         : ImGuiCol_Text));
     if (toggled) {
       options->no_audio = !options->no_audio;
       command->settings_changed = true;
@@ -745,8 +741,8 @@ static void draw_status_bar(UiModel const& model, UiCommand* command) {
   ImGui::PopStyleVar();
 }
 
-static void request_controller_assign(UiCommand* command, u32 port,
-                                      u32 device, bool detach) {
+static void request_controller_assign(UiCommand* command, u32 port, u32 device,
+                                      bool detach) {
   command->controller_assign = true;
   command->controller_assign_port = (s32)port;
   command->controller_assign_device = device;
@@ -797,8 +793,8 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
   }
   end_control_row();
 
-  char const* analog_label = port_state.mode_locked ? "Analog (locked)"
-                                                     : "Analog";
+  char const* analog_label =
+      port_state.mode_locked ? "Analog (locked)" : "Analog";
   bool analog = port_state.analog;
   bool analog_disabled = !port_state.has_device || state != AppState::Running;
   if (toggle_item(analog_label, &analog, analog_disabled)) {
@@ -870,12 +866,10 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
   bool locked = model.settings_locked;
   switch ((SettingsPage)ui->settings_page) {
   case SETTINGS_PAGE_VIDEO:
-    window_size_item(&ui->window_size_current,
-                     &command->window_scale_request);
+    window_size_item(&ui->window_size_current, &command->window_scale_request);
     command->settings_changed |=
         toggle_item("Fullscreen", &options->fullscreen, false);
-    command->settings_changed |=
-        toggle_item("VSync", &options->vsync, false);
+    command->settings_changed |= toggle_item("VSync", &options->vsync, false);
     break;
   case SETTINGS_PAGE_AUDIO: {
     command->settings_changed |=
@@ -901,8 +895,7 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     if (ImGui::BeginTable("settings-cards", 3,
                           ImGuiTableFlags_SizingStretchProp |
                               ImGuiTableFlags_RowBg)) {
-      ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed,
-                              80.0f);
+      ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed, 80.0f);
       ImGui::TableSetupColumn("Image", ImGuiTableColumnFlags_WidthStretch);
       ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 90.0f);
       settings_card_row("Card 1", options->card0, &command->open_card0);
@@ -1036,8 +1029,8 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::EndPopup();
 }
 
-static void step_window_scale(Ui* ui, UiModel const& model,
-                              UiCommand* command, s32 delta) {
+static void step_window_scale(Ui* ui, UiModel const& model, UiCommand* command,
+                              s32 delta) {
   u32 current = model.window_scale_current > 0 ? model.window_scale_current : 1;
   u32 limit = model.window_scale_limit > 0 ? model.window_scale_limit
                                            : WINDOW_SCALE_MAX;
@@ -1066,8 +1059,9 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   if (ui->window_size_current < 0) {
     int initial = options ? (int)options->scale : (int)DEFAULT_WINDOW_SCALE;
     ui->window_size_current =
-        initial < 0 ? 0 : (initial > (int)WINDOW_SCALE_MAX ? (int)WINDOW_SCALE_MAX
-                                                           : initial);
+        initial < 0 ? 0
+                    : (initial > (int)WINDOW_SCALE_MAX ? (int)WINDOW_SCALE_MAX
+                                                       : initial);
   }
 
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {

@@ -26,7 +26,8 @@ static bool launch_fail(Launch* launch, std::string_view message) {
 static bool read_file_or_fail(Arena* persistent, Str path, Str* data,
                               char const* kind, Launch* launch) {
   if (!file_read(persistent, path, data)) {
-    return launch_fail(launch, std::format("could not read {}: {}", kind, path));
+    return launch_fail(launch,
+                       std::format("could not read {}: {}", kind, path));
   }
   return true;
 }
@@ -51,7 +52,8 @@ static bool read_exe(Arena* persistent, Str path, Str* exe_data,
 
 // Returns the BIOS image to run: the original, or a patched copy when fast
 // boot applies. Sets `*patched` when a copy was made.
-static u8 const* apply_fast_boot_patch(Arena* persistent, Options const& options,
+static u8 const* apply_fast_boot_patch(Arena* persistent,
+                                       Options const& options,
                                        bool disc_present, Str bios_data,
                                        bool* patched) {
   *patched = false;
@@ -146,8 +148,7 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
 
   bool fast_boot_patched = false;
   u8 const* machine_bios = apply_fast_boot_patch(
-      persistent, options, launch->disc.present, bios_data,
-      &fast_boot_patched);
+      persistent, options, launch->disc.present, bios_data, &fast_boot_patched);
   iz machine_bios_len = bios_data.len;
 
   MachineConfig config{

@@ -592,9 +592,8 @@ static void app_apply_commands(App* app) {
   }
   if (command.choose_local_bios >= 0 &&
       (u32)command.choose_local_bios < app->local_bios.count) {
-    app_set_media(
-        app, MediaKind::Bios,
-        app->local_bios.entries[command.choose_local_bios].path);
+    app_set_media(app, MediaKind::Bios,
+                  app->local_bios.entries[command.choose_local_bios].path);
   }
   if (command.controller_assign) {
     app_assign_controller(app, command.controller_assign_port,

@@ -58,7 +58,8 @@ static constexpr u32 FRONTEND_BASE_HEIGHT = 240;
 static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_FRAMES = 256;
 static constexpr u32 CONTROLLER_GUID_HEX_LEN = 32;
 static constexpr u32 CONTROLLER_SERIAL_MAX_BYTES = 64;
-static constexpr u32 CONTROLLER_SERIAL_HEX_LEN = CONTROLLER_SERIAL_MAX_BYTES * 2;
+static constexpr u32 CONTROLLER_SERIAL_HEX_LEN =
+    CONTROLLER_SERIAL_MAX_BYTES * 2;
 static constexpr f32 UI_SCALE_REFERENCE_HEIGHT = 900.0f;
 static constexpr f32 UI_SCALE_MIN = 1.0f;
 static constexpr f32 UI_SCALE_MAX = 3.0f;
@@ -97,8 +98,7 @@ static constexpr KeyboardButtonMap KEYBOARD_BUTTON_MAP[] = {
     {SDL_SCANCODE_3, PAD_BUTTON_R2},
 };
 
-static constexpr u32 KEYBOARD_BUTTON_COUNT =
-    (u32)countof(KEYBOARD_BUTTON_MAP);
+static constexpr u32 KEYBOARD_BUTTON_COUNT = (u32)countof(KEYBOARD_BUTTON_MAP);
 
 struct Frontend {
   SDL_Window* window;
@@ -347,8 +347,6 @@ void frontend_performance_stats(Frontend* frontend,
   }
 }
 
-
-
 void frontend_set_ui(Frontend* frontend, void (*draw)(void* ctx), void* ctx) {
   if (!frontend) {
     return;
@@ -579,16 +577,16 @@ void frontend_open_file_dialog(Frontend* frontend, char const* title,
 
   frontend->dialog_on_file = on_file;
   frontend->dialog_ctx = ctx;
-  frontend->dialog = new pfd::open_file(title ? title : "Select file", "",
-                                       pfd_filters);
+  frontend->dialog =
+      new pfd::open_file(title ? title : "Select file", "", pfd_filters);
 }
 
 static void frontend_audio_prime(Frontend* frontend, u32 frames) {
   static const s16 silence[SPU_STAGE_FRAMES * FRONTEND_AUDIO_CHANNELS] = {};
   u32 remaining = frames;
   while (remaining > 0) {
-    u32 chunk = remaining < (u32)SPU_STAGE_FRAMES ? remaining
-                                                  : (u32)SPU_STAGE_FRAMES;
+    u32 chunk =
+        remaining < (u32)SPU_STAGE_FRAMES ? remaining : (u32)SPU_STAGE_FRAMES;
     SDL_PutAudioStreamData(frontend->audio, silence,
                            (int)(chunk * FRONTEND_AUDIO_FRAME_BYTES));
     remaining -= chunk;
@@ -820,9 +818,8 @@ static Str frontend_gamepad_identity(Arena* arena, SDL_Gamepad* gamepad,
   // Format: 32 hex digits of the SDL GUID, optionally followed by ':' and
   // hex-encoded serial bytes. The token is restricted to [0-9A-F:] so any
   // valid token survives the settings syntax unchanged.
-  char* buffer =
-      push_array(arena, char,
-                 CONTROLLER_GUID_HEX_LEN + 1 + CONTROLLER_SERIAL_HEX_LEN);
+  char* buffer = push_array(
+      arena, char, CONTROLLER_GUID_HEX_LEN + 1 + CONTROLLER_SERIAL_HEX_LEN);
   SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
   SDL_GUIDToString(guid, buffer, CONTROLLER_GUID_HEX_LEN + 1);
   iz length = CONTROLLER_GUID_HEX_LEN;
@@ -1052,9 +1049,8 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   if (use_saved) {
     initial_width =
         saved->width < FRONTEND_BASE_WIDTH ? FRONTEND_BASE_WIDTH : saved->width;
-    initial_height = saved->height < FRONTEND_BASE_HEIGHT
-                         ? FRONTEND_BASE_HEIGHT
-                         : saved->height;
+    initial_height = saved->height < FRONTEND_BASE_HEIGHT ? FRONTEND_BASE_HEIGHT
+                                                          : saved->height;
 
     // Keep the saved position only when the rect intersects some display;
     // otherwise recenter on the primary display at the clamped size.
@@ -1246,8 +1242,7 @@ bool frontend_wait(Frontend* frontend) {
         break;
       case SDL_EVENT_DROP_FILE:
         if (frontend->on_drop && event.drop.data) {
-          frontend->on_drop(frontend->drop_ctx,
-                            str_from_cstr(event.drop.data));
+          frontend->on_drop(frontend->drop_ctx, str_from_cstr(event.drop.data));
         }
         break;
       case SDL_EVENT_WINDOW_RESIZED:
@@ -1494,9 +1489,8 @@ bool frontend_present(Frontend* frontend) {
         frontend->output_height > 0) {
       // Fit the picture into the window the user sized, centered.
       SDL_FRect dest_rect =
-          fit_destination_rect(frontend->output_width,
-                               frontend->output_height, (u32)out_width,
-                               (u32)out_height);
+          fit_destination_rect(frontend->output_width, frontend->output_height,
+                               (u32)out_width, (u32)out_height);
       SDL_RenderTexture(frontend->renderer, frontend->texture, &src_rect,
                         &dest_rect);
     } else {

@@ -18,8 +18,8 @@ static constexpr u8 GP0_LENGTH_STREAM = 0xFF;
 static constexpr u8 GP0_FLAG_RAW = 0x01;      // TGE
 static constexpr u8 GP0_FLAG_SEMI = 0x02;     // ABE
 static constexpr u8 GP0_FLAG_TEXTURED = 0x04; // TME
-static constexpr u8 GP0_FLAG_QUAD = 0x08;     // quad / polyline / rectangle size
-static constexpr u8 GP0_FLAG_GOURAUD = 0x10;  // IIP
+static constexpr u8 GP0_FLAG_QUAD = 0x08;    // quad / polyline / rectangle size
+static constexpr u8 GP0_FLAG_GOURAUD = 0x10; // IIP
 
 static constexpr u8 GP0_FILL_RECT = 0x02;
 static constexpr u8 GP0_IRQ_REQUEST = 0x1F;
@@ -501,8 +501,7 @@ static inline void vram_put_transfer_plain(Gpu* gpu, u32 x, u32 y, u16 color) {
   gpu->vram[vram_index(x, y)] = color;
 }
 
-static inline void vram_put_transfer_tagged(Gpu* gpu, u32 x, u32 y,
-                                            u16 color) {
+static inline void vram_put_transfer_tagged(Gpu* gpu, u32 x, u32 y, u16 color) {
   iz const index = vram_index(x, y);
   gpu->vram[index] = color;
   gpu->pixel_tags[index] = gpu_prim_tag(gpu);
@@ -1406,11 +1405,10 @@ static void gp1_write_command(Gpu* gpu, u32 command, u32 param) {
 
 static void gp1_write(Gpu* gpu, u32 word) {
   u32 command = (word >> 24) & 0xFF;
-  bool is_info = (command >= GP1_INFO_COMMAND_MIN &&
-                  command <= GP1_INFO_COMMAND_MAX) ||
-                 command == GP1_INFO_MIRROR_50 ||
-                 command == GP1_INFO_MIRROR_90 ||
-                 command == GP1_INFO_MIRROR_D0;
+  bool is_info =
+      (command >= GP1_INFO_COMMAND_MIN && command <= GP1_INFO_COMMAND_MAX) ||
+      command == GP1_INFO_MIRROR_50 || command == GP1_INFO_MIRROR_90 ||
+      command == GP1_INFO_MIRROR_D0;
   if (is_info) {
     gp1_read_info(gpu, word);
     return;

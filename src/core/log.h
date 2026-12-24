@@ -84,7 +84,8 @@ void write(Channel channel, Level level, SourceLoc loc,
   if (!enabled(channel, level)) {
     return;
   }
-  char buffer[1024];
+  constexpr iz MESSAGE_BUFFER_CAPACITY = 1024;
+  char buffer[MESSAGE_BUFFER_CAPACITY];
   auto result = std::format_to_n(buffer, sizeof(buffer), fmt,
                                  std::forward<Args>(args)...);
   write(channel, level, loc, Str{buffer, (iz)(result.out - buffer)});

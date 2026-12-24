@@ -39,9 +39,9 @@ private:
   void truncate();
 
   std::string path_;
-  std::FILE* file_;
+  std::FILE* file_ = nullptr;
   u64 max_bytes_;
-  u64 size_;
+  u64 size_ = 0;
 };
 
 } // namespace log

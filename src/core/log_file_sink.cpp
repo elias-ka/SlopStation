@@ -6,7 +6,7 @@ namespace slop {
 namespace log {
 
 LogFileSink::LogFileSink(std::string path, u64 max_bytes)
-    : path_(std::move(path)), file_(nullptr), max_bytes_(max_bytes), size_(0) {}
+    : path_(std::move(path)), max_bytes_(max_bytes) {}
 
 LogFileSink::~LogFileSink() {
   if (file_) {

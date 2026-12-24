@@ -29,10 +29,16 @@ std::vector<std::shared_ptr<spdlog::sinks::sink>> g_sinks;
 spdlog::level::level_enum to_spdlog(Level level) {
   static_assert(std::to_underlying(Level::Trace) ==
                 std::to_underlying(spdlog::level::trace));
+  static_assert(std::to_underlying(Level::Debug) ==
+                std::to_underlying(spdlog::level::debug));
+  static_assert(std::to_underlying(Level::Info) ==
+                std::to_underlying(spdlog::level::info));
   static_assert(std::to_underlying(Level::Warning) ==
                 std::to_underlying(spdlog::level::warn));
   static_assert(std::to_underlying(Level::Error) ==
                 std::to_underlying(spdlog::level::err));
+  static_assert(std::to_underlying(Level::Critical) ==
+                std::to_underlying(spdlog::level::critical));
   static_assert(std::to_underlying(Level::Off) ==
                 std::to_underlying(spdlog::level::off));
   return static_cast<spdlog::level::level_enum>(std::to_underlying(level));
@@ -43,9 +49,15 @@ char const* const CHANNEL_NAMES[std::to_underlying(Channel::Count)] = {
     "disc",   "mdec",       "gte",     "sio0", "sio1", "pad",   "card",
     "timers", "interrupts", "machine", "jit",  "host", "shell",
 };
+static_assert(countof(CHANNEL_NAMES) == std::to_underlying(Channel::Count),
+              "CHANNEL_NAMES must match the Channel enum");
 
 // `[channel] <level> file:line function: message`, with colour on the level.
 char const* const PATTERN = "[%n] %^<%l>%$ %s:%# %!: %v";
+
+bool logging_initialized() {
+  return g_loggers[std::to_underlying(Channel::Core)] != nullptr;
+}
 
 spdlog::logger* channel_logger(Channel channel) {
   u32 index = std::to_underlying(channel);
@@ -58,7 +70,7 @@ spdlog::logger* channel_logger(Channel channel) {
 } // namespace
 
 void init(Level level) {
-  if (g_loggers[0]) {
+  if (logging_initialized()) {
     set_level(level);
     return;
   }
@@ -110,7 +122,7 @@ bool enabled(Channel channel, Level level) {
 }
 
 bool add_file_sink(Str path, u64 max_bytes) {
-  if (!g_loggers[0] || path.len == 0) {
+  if (!logging_initialized() || path.len == 0) {
     return false;
   }
   std::string text(path.data, (size_t)path.len);
@@ -132,33 +144,38 @@ bool add_file_sink(Str path, u64 max_bytes) {
 
 // Lambdas report themselves as `operator()`, sometimes with a space before the
 // parentheses (`operator ()` on MSVC), which reads poorly in a log line.
+char const* const LAMBDA_OPERATOR = "operator()";
+constexpr size_t COMPACT_NAME_CAPACITY = 48;
+
+bool starts_with_lambda_operator(char const* name) {
+  return std::string_view(name).starts_with(LAMBDA_OPERATOR);
+}
+
 char const* function_name(char const* function) {
   if (!function) {
     return "-";
   }
-  char compact[48];
+  char compact[COMPACT_NAME_CAPACITY];
   bool has_space = false;
-  for (size_t i = 0; i < sizeof(compact) - 1 && function[i] != '\0'; i++) {
+  for (size_t i = 0; i < COMPACT_NAME_CAPACITY - 1 && function[i] != '\0';
+       i++) {
     if (function[i] == ' ') {
       has_space = true;
       break;
     }
   }
   if (!has_space) {
-    return std::strncmp(function, "operator()", 10) == 0 ? "lambda"
-                                                         : function;
+    return starts_with_lambda_operator(function) ? "lambda" : function;
   }
   size_t length = 0;
-  for (char const* c = function; *c && length < sizeof(compact) - 1; c++) {
+  for (char const* c = function; *c && length < COMPACT_NAME_CAPACITY - 1;
+       c++) {
     if (*c != ' ') {
       compact[length++] = *c;
     }
   }
   compact[length] = '\0';
-  if (std::strncmp(compact, "operator()", 10) == 0) {
-    return "lambda";
-  }
-  return function;
+  return starts_with_lambda_operator(compact) ? "lambda" : function;
 }
 
 void write(Channel channel, Level level, SourceLoc loc, Str message) {

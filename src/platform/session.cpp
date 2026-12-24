@@ -36,7 +36,7 @@ bool session_apply_sideload(Machine* machine, Str exe_data, DebugServer* debug,
     LOG_ERROR(Host, "invalid PS-EXE");
     return false;
   }
-  bool pal = (machine->gpu.status & (1u << 20)) != 0;
+  bool pal = machine->gpu.status_pal != 0;
   LOG_INFO(Host, "sideloaded EXE at entry {:08x} (video {})", exe.entry,
            pal ? "PAL" : "NTSC");
   std::fflush(stdout);
@@ -92,6 +92,16 @@ struct TagDump {
   bool done = false;
 };
 
+static bool write_dump_file(char const* path, void const* data, size_t bytes) {
+  FILE* f = std::fopen(path, "wb");
+  if (!f) {
+    return false;
+  }
+  std::fwrite(data, 1, bytes, f);
+  std::fclose(f);
+  return true;
+}
+
 static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   if (dump->path.len == 0 || dump->done || !machine->gpu.tag_ready) {
     return;
@@ -105,17 +115,9 @@ static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   char* tags_c = str_to_cstr(scratch, tags_path);
   char* vram_c = str_to_cstr(scratch, vram_path);
 
-  bool ok = true;
-  if (FILE* f = std::fopen(tags_c, "wb")) {
-    std::fwrite(machine->gpu.tag_snapshot, sizeof(u16), GPU_VRAM_PIXELS, f);
-    std::fclose(f);
-  } else {
-    ok = false;
-  }
-  if (FILE* f = std::fopen(vram_c, "wb")) {
-    std::fwrite(machine->gpu.vram, sizeof(u16), GPU_VRAM_PIXELS, f);
-    std::fclose(f);
-  } else {
+  size_t const bytes = sizeof(u16) * (size_t)GPU_VRAM_PIXELS;
+  bool ok = write_dump_file(tags_c, machine->gpu.tag_snapshot, bytes);
+  if (!write_dump_file(vram_c, machine->gpu.vram, bytes)) {
     ok = false;
   }
 
@@ -131,6 +133,9 @@ static void maybe_dump_tags(Machine* machine, TagDump* dump) {
 // writes) inside one guest frame therefore lands on distinct SPU samples, as
 // it would on the cycle clock, while playback still follows the host queue.
 static constexpr u64 HOST_AUDIO_CHUNK_CYCLES = 32768;
+
+// Chunk size for the scheduled run when host audio is not pacing progress.
+static constexpr u64 SCHEDULED_RUN_CYCLES = 4'000'000;
 
 struct HostAudioPacer {
   u32 wanted;
@@ -175,9 +180,6 @@ static void host_audio_step(HostAudioPacer* pacer, Machine* machine,
   } else {
     target = (u64)pacer->wanted * elapsed / pacer->field_cycles;
   }
-  if (target > pacer->wanted) {
-    target = pacer->wanted;
-  }
   if (target <= pacer->produced) {
     return;
   }
@@ -204,7 +206,7 @@ SessionResult session_run(SessionConfig const& config) {
   Tty tty{};
   SideloadState sideload{config.exe_data, config.sideload_pending};
   u64 boot_budget = SIDELOAD_BOOT_BUDGET;
-  TagDump dump{config.tag_dump_path, config.tag_dump_field, false};
+  TagDump dump{config.tag_dump_path, config.tag_dump_field};
   u64 fields = 0;
 
   for (;;) {
@@ -240,9 +242,9 @@ SessionResult session_run(SessionConfig const& config) {
                        : machine_run(machine,
                                      audio.wanted > 0
                                          ? (u64)HOST_AUDIO_CHUNK_CYCLES
-                                         : 4'000'000,
+                                         : SCHEDULED_RUN_CYCLES,
                                      host.stop_on_frame);
-      if (debug && attached) {
+      if (attached) {
         debug_server_after_step(debug);
       }
       tty_poll_bios(&tty, &machine->cpu);

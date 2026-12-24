@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <print>
 
+static constexpr iz BIOS_PATH_BUFFER_SIZE = 1024;
+
 static Str prompt_bios_path(char* buffer, iz capacity) {
   std::print("BIOS path: ");
   std::fflush(stdout);
@@ -16,7 +18,7 @@ static Str prompt_bios_path(char* buffer, iz capacity) {
   return str_trim(str_from_cstr(buffer));
 }
 
-static bool null_should_continue(void*) { return true; }
+static bool always_continue(void*) { return true; }
 
 int main(int argc, char** argv) {
   if (options_version_requested(argc, argv)) {
@@ -37,7 +39,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  char bios_buffer[1024] = {};
+  char bios_buffer[BIOS_PATH_BUFFER_SIZE] = {};
   if (options.bios.len == 0 && options.exe.len == 0 && options.cd.len == 0) {
     options.bios = prompt_bios_path(bios_buffer, (iz)sizeof(bios_buffer));
     if (options.bios.len == 0) {
@@ -47,11 +49,10 @@ int main(int argc, char** argv) {
   }
 
   Launch launch{};
+  DEFER({ launch_finish(&launch); });
   if (!launch_prepare(options, LaunchHost{}, &launch)) {
-    launch_finish(&launch);
     return 1;
   }
-  DEFER({ launch_finish(&launch); });
 
   // The scheduled run stops at the BIOS TTY call sites, so the poller sees
   // every write without single-stepping the whole boot.
@@ -60,7 +61,7 @@ int main(int argc, char** argv) {
       .debug = launch.debug,
       .host =
           {
-              .should_continue = null_should_continue,
+              .should_continue = always_continue,
               .flush_chunks = true,
           },
       .exe_data = launch.exe_data,

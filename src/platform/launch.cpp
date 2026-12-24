@@ -23,10 +23,18 @@ static bool launch_fail(Launch* launch, std::string_view message) {
   return false;
 }
 
+static bool read_file_or_fail(Arena* persistent, Str path, Str* data,
+                              char const* kind, Launch* launch) {
+  if (!file_read(persistent, path, data)) {
+    return launch_fail(launch, std::format("could not read {}: {}", kind, path));
+  }
+  return true;
+}
+
 static bool load_bios(Arena* persistent, Str path, Str* bios_data,
                       Launch* launch) {
-  if (!file_read(persistent, path, bios_data)) {
-    return launch_fail(launch, std::format("could not read BIOS: {}", path));
+  if (!read_file_or_fail(persistent, path, bios_data, "BIOS", launch)) {
+    return false;
   }
   if (bios_data->len != (iz)BUS_BIOS_SIZE) {
     return launch_fail(launch,
@@ -38,10 +46,51 @@ static bool load_bios(Arena* persistent, Str path, Str* bios_data,
 
 static bool read_exe(Arena* persistent, Str path, Str* exe_data,
                      Launch* launch) {
-  if (!file_read(persistent, path, exe_data)) {
-    return launch_fail(launch, std::format("could not read EXE: {}", path));
+  return read_file_or_fail(persistent, path, exe_data, "EXE", launch);
+}
+
+// Returns the BIOS image to run: the original, or a patched copy when fast
+// boot applies. Sets `*patched` when a copy was made.
+static u8 const* apply_fast_boot_patch(Arena* persistent, Options const& options,
+                                       bool disc_present, Str bios_data,
+                                       bool* patched) {
+  *patched = false;
+  u8 const* original = (u8 const*)bios_data.data;
+  if (!options.fast_boot || !disc_present || options.exe.len > 0 ||
+      bios_data.len == 0) {
+    return original;
   }
-  return true;
+  KnownBios const* known = bios_identify(original, bios_data.len);
+  if (!known) {
+    LOG_WARNING(Host, "fast boot unavailable: unknown BIOS; using full boot");
+    return original;
+  }
+  if (known->fast_boot == BiosFastBootType::None) {
+    LOG_WARNING(Host, "fast boot unavailable for {}; using full boot",
+                known->description);
+    return original;
+  }
+
+  iz patch_offset = 0;
+  char const* patch_kind = "shell routine";
+  if (!fast_boot_find_shell_routine(original, bios_data.len, &patch_offset)) {
+    patch_offset = FAST_BOOT_SHELL_ENTRY_OFFSET;
+    patch_kind = "shell entry";
+  }
+  if (patch_offset + FAST_BOOT_STUB_SIZE > bios_data.len) {
+    LOG_WARNING(Host,
+                "fast boot unavailable for {}: patch out of range; "
+                "using full boot",
+                known->description);
+    return original;
+  }
+  u8* patched_bios = push_array(persistent, u8, bios_data.len);
+  mem_copy(patched_bios, bios_data.data, bios_data.len);
+  fast_boot_patch_stub(patched_bios, bios_data.len, patch_offset);
+  *patched = true;
+  LOG_INFO(Host, "fast boot: {} type 1, patched {} at {:05x}",
+           known->description, patch_kind, patch_offset);
+  return patched_bios;
 }
 
 bool launch_prepare(Options const& options, LaunchHost const& host,
@@ -95,43 +144,11 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   }
   LOG_INFO(Host, "console region: {}", region_name(region));
 
-  u8 const* machine_bios = (u8 const*)bios_data.data;
-  iz machine_bios_len = bios_data.len;
   bool fast_boot_patched = false;
-  if (options.fast_boot && launch->disc.present && options.exe.len == 0 &&
-      bios_data.len > 0) {
-    KnownBios const* known =
-        bios_identify((u8 const*)bios_data.data, bios_data.len);
-    if (!known) {
-      LOG_WARNING(Host,
-                  "fast boot unavailable: unknown BIOS; using full boot");
-    } else if (known->fast_boot == BiosFastBootType::None) {
-      LOG_WARNING(Host, "fast boot unavailable for {}; using full boot",
-                  known->description);
-    } else {
-      iz patch_offset = 0;
-      char const* patch_kind = "shell routine";
-      bool const routine_found = fast_boot_find_shell_routine(
-          (u8 const*)bios_data.data, bios_data.len, &patch_offset);
-      if (!routine_found) {
-        patch_offset = FAST_BOOT_SHELL_ENTRY_OFFSET;
-        patch_kind = "shell entry";
-      }
-      if (patch_offset + FAST_BOOT_STUB_SIZE > bios_data.len) {
-        LOG_WARNING(Host, "fast boot unavailable for {}: patch out of range; "
-                          "using full boot",
-                    known->description);
-      } else {
-        u8* patched = push_array(persistent, u8, bios_data.len);
-        mem_copy(patched, bios_data.data, bios_data.len);
-        fast_boot_patch_stub(patched, bios_data.len, patch_offset);
-        machine_bios = patched;
-        fast_boot_patched = true;
-        LOG_INFO(Host, "fast boot: {} type 1, patched {} at {:05x}",
-                 known->description, patch_kind, patch_offset);
-      }
-    }
-  }
+  u8 const* machine_bios = apply_fast_boot_patch(
+      persistent, options, launch->disc.present, bios_data,
+      &fast_boot_patched);
+  iz machine_bios_len = bios_data.len;
 
   MachineConfig config{
       .bios = machine_bios,

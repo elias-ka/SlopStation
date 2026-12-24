@@ -112,7 +112,7 @@ enum : u32 {
   MACHINE_DEVICE_SPU = 1u << 5,
   MACHINE_DEVICE_MDEC = 1u << 6,
   MACHINE_DEVICE_TRACE = 1u << 7,
-  MACHINE_DEVICE_ALL = (1u << 8) - 1u,
+  MACHINE_DEVICE_ALL = (MACHINE_DEVICE_TRACE << 1) - 1u,
 };
 
 enum : u32 {
@@ -121,7 +121,7 @@ enum : u32 {
   MACHINE_IRQ_SPU = 1u << 2,
   MACHINE_IRQ_SIO0 = 1u << 3,
   MACHINE_IRQ_SIO1 = 1u << 4,
-  MACHINE_IRQ_ALL = (1u << 5) - 1u,
+  MACHINE_IRQ_ALL = (MACHINE_IRQ_SIO1 << 1) - 1u,
 };
 
 struct Machine {

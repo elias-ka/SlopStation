@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base.h"
+#include "jit_mode.h"
 
 // Shared command-line and manifest helpers for the runners.
 
@@ -18,6 +19,8 @@ struct CommonOptions {
   NameList names{};
 };
 
+struct Machine;
+
 [[nodiscard]] bool runner_name_add(NameList* list, Str name);
 [[nodiscard]] bool runner_name_selected(Str name, NameList const* list);
 
@@ -25,3 +28,22 @@ struct CommonOptions {
 // number of fields written, up to `capacity`. A trailing separator produces an
 // empty final field.
 iz split_fields(Str line, Str* fields, iz capacity);
+
+// Advances `rest` past blank and '#' comment lines and splits the next data
+// line with split_fields(). Returns 0 when the manifest has no data lines left.
+iz runner_manifest_fields(Str* rest, Str* fields, iz capacity);
+
+// Parses one of the runner CLI value arguments, printing the shared diagnostic
+// on failure.
+[[nodiscard]] bool runner_parse_budget(Str text, u32* budget);
+[[nodiscard]] bool runner_parse_jit_mode(Str text, JitMode* jit);
+
+// Creates and installs the JIT backend when requested, reporting unavailable
+// or failed backends. Returns true for JitMode::Off and on success.
+[[nodiscard]] bool runner_enable_jit(Machine* machine, JitMode jit);
+
+// Runs the scheduled machine for up to `budget` cycles, acknowledging watch
+// points between slices.
+void runner_run_machine_budget(Machine* machine, u32 budget);
+
+void runner_print_summary(iz ran, iz passed, iz failed);

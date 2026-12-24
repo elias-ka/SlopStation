@@ -277,6 +277,20 @@ slopstation_set_compile_options(slopstation_dbg)
 if(BUILD_TESTING)
     add_executable(slopstation_test
         "tests/test_base.cpp"
+        "tests/test_audio.cpp"
+        "tests/test_cases.h"
+        "tests/test_cdrom.cpp"
+        "tests/test_cpu.cpp"
+        "tests/test_debug_state.cpp"
+        "tests/test_devices.cpp"
+        "tests/test_disc.cpp"
+        "tests/test_foundation.cpp"
+        "tests/test_jit.cpp"
+        "tests/test_machine.cpp"
+        "tests/test_mdec.cpp"
+        "tests/test_raster.cpp"
+        "tests/test_scheduled.cpp"
+        "tests/test_support.h"
     )
 
     target_link_libraries(slopstation_test PRIVATE slopstation_host slopstation_testing)
@@ -306,6 +320,7 @@ endif()
 
 add_executable(slopstation_test_cpu
     "tests/cpu_test_runner.cpp"
+    "tests/runner_jit.cpp"
 )
 
 target_link_libraries(slopstation_test_cpu PRIVATE slopstation_testing)
@@ -314,6 +329,7 @@ slopstation_enable_jit(slopstation_test_cpu)
 
 add_executable(slopstation_test_peterlemon
     "tests/peterlemon_runner.cpp"
+    "tests/runner_jit.cpp"
 )
 
 target_link_libraries(slopstation_test_peterlemon PRIVATE slopstation_testing)
@@ -330,6 +346,7 @@ slopstation_enable_jit(slopstation_bench)
 
 add_executable(slopstation_test_gpu
     "tests/gpu_test_runner.cpp"
+    "tests/runner_jit.cpp"
     "platform/stb_image_write_impl.cpp"
 )
 
@@ -339,6 +356,7 @@ slopstation_enable_jit(slopstation_test_gpu)
 
 add_executable(slopstation_test_spu
     "tests/spu_test_runner.cpp"
+    "tests/runner_jit.cpp"
 )
 
 target_link_libraries(slopstation_test_spu PRIVATE slopstation_testing)

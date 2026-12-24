@@ -241,6 +241,11 @@ if(SLOPSTATION_BUILD_SDL)
     target_link_libraries(slopstation PRIVATE slopstation_host SDL3::SDL3 imgui
         portable_file_dialogs)
     slopstation_set_compile_options(slopstation)
+    # The windowed shell has its own PCH: the shared core PCH plus SDL and
+    # ImGui, which only this target includes.
+    target_precompile_headers(slopstation PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/pch.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/pch.h")
     if(WIN32)
         target_sources(slopstation PRIVATE "app/slopstation.rc")
     endif()
@@ -392,14 +397,14 @@ if(BUILD_TESTING)
     add_test(NAME slopstation_test_spu_help COMMAND slopstation_test_spu --help)
 endif()
 
-# Every target shares slopstation_set_compile_options, so the slopstation_core PCH artifact is
-# reusable. If a future target adds a definition, give it its own PCH instead
-# of reusing this one.
+# Every target except the windowed shell shares slopstation_set_compile_options, so the
+# slopstation_core PCH artifact is reusable. slopstation builds its own PCH with
+# the SDL/ImGui headers. If a future target adds a definition, give it its own
+# PCH instead of reusing this one.
 foreach(slopstation_target IN ITEMS
         slopstation_host
         slopstation_testing
         slopstation_cli
-        slopstation
         slopstation_dbg
         slopstation_test
         slopstation_test_cpu

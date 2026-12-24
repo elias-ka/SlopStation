@@ -21,10 +21,14 @@ bool options_version_requested(int argc, char** argv) {
   return false;
 }
 
+char const* options_version_string() {
+  return SLOP_VERSION;
+}
+
 void options_print_version(FrontendKind frontend) {
   char const* program =
       frontend == FrontendKind::App ? "slopstation" : "slopstation_cli";
-  std::println("{} {}", program, SLOP_VERSION);
+  std::println("{} {}", program, options_version_string());
 }
 
 static void print_help(char const* program, bool app) {

@@ -66,5 +66,8 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
 // reading the settings file so `--version` has no side effects.
 bool options_version_requested(int argc, char** argv);
 
+// The build version baked into the generated version header.
+char const* options_version_string();
+
 // Prints "<program> <version>" for the frontend that asked.
 void options_print_version(FrontendKind frontend);

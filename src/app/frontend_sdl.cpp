@@ -1,12 +1,11 @@
 #include "frontend_sdl.h"
 #include "log.h"
+#include "options.h"
 #include "str_format.h"
 #include "ui.h"
 
 #include "gpu.h"
 #include "pad.h"
-
-#include "slopstation/version.h"
 
 #include <SDL3/SDL.h>
 
@@ -714,11 +713,13 @@ static void frontend_ui_shutdown(Frontend* frontend) {
 // The title names the build first: `SlopStation <version>` in the launcher and
 // `SlopStation <version> | <game>` while a game runs.
 static Str compose_title(Arena* arena, Str title) {
-  return title.len > 0
-             ? str_concat(arena,
-                          str_from_cstr("SlopStation " SLOP_VERSION " | "),
-                          title)
-             : str_from_cstr("SlopStation " SLOP_VERSION);
+  Str prefix = str_concat(arena, str_from_cstr("SlopStation "),
+                          str_from_cstr(options_version_string()));
+  if (title.len == 0) {
+    return prefix;
+  }
+  return str_concat(arena, str_concat(arena, prefix, str_from_cstr(" | ")),
+                    title);
 }
 
 static void snapshot_publish(PadSnapshotSlot* slot, PadState const& state) {

@@ -129,9 +129,10 @@ void idct(s16 const* scale, s32 const* input, s32* output) {
 // scalezag in Q12, so the result is Q12 and descales once at the end.
 // ps1_docs/cpu/mdec/macroblockdecodermdec.md, fast_idct_core.
 void idct_fast(s32 const* input, s32* output) {
-  s32 src[64];
-  s32 dst[64];
-  mem_copy(src, input, (iz)sizeof(src));
+  s32 buf_a[64];
+  s32 buf_b[64];
+  s32 const* src = input;
+  s32* dst = buf_a;
 
   for (u32 pass = 0; pass < 2; pass++) {
     for (u32 i = 0; i < 8; i++) {
@@ -177,7 +178,8 @@ void idct_fast(s32 const* input, s32* output) {
       dst[i * 8 + 4] = (s32)(tmp3 + tmp4);
       dst[i * 8 + 3] = (s32)(tmp3 - tmp4);
     }
-    mem_copy(src, dst, (iz)sizeof(src));
+    src = dst;
+    dst = dst == buf_a ? buf_b : buf_a;
   }
 
   for (u32 i = 0; i < 64; i++) {
@@ -187,9 +189,7 @@ void idct_fast(s32 const* input, s32* output) {
 
 bool rl_decode_block(Mdec const* mdec, iz* cursor, iz half_count, s32* block,
                      u16 const* quant) {
-  for (iz i = 0; i < 64; i++) {
-    block[i] = 0;
-  }
+  mem_zero(block, (iz)sizeof(s32) * 64);
 
   while (*cursor < half_count && half_at(mdec, *cursor) == 0xFE00) {
     (*cursor)++;
@@ -237,10 +237,14 @@ void compose_macroblock(Mdec* mdec, s32 const blocks[6][64]) {
   if (mdec->depth < 2) {
     return;
   }
-  iz bytes_per_pixel = mdec->depth == 2 ? 3 : 2;
+  bool const bpp24 = mdec->depth == 2;
+  bool const signed_output = mdec->signed_output;
+  bool const bit15 = mdec->bit15;
+  iz bytes_per_pixel = bpp24 ? 3 : 2;
   if (mdec->output_bytes + 256 * bytes_per_pixel > MDEC_OUTPUT_BYTES) {
     return;
   }
+  u8* out = mdec->output + mdec->output_bytes;
 
   for (u32 y = 0; y < 16; y++) {
     for (u32 x = 0; x < 16; x++) {
@@ -256,7 +260,7 @@ void compose_macroblock(Mdec* mdec, s32 const blocks[6][64]) {
       s32 ri = clamp_s32(round_s32(r), -128, 127);
       s32 gi = clamp_s32(round_s32(g), -128, 127);
       s32 bi = clamp_s32(round_s32(b), -128, 127);
-      if (!mdec->signed_output) {
+      if (!signed_output) {
         ri += 128;
         gi += 128;
         bi += 128;
@@ -264,21 +268,22 @@ void compose_macroblock(Mdec* mdec, s32 const blocks[6][64]) {
 
       // Output follows the VRAM pixel formats: 24bpp stores R,G,B bytes
       // and 15bpp packs R in bits 0-4. ps1_docs/gpu/video-memory-vram.md
-      if (mdec->depth == 2) {
-        mdec->output[mdec->output_bytes++] = (u8)ri;
-        mdec->output[mdec->output_bytes++] = (u8)gi;
-        mdec->output[mdec->output_bytes++] = (u8)bi;
+      if (bpp24) {
+        *out++ = (u8)ri;
+        *out++ = (u8)gi;
+        *out++ = (u8)bi;
       } else {
         u16 pixel = (u16)(((ri >> 3) & 0x1F) | (((gi >> 3) & 0x1F) << 5) |
                           (((bi >> 3) & 0x1F) << 10));
-        if (mdec->bit15) {
+        if (bit15) {
           pixel |= 0x8000u;
         }
-        mdec->output[mdec->output_bytes++] = (u8)(pixel & 0xFFu);
-        mdec->output[mdec->output_bytes++] = (u8)(pixel >> 8);
+        *out++ = (u8)(pixel & 0xFFu);
+        *out++ = (u8)(pixel >> 8);
       }
     }
   }
+  mdec->output_bytes = (iz)(out - mdec->output);
 }
 
 enum class MdecDrain {

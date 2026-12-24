@@ -68,15 +68,14 @@ u32 dma_read(Dma* dma, u32 offset, u32 width) {
     if (reg == 0xC) {
       reg = 0x8;
     }
-    if (channel < DMA_CHANNEL_COUNT) {
-      DmaChannel* ch = &dma->channel[channel];
-      if (reg == 0x0) {
-        value = ch->madr;
-      } else if (reg == 0x4) {
-        value = ch->bcr;
-      } else if (reg == 0x8) {
-        value = ch->chcr;
-      }
+    DCHECK(channel < DMA_CHANNEL_COUNT);
+    DmaChannel* ch = &dma->channel[channel];
+    if (reg == 0x0) {
+      value = ch->madr;
+    } else if (reg == 0x4) {
+      value = ch->bcr;
+    } else if (reg == 0x8) {
+      value = ch->chcr;
     }
   } else if ((offset & ~3u) == DMA_DPCR_OFFSET) {
     value = dma->control;
@@ -98,9 +97,7 @@ bool dma_write(Dma* dma, u32 offset, u32 value, u32 width) {
     if (reg == 0xC) {
       reg = 0x8;
     }
-    if (channel >= DMA_CHANNEL_COUNT) {
-      return false;
-    }
+    DCHECK(channel < DMA_CHANNEL_COUNT);
 
     DmaChannel* ch = &dma->channel[channel];
     if (reg == 0x0) {
@@ -389,6 +386,27 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
                                                 : (u32)word_count);
 }
 
+static u64 dma_block_words(DmaChannel const* ch) {
+  u32 sync = (u32)ch->chcr_sync;
+  u32 blocks = (ch->bcr >> 16) & 0xFFFFu;
+  u32 block_size = ch->bcr & 0xFFFFu;
+  if (sync == 0) {
+    block_size = ch->bcr & 0xFFFFu;
+    if (block_size == 0) {
+      block_size = 0x10000;
+    }
+    blocks = 1;
+  } else {
+    if (blocks == 0) {
+      blocks = 0x10000;
+    }
+    if (block_size == 0) {
+      block_size = 0x10000;
+    }
+  }
+  return (u64)blocks * block_size;
+}
+
 static void dma_run_gpu(Machine* machine) {
   DmaChannel* ch = &machine->dma.channel[DMA_CHANNEL_GPU];
   u32 sync = (u32)ch->chcr_sync;
@@ -406,24 +424,7 @@ static void dma_run_gpu(Machine* machine) {
     return;
   }
 
-  u32 blocks = (ch->bcr >> 16) & 0xFFFFu;
-  u32 block_size = ch->bcr & 0xFFFFu;
-  if (blocks == 0) {
-    blocks = 0x10000;
-  }
-  if (block_size == 0) {
-    block_size = 0x10000;
-  }
-  if (sync == 0) {
-    // Burst mode uses BCR as a plain word count.
-    block_size = ch->bcr & 0xFFFFu;
-    if (block_size == 0) {
-      block_size = 0x10000;
-    }
-    blocks = 1;
-  }
-
-  u64 word_count = (u64)blocks * (u64)block_size;
+  u64 word_count = dma_block_words(ch);
   dma_run_gpu_block(machine, to_device, sync == 1, word_count);
 }
 
@@ -463,24 +464,7 @@ static void dma_run_cdrom(Machine* machine) {
     return;
   }
 
-  u64 word_count = 0;
-  if (sync == 0) {
-    u32 words = ch->bcr & 0xFFFFu;
-    if (words == 0) {
-      words = 0x10000;
-    }
-    word_count = words;
-  } else {
-    u32 blocks = (ch->bcr >> 16) & 0xFFFFu;
-    u32 block_size = ch->bcr & 0xFFFFu;
-    if (blocks == 0) {
-      blocks = 0x10000;
-    }
-    if (block_size == 0) {
-      block_size = 0x10000;
-    }
-    word_count = (u64)blocks * (u64)block_size;
-  }
+  u64 word_count = dma_block_words(ch);
 
   if (!machine->cdrom.data_request && !dma->cdrom_underflow_reported) {
     LOG_WARNING(Dma, "CD-ROM DMA started with no prepared sector");
@@ -523,24 +507,7 @@ static void dma_run_spu(Machine* machine) {
   u32 sync = (u32)ch->chcr_sync;
   bool to_device = ch->chcr_direction != 0;
 
-  u64 word_count = 0;
-  if (sync == 0) {
-    u32 words = ch->bcr & 0xFFFFu;
-    if (words == 0) {
-      words = 0x10000;
-    }
-    word_count = words;
-  } else {
-    u32 blocks = (ch->bcr >> 16) & 0xFFFFu;
-    u32 block_size = ch->bcr & 0xFFFFu;
-    if (blocks == 0) {
-      blocks = 0x10000;
-    }
-    if (block_size == 0) {
-      block_size = 0x10000;
-    }
-    word_count = (u64)blocks * (u64)block_size;
-  }
+  u64 word_count = dma_block_words(ch);
 
   // Data only moves while the SPU's applied transfer mode matches the
   // direction; the channel still completes so software cannot hang.
@@ -592,11 +559,8 @@ static void dma_run_spu(Machine* machine) {
         } else {
           u32* dst = (u32*)(machine->bus.ram + ram_offset);
           spu_transfer_read_words(&machine->spu, dst, (u32)run);
-          for (u32 k = 0; k < (u32)run; k++) {
-            code_cache_note_dma_ram_write(
-                &machine->cache, &machine->bus,
-                (addr + k * 4u) & 0x00FFFFFFu);
-          }
+          code_cache_note_dma_ram_range(&machine->cache, &machine->bus, addr,
+                                        (u32)run);
         }
         addr = (addr + (u32)run * 4u) & 0x00FFFFFFu;
         words += (u32)run;
@@ -634,27 +598,6 @@ static void dma_run_spu(Machine* machine) {
   dma->delay_bus_error = bus_error;
   dma->delay_active = true;
   machine->spu.transfer_busy = true;
-}
-
-static u64 dma_block_words(DmaChannel const* ch) {
-  u32 sync = (u32)ch->chcr_sync;
-  u32 blocks = (ch->bcr >> 16) & 0xFFFFu;
-  u32 block_size = ch->bcr & 0xFFFFu;
-  if (sync == 0) {
-    block_size = ch->bcr & 0xFFFFu;
-    if (block_size == 0) {
-      block_size = 0x10000;
-    }
-    blocks = 1;
-  } else {
-    if (blocks == 0) {
-      blocks = 0x10000;
-    }
-    if (block_size == 0) {
-      block_size = 0x10000;
-    }
-  }
-  return (u64)blocks * block_size;
 }
 
 static void dma_run_mdec(Machine* machine, bool to_device) {

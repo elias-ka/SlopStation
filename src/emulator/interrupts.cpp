@@ -36,8 +36,7 @@ void interrupts_write(Interrupts* interrupts, u32 offset, u32 value,
   if (offset < INTERRUPTS_MASK_OFFSET) {
     // I_STAT is write-0-to-acknowledge: a zero bit clears its source and a
     // one bit leaves it unchanged.
-    interrupts->status &= raw;
-    interrupts->status &= INTERRUPTS_SOURCE_MASK;
+    interrupts->status = (interrupts->status & raw) & INTERRUPTS_SOURCE_MASK;
   } else {
     interrupts->mask = raw & INTERRUPTS_SOURCE_MASK;
   }
@@ -46,8 +45,8 @@ void interrupts_write(Interrupts* interrupts, u32 offset, u32 value,
 void interrupts_raise(Interrupts* interrupts, u32 source) {
   DCHECK(interrupts);
   CHECK(source < INTERRUPTS_SOURCE_COUNT);
-  interrupts->status |= 1u << source;
-  interrupts->status &= INTERRUPTS_SOURCE_MASK;
+  interrupts->status =
+      (interrupts->status | (1u << source)) & INTERRUPTS_SOURCE_MASK;
 }
 
 void interrupts_update_cpu(Interrupts* interrupts, Cpu* cpu) {

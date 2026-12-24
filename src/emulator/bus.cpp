@@ -5,6 +5,12 @@
 
 static bool is_kseg1(u32 addr) { return (addr & 0xE0000000) == 0xA0000000; }
 
+// The scratchpad has no KSEG1 address. ps1_docs/system/memorymap.md
+static bool is_scratchpad_paddr(u32 paddr, bool kseg1) {
+  return !kseg1 && paddr >= BUS_SCRATCH_BASE &&
+         paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE;
+}
+
 // Segment aliases share the physical map. The window maps all three so a guest
 // virtual address is always the host offset. ps1_docs/system/memorymap.md
 static u32 const SEGMENT_BASES[] = {0x00000000u, 0x80000000u, 0xA0000000u};
@@ -33,9 +39,8 @@ static bool overlaps_fast_page(Bus* bus, u32 paddr, u32 size) {
 }
 
 static bool region_overlaps_fast_page(Bus* bus, u32 base, u32 size) {
-  static u32 const SEGMENT_OFFSETS[] = {0x00000000u, 0x80000000u, 0xA0000000u};
-  for (iz i = 0; i < countof(SEGMENT_OFFSETS); i++) {
-    if (overlaps_fast_page(bus, SEGMENT_OFFSETS[i] + base, size)) {
+  for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
+    if (overlaps_fast_page(bus, SEGMENT_BASES[i] + base, size)) {
       return true;
     }
   }
@@ -67,8 +72,6 @@ static void bus_map_bios_costs(Bus* bus) {
 // block share the 1F80h page, so the 1 KiB scratchpad is special-cased in
 // bus_data_cycles.
 static void bus_rebuild_costs(Bus* bus) {
-  mem_zero(bus->page_cycles, (iz)sizeof(u8) * BUS_PAGE_COUNT);
-
   for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
     u32 base = SEGMENT_BASES[i];
     map_costs(bus, base + BUS_RAM_BASE, bus->ram_mirror_size, 7);
@@ -318,8 +321,6 @@ static void update_bios_mirror_pages(Bus* bus) {
 static void bus_rebuild_pages(Bus* bus) {
   bus->map_generation++;
   bus->code_generation++;
-  mem_zero(bus->read_page, (iz)sizeof(u8*) * BUS_PAGE_COUNT);
-  mem_zero(bus->write_page, (iz)sizeof(u8*) * BUS_PAGE_COUNT);
 
   // The BIOS mirror covers the last 4 MiB of the 512 MiB region
   // (ps1_docs/system/memorymap.md).
@@ -349,10 +350,12 @@ void bus_init(Bus* bus, Arena* arena, u8* ram, u8* bios, u8* scratch,
   bus->scratch = scratch;
   bus->window = window;
   bus->fastmem_base = window ? window->base : nullptr;
-  bus->read_page = push_array_no_zero(arena, u8*, BUS_PAGE_COUNT);
-  bus->write_page = push_array_no_zero(arena, u8*, BUS_PAGE_COUNT);
-  bus->page_cycles = push_array_no_zero(arena, u8, BUS_PAGE_COUNT);
-  bus->discard_page = push_array(arena, u8, BUS_PAGE_SIZE);
+  // Zero the lookup and cost tables once here; mapping updates overwrite
+  // every entry that can ever be mapped, so rebuilds leave unmapped entries 0.
+  bus->read_page = push_array(arena, u8*, BUS_PAGE_COUNT);
+  bus->write_page = push_array(arena, u8*, BUS_PAGE_COUNT);
+  bus->page_cycles = push_array(arena, u8, BUS_PAGE_COUNT);
+  bus->discard_page = push_array_no_zero(arena, u8, BUS_PAGE_SIZE);
   bus->bios_cycles = 27;
   bus_reset(bus);
 }
@@ -436,8 +439,7 @@ bool bus_is_cached(u32 addr) { return addr < 0xA0000000u; }
 u32 bus_data_cycles(Bus const* bus, u32 addr) {
   DCHECK(bus);
   u32 paddr = addr & 0x1FFFFFFFu;
-  if (!is_kseg1(addr) && paddr >= BUS_SCRATCH_BASE &&
-      paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE) {
+  if (is_scratchpad_paddr(paddr, is_kseg1(addr))) {
     return 1;
   }
   u8 cost = bus->page_cycles[addr >> BUS_PAGE_SHIFT];
@@ -503,8 +505,7 @@ static u32 bus_read_slow(Bus* bus, u32 addr) {
 
   // The scratchpad is data-only and has no KSEG1 address
   // (ps1_docs/system/memorymap.md).
-  if (!kseg1 && paddr >= BUS_SCRATCH_BASE &&
-      paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE) {
+  if (is_scratchpad_paddr(paddr, kseg1)) {
     return load_value<Width>(bus->scratch + (paddr - BUS_SCRATCH_BASE));
   }
 
@@ -590,8 +591,7 @@ static void bus_write_slow(Bus* bus, u32 addr, u32 value) {
   u32 paddr = addr & 0x1FFFFFFF;
   bool kseg1 = is_kseg1(addr);
 
-  if (!kseg1 && paddr >= BUS_SCRATCH_BASE &&
-      paddr < BUS_SCRATCH_BASE + BUS_SCRATCH_SIZE) {
+  if (is_scratchpad_paddr(paddr, kseg1)) {
     store_value<Width>(bus->scratch + (paddr - BUS_SCRATCH_BASE), value);
     return;
   }
@@ -680,8 +680,13 @@ bool bus_fetch_is_low_ram(Bus const* bus, u32 addr) {
 }
 
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr) {
-  return bus_fetch_is_ram(bus, addr) || bus_fetch_is_low_ram(bus, addr) ||
-         bus_fetch_is_bios(bus, addr);
+  DCHECK(bus);
+  if ((addr & 3u) != 0) {
+    return false;
+  }
+  u8* page = bus->read_page[addr >> BUS_PAGE_SHIFT];
+  return page_in_region(page, bus->ram, BUS_RAM_SIZE) ||
+         page_in_region(page, bus->bios, BUS_BIOS_SIZE);
 }
 
 u8* bus_fastmem_base(Bus const* bus) {

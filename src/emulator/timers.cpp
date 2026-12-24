@@ -14,9 +14,7 @@ static TimerChannel* channel_for(Timers* timers, u32 offset, u32* reg) {
     return nullptr;
   }
   u32 index = offset / TIMERS_STRIDE;
-  if (index >= TIMERS_COUNT) {
-    return nullptr;
-  }
+  DCHECK(index < TIMERS_COUNT);
   *reg = offset % TIMERS_STRIDE;
   return &timers->channel[index];
 }

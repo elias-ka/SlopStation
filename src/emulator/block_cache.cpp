@@ -420,8 +420,7 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
         op->flags |= BLOCK_OP_LOADS;
       }
       if (f.rs >= 16) {
-        op->aux = ((f.rs & 0xFu) << 21) | (f.rt << 16) | (f.rd << 11) |
-                  (f.sa << 6) | f.funct;
+        op->aux = inst & 0x01FFFFFFu;
       }
     }
     break;
@@ -669,6 +668,27 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
   return false;
 }
 
+// Classifies the load-delay mode for a sequence of decoded ops: a load whose
+// successor neither reads nor overwrites its destination can commit
+// immediately, a successor that writes the destination cancels the load, and
+// a successor that reads it keeps the documented delay.
+static void assign_load_modes(CachedOp* ops, u32 count) {
+  for (u32 i = 0; i + 1 < count; i++) {
+    CachedOp* op = &ops[i];
+    if (!op_queues_load(op)) {
+      continue;
+    }
+    CachedOp const* next = &ops[i + 1];
+    if (op_reads_reg(next, op->writes_reg)) {
+      op->load_mode = BLOCK_LOAD_DELAYED;
+    } else if (next->writes_reg == op->writes_reg) {
+      op->load_mode = BLOCK_LOAD_CANCEL;
+    } else {
+      op->load_mode = BLOCK_LOAD_IMMEDIATE;
+    }
+  }
+}
+
 static void compiled_list_remove(CodeCache* cache, CachedBlock* block) {
   u16 const position = block->compiled_index;
   if (position == BLOCK_NO_INDEX) {
@@ -724,7 +744,6 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->chain_block = nullptr;
   block->hot = 0;
   block->jit_state = JitState::None;
-  block->compiled_index = BLOCK_NO_INDEX;
   bool const low_ram = bus_fetch_is_low_ram(bus, pc);
   if (low_ram) {
     block->flags |= BLOCK_FLAG_LOW_RAM;
@@ -826,20 +845,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   // A load whose successor neither reads nor overwrites its destination can
   // commit immediately. A successor that writes the destination cancels the
   // load; a successor that reads it keeps the documented delay.
-  for (iz i = 0; i + 1 < n; i++) {
-    CachedOp* op = &block->ops[i];
-    if (!op_queues_load(op)) {
-      continue;
-    }
-    CachedOp const* next = &block->ops[i + 1];
-    if (op_reads_reg(next, op->writes_reg)) {
-      op->load_mode = BLOCK_LOAD_DELAYED;
-    } else if (next->writes_reg == op->writes_reg) {
-      op->load_mode = BLOCK_LOAD_CANCEL;
-    } else {
-      op->load_mode = BLOCK_LOAD_IMMEDIATE;
-    }
-  }
+  assign_load_modes(block->ops, (u32)n);
 
   if (block->slot_index != BLOCK_NO_SLOT && block->slot_index > 0) {
     BlockOp const branch = (BlockOp)block->ops[block->slot_index - 1].id;
@@ -935,6 +941,34 @@ void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address) {
   bus->immediate = true;
 }
 
+void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
+                                   u32 words) {
+  DCHECK(cache);
+  DCHECK(bus);
+  DCHECK(cache->ram_code_bits);
+  if (words == 0) {
+    return;
+  }
+  // Callers pass a contiguous physical-RAM run, so the covered bits are a
+  // single span within ram_code_bits.
+  u32 const first_word = (address & (BUS_RAM_SIZE - 1u)) >> 2;
+  u32 const last_word = first_word + words;
+  u8 const* bits = cache->ram_code_bits;
+  for (u32 word = first_word; word < last_word;) {
+    u32 const bit_offset = word & 7u;
+    u32 const remaining = last_word - word;
+    u32 const byte_bits = 8u - bit_offset;
+    u32 const bit_count = remaining < byte_bits ? remaining : byte_bits;
+    u8 const mask = (u8)(((1u << bit_count) - 1u) << bit_offset);
+    if ((bits[word >> 3] & mask) != 0) {
+      bus->code_generation++;
+      bus->immediate = true;
+      return;
+    }
+    word += bit_count;
+  }
+}
+
 void code_cache_note_low_ram_write(CodeCache* cache, Bus* bus, u32 address) {
   DCHECK(cache);
   DCHECK(bus);
@@ -980,6 +1014,8 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
           return block;
         }
         block->count = 0;
+        return code_cache_build(cache, bus, pc, block, true, watch_pc,
+                                watch_count);
       } else if (!stale) {
         return block;
       }
@@ -1033,20 +1069,7 @@ void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
     out_ops[i + 1].flags |= BLOCK_OP_DELAY_SLOT | BLOCK_OP_SIDE_EXIT;
     side_exits++;
   }
-  for (u32 i = 0; i + 1 < block->count; i++) {
-    CachedOp* op = &out_ops[i];
-    if (!op_queues_load(op)) {
-      continue;
-    }
-    CachedOp const* next = &out_ops[i + 1];
-    if (op_reads_reg(next, op->writes_reg)) {
-      op->load_mode = BLOCK_LOAD_DELAYED;
-    } else if (next->writes_reg == op->writes_reg) {
-      op->load_mode = BLOCK_LOAD_CANCEL;
-    } else {
-      op->load_mode = BLOCK_LOAD_IMMEDIATE;
-    }
-  }
+  assign_load_modes(out_ops, block->count);
 }
 
 bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {

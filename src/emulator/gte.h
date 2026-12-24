@@ -24,12 +24,6 @@ union GteColor {
 static_assert(sizeof(GteColor) == 4 && alignof(GteColor) == 4,
               "GteColor must keep the u32 register layout");
 
-constexpr u32 gte_color_word(GteColor const& color) { return color.value; }
-
-inline void gte_color_set_word(GteColor* color, u32 word) {
-  color->value = word;
-}
-
 struct Gte {
   // Data registers.
   GteVertex v[3];

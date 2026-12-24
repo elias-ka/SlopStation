@@ -521,13 +521,19 @@ static bool gte_rtpt_fast(Gte* gte) {
                              lane_mask);
   }
 
+  __m128i const raw2_sar12 = _mm_srai_epi32(raw[2], 12);
+
   u32 flag = 0;
   __m128i const ir_min = _mm_set1_epi32(gte->lm ? 0 : -0x8000);
   __m128i const ir_max = _mm_set1_epi32(0x7FFF);
   __m128i macv[3];
   __m128i irv[3];
   for (u32 row = 0; row < 3; row++) {
-    macv[row] = gte->sf ? _mm_srai_epi32(raw[row], 12) : raw[row];
+    if (gte->sf) {
+      macv[row] = row == 2 ? raw2_sar12 : _mm_srai_epi32(raw[row], 12);
+    } else {
+      macv[row] = raw[row];
+    }
     bool saturated = false;
     irv[row] = gte_clamp_epi32(macv[row], ir_min, ir_max, &saturated);
     if (row < 2) {
@@ -536,8 +542,8 @@ static bool gte_rtpt_fast(Gte* gte) {
       }
     } else {
       bool ir3_saturated = false;
-      (void)gte_clamp_epi32(_mm_srai_epi32(raw[2], 12), _mm_set1_epi32(-0x8000),
-                            ir_max, &ir3_saturated);
+      (void)gte_clamp_epi32(raw2_sar12, _mm_set1_epi32(-0x8000), ir_max,
+                            &ir3_saturated);
       if (ir3_saturated) {
         flag |= GTE_FLAG_IR3;
       }
@@ -546,7 +552,7 @@ static bool gte_rtpt_fast(Gte* gte) {
 
   __m128i szv;
   bool sz_saturated = false;
-  szv = gte_clamp_epi32(_mm_srai_epi32(raw[2], 12), _mm_setzero_si128(),
+  szv = gte_clamp_epi32(raw2_sar12, _mm_setzero_si128(),
                         _mm_set1_epi32(0xFFFF), &sz_saturated);
   if (sz_saturated) {
     flag |= GTE_FLAG_SZ3;

@@ -298,6 +298,11 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
 // the block revalidates or rebuilds instead of serving cleared code forever.
 void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address);
 
+// Range form for a contiguous run of `words` 32-bit physical-RAM words. Bumps
+// the generation at most once when any word is covered by cached code.
+void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
+                                   u32 words);
+
 // A protected low-RAM store faulted. Chain entries for low-RAM blocks are
 // dropped immediately; when the written word covers cached code, advance the
 // code generation so the next session retires/revalidates affected blocks.

@@ -21,6 +21,79 @@
 #include <print>
 #include <string_view>
 
+static constexpr u64 DEFAULT_CYCLES = 8'000'000;
+static constexpr u32 DEFAULT_GAME_FRAMES = 300;
+static constexpr u32 GAME_STEP_CYCLES = 4'000'000;
+static constexpr u32 GAME_PRESS_HOLD_FIELDS = 8;
+static constexpr u32 GAME_PRESS_CAPACITY = 32;
+
+static f64 ns_to_seconds(u64 ns) {
+  return (f64)ns / (f64)NS_PER_SECOND;
+}
+
+static f64 cycles_per_second(u64 cycles, f64 seconds) {
+  return seconds > 0.0 ? (f64)cycles / seconds : 0.0;
+}
+
+static f64 million_rate(f64 amount, f64 seconds) {
+  return amount / seconds / 1'000'000.0;
+}
+
+template <typename Fn>
+static f64 measure_best_seconds(u32 trials, Fn&& work) {
+  f64 best = 1e9;
+  for (u32 trial = 0; trial < trials; trial++) {
+    u64 start = machine_profile_now_ns();
+    work();
+    f64 seconds = ns_to_seconds(machine_profile_now_ns() - start);
+    if (seconds < best) {
+      best = seconds;
+    }
+  }
+  return best;
+}
+
+static bool attach_jit_backend(Machine* machine) {
+#if SLOP_ENABLE_JIT
+  if (!jit_host_supported()) {
+    std::println(stderr, "JIT is not available on this host");
+    return false;
+  }
+  machine->cache.jit = jit_create(machine->persistent);
+  if (machine->cache.jit == nullptr) {
+    std::println(stderr, "could not create the JIT backend");
+    return false;
+  }
+  return true;
+#else
+  (void)machine;
+  std::println(stderr, "this build has no JIT backend");
+  return false;
+#endif
+}
+
+static void record_jit_counts(CodeCache* cache, u64* out_compiles,
+                              u64* out_patches) {
+  *out_compiles = 0;
+  *out_patches = 0;
+#if SLOP_ENABLE_JIT
+  if (cache->jit != nullptr) {
+    *out_compiles = jit_compile_count(cache->jit);
+    *out_patches = jit_patch_count(cache->jit);
+  }
+#else
+  (void)cache;
+#endif
+}
+
+static void attach_execution_stats(Machine* machine, ExecutionStats* stats) {
+  *stats = {};
+  stats->now_ticks = machine_profile_now_ticks;
+  stats->ticks_per_second = machine_profile_tsc_hz();
+  machine->cache.stats = stats;
+  machine->gpu.stats = stats;
+}
+
 // A fixed headless workload for `platform/build-config`: load a self-contained
 // PS-EXE, run a cycle budget, and report throughput. `both` runs the precise
 // single-step path and the scheduled block path; `jit` adds the compiled
@@ -50,7 +123,7 @@ struct Options {
   Str shot;
   Str press;
   u32 report = 0;
-  u64 cycles = 8'000'000;
+  u64 cycles = DEFAULT_CYCLES;
   u32 frames = 0;
   BenchPath path = BenchPath::Precise;
   JitMode jit = JitMode::Auto;
@@ -78,7 +151,8 @@ static void usage(char const* program) {
   std::println(
       "  --press LIST press buttons at fields, e.g. start@3300,cross@3420");
   std::println("  --report N   print a speed bucket every N fields");
-  std::println("  --cycles N   emulated-cycle budget (default {})", 8'000'000);
+  std::println("  --cycles N   emulated-cycle budget (default {})",
+               DEFAULT_CYCLES);
   std::println("  --frames N   field budget for the game path");
   std::println("  --path MODE  precise, scheduled, both, nocache, jit, all, "
                "game, raster, transfers, gte, spu, jit-gpu, or jit-codegen "
@@ -97,6 +171,65 @@ static void usage(char const* program) {
   std::println(
       "  --trace      use extended fall-through blocks with side exits");
   std::println("  --validate-scheduler  force full deadline/IRQ recomputation");
+}
+
+static bool parse_bench_path(std::string_view mode, BenchPath* out) {
+  if (mode == "precise") {
+    *out = BenchPath::Precise;
+  } else if (mode == "scheduled") {
+    *out = BenchPath::Scheduled;
+  } else if (mode == "both") {
+    *out = BenchPath::Both;
+  } else if (mode == "nocache") {
+    *out = BenchPath::ScheduledNoCache;
+  } else if (mode == "jit") {
+    *out = BenchPath::Jit;
+  } else if (mode == "jit-gpu") {
+    *out = BenchPath::JitGpu;
+  } else if (mode == "jit-codegen") {
+    *out = BenchPath::JitCodegen;
+  } else if (mode == "all") {
+    *out = BenchPath::All;
+  } else if (mode == "game") {
+    *out = BenchPath::Game;
+  } else if (mode == "raster") {
+    *out = BenchPath::Raster;
+  } else if (mode == "transfers") {
+    *out = BenchPath::Transfers;
+  } else if (mode == "gte") {
+    *out = BenchPath::Gte;
+  } else if (mode == "spu") {
+    *out = BenchPath::Spu;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+static bool parse_jit_mode(std::string_view mode, JitMode* out) {
+  if (mode == "off") {
+    *out = JitMode::Off;
+  } else if (mode == "on") {
+    *out = JitMode::On;
+  } else if (mode == "auto") {
+    *out = JitMode::Auto;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+static bool parse_fastmem_mode(std::string_view mode, FastmemMode* out) {
+  if (mode == "off") {
+    *out = FastmemMode::Off;
+  } else if (mode == "on") {
+    *out = FastmemMode::On;
+  } else if (mode == "auto") {
+    *out = FastmemMode::Auto;
+  } else {
+    return false;
+  }
+  return true;
 }
 
 static bool parse_options(int argc, char** argv, Options* options) {
@@ -160,34 +293,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(stderr, "--path requires a mode");
         return false;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "precise") {
-        options->path = BenchPath::Precise;
-      } else if (mode == "scheduled") {
-        options->path = BenchPath::Scheduled;
-      } else if (mode == "both") {
-        options->path = BenchPath::Both;
-      } else if (mode == "nocache") {
-        options->path = BenchPath::ScheduledNoCache;
-      } else if (mode == "jit") {
-        options->path = BenchPath::Jit;
-      } else if (mode == "jit-gpu") {
-        options->path = BenchPath::JitGpu;
-      } else if (mode == "jit-codegen") {
-        options->path = BenchPath::JitCodegen;
-      } else if (mode == "all") {
-        options->path = BenchPath::All;
-      } else if (mode == "game") {
-        options->path = BenchPath::Game;
-      } else if (mode == "raster") {
-        options->path = BenchPath::Raster;
-      } else if (mode == "transfers") {
-        options->path = BenchPath::Transfers;
-      } else if (mode == "gte") {
-        options->path = BenchPath::Gte;
-      } else if (mode == "spu") {
-        options->path = BenchPath::Spu;
-      } else {
+      if (!parse_bench_path(argv[++i], &options->path)) {
         std::println(
             stderr,
             "invalid --path mode, expected precise, scheduled, both, nocache, "
@@ -214,14 +320,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
         return false;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options->jit = JitMode::Off;
-      } else if (mode == "on") {
-        options->jit = JitMode::On;
-      } else if (mode == "auto") {
-        options->jit = JitMode::Auto;
-      } else {
+      if (!parse_jit_mode(argv[++i], &options->jit)) {
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
         return false;
       }
@@ -230,14 +329,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(stderr, "--fastmem requires a mode (off, on, or auto)");
         return false;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options->fastmem = FastmemMode::Off;
-      } else if (mode == "on") {
-        options->fastmem = FastmemMode::On;
-      } else if (mode == "auto") {
-        options->fastmem = FastmemMode::Auto;
-      } else {
+      if (!parse_fastmem_mode(argv[++i], &options->fastmem)) {
         std::println(stderr,
                      "invalid --fastmem mode, expected off, on, or auto");
         return false;
@@ -312,10 +404,7 @@ static bool run_precise(Str rom, u64 budget, bool profile, bool stats,
   }
   ExecutionStats stats_data{};
   if (stats) {
-    stats_data.now_ticks = machine_profile_now_ticks;
-    stats_data.ticks_per_second = machine_profile_tsc_hz();
-    machine->cache.stats = &stats_data;
-    machine->gpu.stats = &stats_data;
+    attach_execution_stats(machine, &stats_data);
   }
 
   u64 start_cycles = machine->cpu.cycles_total;
@@ -326,7 +415,7 @@ static bool run_precise(Str rom, u64 budget, bool profile, bool stats,
   u64 end_ns = machine_profile_now_ns();
 
   out->cycles = machine->cpu.cycles_total - start_cycles;
-  out->seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
+  out->seconds = ns_to_seconds(end_ns - start_ns);
   out->profile = profile_data;
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
@@ -346,31 +435,15 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   machine->scheduler_validate = validate;
   ExecutionStats stats_data{};
   if (stats) {
-    stats_data.now_ticks = machine_profile_now_ticks;
-    stats_data.ticks_per_second = machine_profile_tsc_hz();
-    machine->cache.stats = &stats_data;
-    machine->gpu.stats = &stats_data;
+    attach_execution_stats(machine, &stats_data);
   }
 
   if (use_jit && jit_mode == JitMode::Off) {
     std::println(stderr, "the jit path requires --jit on or auto");
     return false;
   }
-  if (use_jit) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
-      return false;
-    }
-    machine->cache.jit = jit_create(machine->persistent);
-    if (machine->cache.jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return false;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
+  if (use_jit && !attach_jit_backend(machine)) {
     return false;
-#endif
   }
 
   u64 start_cycles = machine->cpu.cycles_total;
@@ -387,15 +460,8 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   u64 end_ns = machine_profile_now_ns();
 
   out->cycles = machine->cpu.cycles_total - start_cycles;
-  out->seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
-  out->compiles = 0;
-  out->patches = 0;
-#if SLOP_ENABLE_JIT
-  if (use_jit && machine->cache.jit != nullptr) {
-    out->compiles = jit_compile_count(machine->cache.jit);
-    out->patches = jit_patch_count(machine->cache.jit);
-  }
-#endif
+  out->seconds = ns_to_seconds(end_ns - start_ns);
+  record_jit_counts(&machine->cache, &out->compiles, &out->patches);
   out->profile = {};
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
@@ -410,7 +476,7 @@ struct GamePress {
 };
 
 struct GameInput {
-  GamePress entries[32];
+  GamePress entries[GAME_PRESS_CAPACITY];
   u32 count;
   u32 frame;
 };
@@ -458,7 +524,7 @@ static bool parse_game_presses(Str text, GameInput* input) {
       at++;
     }
     if (at == 0 || at >= item.len ||
-        input->count >= (u32)countof(input->entries)) {
+        input->count >= GAME_PRESS_CAPACITY) {
       return false;
     }
     Str button{item.data, at};
@@ -483,7 +549,8 @@ static PadState game_pad_input(void* ctx, u32 port) {
   GameInput* input = (GameInput*)ctx;
   for (u32 i = 0; i < input->count; i++) {
     GamePress const& press = input->entries[i];
-    if (input->frame >= press.frame && input->frame < press.frame + 8) {
+    if (input->frame >= press.frame &&
+        input->frame < press.frame + GAME_PRESS_HOLD_FIELDS) {
       state.buttons &= (u16)~press.buttons;
     }
   }
@@ -566,25 +633,16 @@ static bool run_game(Options const& options, RunResult* out) {
   }
   ExecutionStats stats_data{};
   if (options.stats) {
-    stats_data.now_ticks = machine_profile_now_ticks;
-    stats_data.ticks_per_second = machine_profile_tsc_hz();
-    machine->cache.stats = &stats_data;
-    machine->gpu.stats = &stats_data;
+    attach_execution_stats(machine, &stats_data);
   }
 
-  if (options.jit == JitMode::On || options.jit == JitMode::Auto) {
 #if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
+  if (options.jit == JitMode::On || options.jit == JitMode::Auto) {
+    if (!attach_jit_backend(machine)) {
       return false;
     }
-    machine->cache.jit = jit_create(machine->persistent);
-    if (machine->cache.jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return false;
-    }
-#endif
   }
+#endif
 
   bool sideload_pending = exe_data.len > 0 && bios_data.len > 0;
   if (exe_data.len > 0 && !sideload_pending) {
@@ -595,8 +653,7 @@ static bool run_game(Options const& options, RunResult* out) {
     }
   }
 
-  u64 const boot_budget = SIDELOAD_BOOT_BUDGET;
-  u64 boot_remain = boot_budget;
+  u64 boot_remain = SIDELOAD_BOOT_BUDGET;
   u32 fields = 0;
   u64 const start_cycles = machine->cpu.cycles_total;
   u64 const start_ns = machine_profile_now_ns();
@@ -608,7 +665,7 @@ static bool run_game(Options const& options, RunResult* out) {
   while (fields < options.frames) {
     input.frame = fields;
     u64 before = machine->cpu.cycles_total;
-    machine_run(machine, 4'000'000, true);
+    machine_run(machine, GAME_STEP_CYCLES, true);
     bool at_hook = sideload_at_hook(machine->cpu.pc);
 
     tty_poll_bios(&tty, &machine->cpu);
@@ -651,7 +708,7 @@ static bool run_game(Options const& options, RunResult* out) {
     if (options.report > 0 && fields - bucket_start_fields >= options.report) {
       u64 now = machine_profile_now_ns();
       u64 delta_fields = fields - bucket_start_fields;
-      f64 delta_s = (f64)(now - bucket_start_ns) / 1'000'000'000.0;
+      f64 delta_s = ns_to_seconds(now - bucket_start_ns);
       f64 delta_cycles = (f64)(machine->cpu.cycles_total - bucket_start_cycles);
       std::println(
           "fields {:5}: {:.2f} ms/field  {:.1f} fields/s  {:.0f} cycles/s",
@@ -666,15 +723,8 @@ static bool run_game(Options const& options, RunResult* out) {
   u64 end_ns = machine_profile_now_ns();
   out->fields = fields;
   out->cycles = machine->cpu.cycles_total - start_cycles;
-  out->seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
-  out->compiles = 0;
-  out->patches = 0;
-#if SLOP_ENABLE_JIT
-  if (machine->cache.jit != nullptr) {
-    out->compiles = jit_compile_count(machine->cache.jit);
-    out->patches = jit_patch_count(machine->cache.jit);
-  }
-#endif
+  out->seconds = ns_to_seconds(end_ns - start_ns);
+  record_jit_counts(&machine->cache, &out->compiles, &out->patches);
   out->profile = profile_data;
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
@@ -715,33 +765,29 @@ static void print_profile(MachineProfile const& profile, f64 seconds,
   if (total == 0) {
     return;
   }
+  auto pct = [total](u64 value) { return 100.0 * (f64)value / (f64)total; };
+  auto ms = [](u64 ns) { return ns / 1'000'000; };
+  auto us = [](u64 ns) { return ns / 1000; };
   std::println("profile ({} ns wall):", (u64)(seconds * 1'000'000'000.0));
-  std::println("  cpu      {:5.1f}%  {} ms",
-               100.0 * (f64)profile.cpu_ns / (f64)total,
-               profile.cpu_ns / 1'000'000);
-  std::println("  gpu      {:5.1f}%  {} ms",
-               100.0 * (f64)profile.gpu_ns / (f64)total,
-               profile.gpu_ns / 1'000'000);
-  std::println("  slow     {:5.1f}%  {} ms",
-               100.0 * (f64)profile.timer_ns / (f64)total,
-               profile.timer_ns / 1'000'000);
-  std::println("  dma      {:5.1f}%  {} ms",
-               100.0 * (f64)profile.dma_ns / (f64)total,
-               profile.dma_ns / 1'000'000);
-  std::println("  spu      {:5.1f}%  {} ms",
-               100.0 * (f64)profile.spu_ns / (f64)total,
-               profile.spu_ns / 1'000'000);
-  std::println("  sync     {:5.1f}%  {} ms", 100.0 * (f64)sync_ns / (f64)total,
-               sync_ns / 1'000'000);
-  std::println("  other    {:5.1f}%  {} ms",
-               100.0 * (f64)profile.device_ns / (f64)total,
-               profile.device_ns / 1'000'000);
+  std::println("  cpu      {:5.1f}%  {} ms", pct(profile.cpu_ns),
+               ms(profile.cpu_ns));
+  std::println("  gpu      {:5.1f}%  {} ms", pct(profile.gpu_ns),
+               ms(profile.gpu_ns));
+  std::println("  slow     {:5.1f}%  {} ms", pct(profile.timer_ns),
+               ms(profile.timer_ns));
+  std::println("  dma      {:5.1f}%  {} ms", pct(profile.dma_ns),
+               ms(profile.dma_ns));
+  std::println("  spu      {:5.1f}%  {} ms", pct(profile.spu_ns),
+               ms(profile.spu_ns));
+  std::println("  sync     {:5.1f}%  {} ms", pct(sync_ns), ms(sync_ns));
+  std::println("  other    {:5.1f}%  {} ms", pct(profile.device_ns),
+               ms(profile.device_ns));
   std::println("    gpu {} us  cd {} us  spu {} us  irq {} us",
-               profile.sync_gpu_ns / 1000, profile.sync_cd_ns / 1000,
-               profile.sync_spu_ns / 1000, profile.sync_irq_ns / 1000);
+               us(profile.sync_gpu_ns), us(profile.sync_cd_ns),
+               us(profile.sync_spu_ns), us(profile.sync_irq_ns));
   std::println("    slow: timer {} ms  sio {} ms  cd {} ms",
-               profile.slow_timer_ns / 1'000'000,
-               profile.slow_sio_ns / 1'000'000, profile.slow_cd_ns / 1'000'000);
+               ms(profile.slow_timer_ns), ms(profile.slow_sio_ns),
+               ms(profile.slow_cd_ns));
   std::println("  services {}  ({:.1f} ns/sync)", profile.services,
                profile.services ? (f64)sync_ns / (f64)profile.services : 0.0);
   if (fields != 0) {
@@ -869,21 +915,12 @@ static bool run_gte() {
   };
   setup(gte);
 
-  auto measure = [](u32 trials, auto&& work) {
-    f64 best = 1e9;
-    for (u32 trial = 0; trial < trials; trial++) {
-      u64 start = machine_profile_now_ns();
-      work();
-      f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
-      if (seconds < best) {
-        best = seconds;
-      }
-    }
-    return best;
-  };
-
   u64 checksum = 0;
+  constexpr u32 TRIALS = 5;
   constexpr u32 ITERATIONS = 2'000'000;
+  auto accumulate = [&] {
+    checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
+  };
   struct Case {
     char const* name;
     u32 command;
@@ -894,22 +931,22 @@ static bool run_gte() {
       {"ncds", 0x4A080413u},  {"ncdt", 0x4A080416u},  {"ncct", 0x4A08043Fu},
   };
   for (Case const& item : cases) {
-    f64 seconds = measure(5, [&] {
+    f64 seconds = measure_best_seconds(TRIALS, [&] {
       for (u32 i = 0; i < ITERATIONS; i++) {
         gte_execute(gte, item.command);
-        checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
+        accumulate();
       }
     });
-    std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name,
-                 seconds, (f64)ITERATIONS / seconds / 1'000'000.0);
+    std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name, seconds,
+                 (f64)ITERATIONS / seconds / 1'000'000.0);
   }
 
   u32 const mix[] = {0x4A080030u, 0x4A080030u, 0x4A000006u, 0x4A00002Du,
                      0x4A080416u};
-  f64 seconds = measure(5, [&] {
+  f64 seconds = measure_best_seconds(TRIALS, [&] {
     for (u32 i = 0; i < ITERATIONS; i++) {
       gte_execute(gte, mix[i % countof(mix)]);
-      checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
+      accumulate();
     }
   });
   std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", "game mix", seconds,
@@ -930,21 +967,13 @@ static bool run_transfers() {
   Gpu* gpu = push_struct(arena, Gpu);
   gpu_init(gpu, vram);
 
-  auto measure = [](u32 trials, auto&& work) {
-    f64 best = 1e9;
-    for (u32 trial = 0; trial < trials; trial++) {
-      u64 start = machine_profile_now_ns();
-      work();
-      f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
-      if (seconds < best) {
-        best = seconds;
-      }
-    }
-    return best;
-  };
-
   constexpr u32 TRANSFER_WORDS = GPU_VRAM_PIXELS / 2;
   constexpr u32 TRANSFER_PIXELS = GPU_VRAM_PIXELS;
+  constexpr u32 UPLOAD_TRIALS = 9;
+  constexpr u32 FILL_TRIALS = 31;
+  constexpr u32 COPY_TRIALS = 101;
+  constexpr u32 READ_TRIALS = 15;
+  constexpr u32 COPY_PIXELS = 512 * 256;
 
   auto start_upload = [](Gpu* g) {
     gpu_write(g, 0, 0xA0000000u, 4);
@@ -968,7 +997,7 @@ static bool run_transfers() {
     gpu_write(g, 0, 0, 4);
   };
 
-  f64 seconds = measure(9, [&] {
+  f64 seconds = measure_best_seconds(UPLOAD_TRIALS, [&] {
     start_upload(gpu);
     for (u32 i = 0; i < TRANSFER_WORDS; i++) {
       gpu_write(gpu, 0, 0x12345678u, 4);
@@ -976,15 +1005,15 @@ static bool run_transfers() {
   });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mwords/s  {:8.1f} Mpixels/s",
                "1 MB upload", seconds,
-               (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
-               (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+               million_rate((f64)TRANSFER_WORDS, seconds),
+               million_rate((f64)TRANSFER_PIXELS, seconds));
 
   auto start_upload_direct = [](Gpu* g) {
     gpu_gp0_write(g, 0xA0000000u);
     gpu_gp0_write(g, 0);
     gpu_gp0_write(g, 0);
   };
-  seconds = measure(9, [&] {
+  seconds = measure_best_seconds(UPLOAD_TRIALS, [&] {
     start_upload_direct(gpu);
     for (u32 i = 0; i < TRANSFER_WORDS; i++) {
       gpu_gp0_write(gpu, 0x12345678u);
@@ -992,21 +1021,21 @@ static bool run_transfers() {
   });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mwords/s  {:8.1f} Mpixels/s",
                "direct GP0 upload", seconds,
-               (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
-               (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+               million_rate((f64)TRANSFER_WORDS, seconds),
+               million_rate((f64)TRANSFER_PIXELS, seconds));
 
   u32* upload_src = push_array(arena, u32, TRANSFER_WORDS);
   for (u32 i = 0; i < TRANSFER_WORDS; i++) {
     upload_src[i] = 0x12345678u;
   }
-  seconds = measure(9, [&] {
+  seconds = measure_best_seconds(UPLOAD_TRIALS, [&] {
     start_upload_direct(gpu);
     gpu_gp0_write_words(gpu, upload_src, (iz)TRANSFER_WORDS);
   });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mwords/s  {:8.1f} Mpixels/s",
                "bulk GP0 upload", seconds,
-               (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
-               (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+               million_rate((f64)TRANSFER_WORDS, seconds),
+               million_rate((f64)TRANSFER_PIXELS, seconds));
   bool const bulk_ok =
       gpu->vram[0] == 0x5678u && gpu->vram[GPU_VRAM_PIXELS - 1] == 0x1234u;
   std::println("transfer bulk upload: {}", bulk_ok ? "ok" : "FAIL");
@@ -1014,28 +1043,32 @@ static bool run_transfers() {
     return false;
   }
 
-  seconds = measure(31, [&] {
+  seconds = measure_best_seconds(FILL_TRIALS, [&] {
     fill_rect(gpu, 0, 0, 512, 256);
     fill_rect(gpu, 512, 0, 512, 256);
     fill_rect(gpu, 0, 256, 512, 256);
     fill_rect(gpu, 512, 256, 512, 256);
   });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mpixels/s", "vram fill",
-               seconds, (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+               seconds, million_rate((f64)TRANSFER_PIXELS, seconds));
 
-  seconds = measure(101, [&] { copy_rect(gpu, 0, 0, 0, 256, 512, 256); });
+  seconds = measure_best_seconds(
+      COPY_TRIALS, [&] { copy_rect(gpu, 0, 0, 0, 256, 512, 256); });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mpixels/s", "disjoint copy",
-               seconds, (f64)(512 * 256) / seconds / 1'000'000.0);
+               seconds, million_rate((f64)COPY_PIXELS, seconds));
   bool copy_ok = gpu->vram[(iz)256 * GPU_VRAM_WIDTH] == gpu->vram[0] &&
                  gpu->vram[(iz)256 * GPU_VRAM_WIDTH + 511] == gpu->vram[511] &&
                  gpu->vram[(iz)511 * GPU_VRAM_WIDTH] ==
                      gpu->vram[(iz)255 * GPU_VRAM_WIDTH];
 
   gpu_write(gpu, 0, 0xE6000001u, 4);
-  seconds = measure(101, [&] { copy_rect(gpu, 0, 256, 0, 0, 512, 256); });
+  seconds =
+      measure_best_seconds(COPY_TRIALS, [&] {
+        copy_rect(gpu, 0, 256, 0, 0, 512, 256);
+      });
   gpu_write(gpu, 0, 0xE6000000u, 4);
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mpixels/s", "masked copy",
-               seconds, (f64)(512 * 256) / seconds / 1'000'000.0);
+               seconds, million_rate((f64)COPY_PIXELS, seconds));
   bool mask_ok = (gpu->vram[0] & 0x8000) != 0 &&
                  (gpu->vram[(iz)255 * GPU_VRAM_WIDTH + 511] & 0x8000) != 0;
   std::println("transfer copy checks: {}  mask: {}", copy_ok ? "ok" : "FAIL",
@@ -1045,7 +1078,7 @@ static bool run_transfers() {
   }
 
   u32 checksum = 0;
-  seconds = measure(15, [&] {
+  seconds = measure_best_seconds(READ_TRIALS, [&] {
     start_read(gpu);
     for (u32 i = 0; i < TRANSFER_WORDS; i++) {
       checksum += gpu_read(gpu, 0, 4);
@@ -1053,8 +1086,8 @@ static bool run_transfers() {
   });
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mwords/s  {:8.1f} Mpixels/s",
                "vram readback", seconds,
-               (f64)TRANSFER_WORDS / seconds / 1'000'000.0,
-               (f64)TRANSFER_PIXELS / seconds / 1'000'000.0);
+               million_rate((f64)TRANSFER_WORDS, seconds),
+               million_rate((f64)TRANSFER_PIXELS, seconds));
   std::println("transfer checksum: {:08x}", checksum);
 
   // Odd-width upload: a 3x2 image puts the second halfword of the second word
@@ -1094,47 +1127,52 @@ static bool run_transfers() {
   // GPUSTAT is derived from live state now. Check the transitions the
   // JaCzekanski gpustat test covers: idle, a pending command, an active
   // upload, an active readback, and DMA direction 1/2/3 DREQ.
+  // ps1_docs/gpu/status-register.md
+  constexpr u32 GPUSTAT_DREQ = 1u << 25;
+  constexpr u32 GPUSTAT_IDLE = 1u << 26;
+  constexpr u32 GPUSTAT_RFFL = 1u << 27;
+  constexpr u32 GPUSTAT_WFEP = 1u << 28;
   auto gpustat = [](Gpu* g) { return gpu_read(g, 4, 4); };
   bool stat_ok = true;
   u32 s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 26)) != 0 && (s & (1u << 28)) != 0 &&
-            (s & (1u << 27)) == 0 && (s & (1u << 25)) == 0;
+  stat_ok = stat_ok && (s & GPUSTAT_IDLE) != 0 && (s & GPUSTAT_WFEP) != 0 &&
+            (s & GPUSTAT_RFFL) == 0 && (s & GPUSTAT_DREQ) == 0;
 
   gpu_write(gpu, 0, 0xA0000000u, 4); // upload header, two parameters pending
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 26)) == 0 && (s & (1u << 28)) == 0;
+  stat_ok = stat_ok && (s & GPUSTAT_IDLE) == 0 && (s & GPUSTAT_WFEP) == 0;
   gpu_write(gpu, 0, 0, 4);
   gpu_write(gpu, 0, (1u << 16) | 1u, 4); // 1x1 upload, data pending
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 26)) == 0 && (s & (1u << 28)) != 0;
+  stat_ok = stat_ok && (s & GPUSTAT_IDLE) == 0 && (s & GPUSTAT_WFEP) != 0;
   gpu_write(gpu, 4, 0x01000000u, 4); // GP1(01) aborts the upload
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 26)) != 0;
+  stat_ok = stat_ok && (s & GPUSTAT_IDLE) != 0;
 
   gpu_write(gpu, 0, 0xC0000000u, 4); // 1x1 readback
   gpu_write(gpu, 0, 0, 4);
   gpu_write(gpu, 0, (1u << 16) | 1u, 4);
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 27)) != 0 && (s & (1u << 26)) == 0;
+  stat_ok = stat_ok && (s & GPUSTAT_RFFL) != 0 && (s & GPUSTAT_IDLE) == 0;
   gpu_write(gpu, 4, 0x04000003u, 4); // GPUREAD-to-CPU: DREQ mirrors RFFL
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 25)) != 0;
+  stat_ok = stat_ok && (s & GPUSTAT_DREQ) != 0;
   (void)gpu_read(gpu, 0, 4);
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 27)) == 0 && (s & (1u << 26)) != 0 &&
-            (s & (1u << 25)) == 0;
+  stat_ok = stat_ok && (s & GPUSTAT_RFFL) == 0 && (s & GPUSTAT_IDLE) != 0 &&
+            (s & GPUSTAT_DREQ) == 0;
 
   gpu_write(gpu, 4, 0x04000002u, 4); // CPU-to-GP0: DREQ mirrors WFEP
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 25)) != 0;
+  stat_ok = stat_ok && (s & GPUSTAT_DREQ) != 0;
   gpu_write(gpu, 0, 0xA0000000u, 4);
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 25)) == 0;
+  stat_ok = stat_ok && (s & GPUSTAT_DREQ) == 0;
   gpu_write(gpu, 4, 0x01000000u, 4);
 
   gpu_write(gpu, 4, 0x04000001u, 4); // FIFO direction requests DMA continuously
   s = gpustat(gpu);
-  stat_ok = stat_ok && (s & (1u << 25)) != 0;
+  stat_ok = stat_ok && (s & GPUSTAT_DREQ) != 0;
   gpu_write(gpu, 4, 0x04000000u, 4); // back to off
 
   std::println("transfer gpustat: {}", stat_ok ? "ok" : "FAIL");
@@ -1270,6 +1308,15 @@ static bool run_raster() {
        ITERATIONS, TRI_PIXELS, 400},
   };
 
+  auto time_draws = [&](RasterState const& draw_state, RasterPrim const& prim,
+                        u32 iterations) {
+    u64 start = machine_profile_now_ns();
+    for (u32 i = 0; i < iterations; i++) {
+      raster_draw(vram, &draw_state, &prim);
+    }
+    return ns_to_seconds(machine_profile_now_ns() - start);
+  };
+
   for (Case& item : cases) {
     RasterState case_state = state;
     if (item.offset_x != 0) {
@@ -1277,11 +1324,7 @@ static bool run_raster() {
       case_state.area_right = 1023;
       case_state.area_bottom = 511;
     }
-    u64 start = machine_profile_now_ns();
-    for (u32 i = 0; i < item.iterations; i++) {
-      raster_draw(vram, &case_state, &item.prim);
-    }
-    f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
+    f64 seconds = time_draws(case_state, item.prim, item.iterations);
     f64 pixels = (f64)item.iterations * (f64)item.tri_pixels;
     std::println("raster {:>14}: {:.3f} s  {:.1f} Mtris/s  {:.1f} Mpx/s",
                  item.name, seconds,
@@ -1295,11 +1338,7 @@ static bool run_raster() {
   fill.size_x = 320;
   fill.size_y = 240;
   fill.verts[0] = {0, 0, 200, 40, 90, 0, 0};
-  u64 start = machine_profile_now_ns();
-  for (u32 i = 0; i < ITERATIONS; i++) {
-    raster_draw(vram, &state, &fill);
-  }
-  f64 seconds = (f64)(machine_profile_now_ns() - start) / 1'000'000'000.0;
+  f64 seconds = time_draws(state, fill, ITERATIONS);
   f64 pixels = (f64)ITERATIONS * 320.0 * 240.0;
   std::println("raster {:>14}: {:.3f} s  {:.1f} Mrect/s  {:.1f} Mpx/s",
                "solid rect", seconds, (f64)ITERATIONS / seconds / 1'000'000.0,
@@ -1326,12 +1365,7 @@ static bool run_raster() {
       {"8bpp rect", state8, textured_rect},
   };
   for (RectCase& item : rect_cases) {
-    u64 rstart = machine_profile_now_ns();
-    for (u32 i = 0; i < SMALL_RECTS; i++) {
-      raster_draw(vram, &item.state, &item.prim);
-    }
-    f64 rseconds =
-        (f64)(machine_profile_now_ns() - rstart) / 1'000'000'000.0;
+    f64 rseconds = time_draws(item.state, item.prim, SMALL_RECTS);
     f64 rpixels = (f64)SMALL_RECTS * 16.0 * 16.0;
     std::println("raster {:>14}: {:.3f} s  {:.1f} Mrect/s  {:.1f} Mpx/s",
                  item.name, rseconds,
@@ -1358,21 +1392,8 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   CodeCache* cache = &machine->cache;
   cache->enabled = true;
 
-  if (use_jit) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
-      return false;
-    }
-    cache->jit = jit_create(machine->persistent);
-    if (cache->jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return false;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
+  if (use_jit && !attach_jit_backend(machine)) {
     return false;
-#endif
   }
 
   auto enc_i = [](u32 op, u32 rs, u32 rt, u32 imm) {
@@ -1443,15 +1464,8 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   u64 const end_ns = machine_profile_now_ns();
 
   *out_cycles = cpu->cycles_total;
-  *out_seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
-  *out_compiles = 0;
-  *out_patches = 0;
-#if SLOP_ENABLE_JIT
-  if (cache->jit != nullptr) {
-    *out_compiles = jit_compile_count(cache->jit);
-    *out_patches = jit_patch_count(cache->jit);
-  }
-#endif
+  *out_seconds = ns_to_seconds(end_ns - start_ns);
+  record_jit_counts(cache, out_compiles, out_patches);
 
   bool const ok = cpu->gpr[18] == CPU_PRID_VALUE && cpu->gpr[17] == cpu->gpr[12] &&
                   cpu->gpr[19] > 0 && cpu->cycles_total >= budget;
@@ -1484,15 +1498,13 @@ static bool run_jit_codegen(u64 budget) {
                         &jit_compiles, &jit_patches)) {
     return false;
   }
-  auto rate = [](u64 cycles, f64 seconds) {
-    return seconds > 0.0 ? (f64)cycles / seconds : 0.0;
-  };
   std::println("jit-codegen: block {:.3f} s  {:.0f} cycles/s  ({} cycles)",
-               block_seconds, rate(block_cycles, block_seconds), block_cycles);
+               block_seconds, cycles_per_second(block_cycles, block_seconds),
+               block_cycles);
   std::println("jit-codegen: jit   {:.3f} s  {:.0f} cycles/s  ({} cycles, {} "
                "compiles, {} patches)",
-               jit_seconds, rate(jit_cycles, jit_seconds), jit_cycles,
-               jit_compiles, jit_patches);
+               jit_seconds, cycles_per_second(jit_cycles, jit_seconds),
+               jit_cycles, jit_compiles, jit_patches);
   f64 low_block_seconds = 0.0;
   f64 low_jit_seconds = 0.0;
   u64 low_block_cycles = 0;
@@ -1511,11 +1523,13 @@ static bool run_jit_codegen(u64 budget) {
   }
   std::println("jit-codegen: lowram block {:.3f} s  {:.0f} cycles/s  ({} "
                "cycles)",
-               low_block_seconds, rate(low_block_cycles, low_block_seconds),
+               low_block_seconds,
+               cycles_per_second(low_block_cycles, low_block_seconds),
                low_block_cycles);
   std::println("jit-codegen: lowram jit   {:.3f} s  {:.0f} cycles/s  ({} "
                "cycles, {} compiles, {} patches)",
-               low_jit_seconds, rate(low_jit_cycles, low_jit_seconds),
+               low_jit_seconds,
+               cycles_per_second(low_jit_cycles, low_jit_seconds),
                low_jit_cycles, low_jit_compiles, low_jit_patches);
   return true;
 }
@@ -1532,21 +1546,8 @@ static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
   cache->enabled = true;
-  if (use_jit) {
-#if SLOP_ENABLE_JIT
-    if (!jit_host_supported()) {
-      std::println(stderr, "JIT is not available on this host");
-      return false;
-    }
-    cache->jit = jit_create(machine->persistent);
-    if (cache->jit == nullptr) {
-      std::println(stderr, "could not create the JIT backend");
-      return false;
-    }
-#else
-    std::println(stderr, "this build has no JIT backend");
+  if (use_jit && !attach_jit_backend(machine)) {
     return false;
-#endif
   }
 
   u32 const main_pc = 0x00180000u;
@@ -1577,15 +1578,8 @@ static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
   cpu_run_until(cpu, bus, cache, budget, {});
   u64 const end_ns = machine_profile_now_ns();
   *out_cycles = cpu->cycles_total;
-  *out_seconds = (f64)(end_ns - start_ns) / 1'000'000'000.0;
-  *out_compiles = 0;
-  *out_patches = 0;
-#if SLOP_ENABLE_JIT
-  if (cache->jit != nullptr) {
-    *out_compiles = jit_compile_count(cache->jit);
-    *out_patches = jit_patch_count(cache->jit);
-  }
-#endif
+  *out_seconds = ns_to_seconds(end_ns - start_ns);
+  record_jit_counts(cache, out_compiles, out_patches);
 
   bool stable_ok = true;
   if (use_jit) {
@@ -1629,9 +1623,7 @@ static bool run_jit_gpu(u64 budget) {
     std::println(stderr, "jit-gpu requires the guest fastmem window");
     return false;
   }
-  machine->cache.jit = jit_create(machine->persistent);
-  if (machine->cache.jit == nullptr) {
-    std::println(stderr, "could not create the JIT backend");
+  if (!attach_jit_backend(machine)) {
     return false;
   }
   machine_set_spu_clock(machine, SpuClock::Host);
@@ -1658,7 +1650,7 @@ static bool run_jit_gpu(u64 budget) {
   u64 const start = machine_profile_now_ns();
   u64 const cycles = machine_run(machine, budget, false);
   u64 const end = machine_profile_now_ns();
-  f64 const seconds = (f64)(end - start) / 1'000'000'000.0;
+  f64 const seconds = ns_to_seconds(end - start);
   u64 const words = machine->gpu.gpu_stats.command_words +
                     machine->gpu.gpu_stats.data_words;
   bool const vram_ok = (machine->gpu.vram[0] & 0x7FFFu) == 0x001Fu;
@@ -1666,9 +1658,9 @@ static bool run_jit_gpu(u64 budget) {
                "Mwords/s  {:.0f} cycles/s  vram {:04x} {}",
                seconds, machine->gpu.gpu_stats.primitives,
                machine->gpu.gpu_stats.fill_pixels, words,
-               seconds > 0.0 ? (f64)words / seconds / 1'000'000.0 : 0.0,
-               seconds > 0.0 ? (f64)cycles / seconds : 0.0,
-               machine->gpu.vram[0], vram_ok ? "ok" : "FAIL");
+               million_rate((f64)words, seconds),
+               cycles_per_second(cycles, seconds), machine->gpu.vram[0],
+               vram_ok ? "ok" : "FAIL");
   return vram_ok && machine->gpu.gpu_stats.fill_pixels > 0 &&
          jit_patch_count(machine->cache.jit) > 0;
 #else
@@ -1683,10 +1675,20 @@ struct SpuBenchSink {
   u32 frames = 0;
 };
 
+static constexpr u64 SPU_BENCH_HASH_PRIME = 1099511628211ull;
+static constexpr u32 SPU_BENCH_CD_LEFT_MULT = 1103515245u;
+static constexpr u32 SPU_BENCH_CD_LEFT_INC = 12345u;
+static constexpr u32 SPU_BENCH_CD_RIGHT_MULT = 1664525u;
+static constexpr u32 SPU_BENCH_CD_RIGHT_INC = 1013904223u;
+
+static s16 spu_bench_noise(u32 n, u32 multiplier, u32 increment) {
+  return (s16)((n * multiplier + increment) >> 16);
+}
+
 static void spu_bench_push(void* ctx, s16 const* frames, u32 frame_count) {
   SpuBenchSink* sink = (SpuBenchSink*)ctx;
   for (u32 i = 0; i < frame_count * 2u; i++) {
-    sink->hash = (sink->hash ^ (u16)frames[i]) * 1099511628211ull;
+    sink->hash = (sink->hash ^ (u16)frames[i]) * SPU_BENCH_HASH_PRIME;
   }
   sink->frames += frame_count;
 }
@@ -1698,16 +1700,18 @@ struct SpuBenchCd {
 static void spu_bench_cd_frame(void* ctx, s16* left, s16* right) {
   SpuBenchCd* cd = (SpuBenchCd*)ctx;
   u32 n = cd->index++;
-  *left = (s16)((n * 1103515245u + 12345u) >> 16);
-  *right = (s16)((n * 1664525u + 1013904223u) >> 16);
+  *left = spu_bench_noise(n, SPU_BENCH_CD_LEFT_MULT, SPU_BENCH_CD_LEFT_INC);
+  *right = spu_bench_noise(n, SPU_BENCH_CD_RIGHT_MULT, SPU_BENCH_CD_RIGHT_INC);
 }
 
 static void spu_bench_cd_block(void* ctx, s16* interleaved, u32 frames) {
   SpuBenchCd* cd = (SpuBenchCd*)ctx;
   for (u32 i = 0; i < frames; i++) {
     u32 n = cd->index++;
-    interleaved[i * 2] = (s16)((n * 1103515245u + 12345u) >> 16);
-    interleaved[i * 2 + 1] = (s16)((n * 1664525u + 1013904223u) >> 16);
+    interleaved[i * 2] =
+        spu_bench_noise(n, SPU_BENCH_CD_LEFT_MULT, SPU_BENCH_CD_LEFT_INC);
+    interleaved[i * 2 + 1] =
+        spu_bench_noise(n, SPU_BENCH_CD_RIGHT_MULT, SPU_BENCH_CD_RIGHT_INC);
   }
 }
 
@@ -1730,6 +1734,7 @@ static bool run_spu() {
       {"cd", false, true},
   };
 
+  SpuBenchCd cd{};
   for (Case const& item : cases) {
     Spu* spu = push_struct(arena, Spu);
     u8* ram = push_array(arena, u8, SPU_RAM_SIZE);
@@ -1792,7 +1797,6 @@ static bool run_spu() {
     }
 
     if (item.cd) {
-      static SpuBenchCd cd{};
       cd.index = 0;
       spu->cd_source.frame = spu_bench_cd_frame;
       spu->cd_source.frame_block = spu_bench_cd_block;
@@ -1812,12 +1816,12 @@ static bool run_spu() {
     for (u32 chunk = 0; chunk < CHUNKS; chunk++) {
       spu_advance_frames(spu, CHUNK_FRAMES);
     }
-    f64 const seconds = (f64)(machine_profile_now_ns() - start) / 1e9;
+    f64 const seconds = ns_to_seconds(machine_profile_now_ns() - start);
     f64 const frames = (f64)CHUNKS * (f64)CHUNK_FRAMES;
     std::println("spu {:>10}: {:.3f} s  {:.1f} Mframes/s  {:.1f} Mcycles/s  "
                  "hash {:016x}",
-                 item.name, seconds, frames / seconds / 1e6,
-                 frames * (f64)SPU_SAMPLE_CYCLES / seconds / 1e6,
+                 item.name, seconds, million_rate(frames, seconds),
+                 million_rate(frames * (f64)SPU_SAMPLE_CYCLES, seconds),
                  bench_sink.hash);
     CHECK(bench_sink.frames == (u32)frames);
   }
@@ -1825,7 +1829,12 @@ static bool run_spu() {
 }
 
 static f64 rate(RunResult const& result) {
-  return result.seconds > 0.0 ? (f64)result.cycles / result.seconds : 0.0;
+  return cycles_per_second(result.cycles, result.seconds);
+}
+
+static f64 rate_ratio(RunResult const& base, RunResult const& other) {
+  f64 base_rate = rate(base);
+  return base_rate > 0.0 ? rate(other) / base_rate : 0.0;
 }
 
 int main(int argc, char** argv) {
@@ -1865,7 +1874,7 @@ int main(int argc, char** argv) {
 
   if (options.path == BenchPath::Game) {
     if (options.frames == 0) {
-      options.frames = 300;
+      options.frames = DEFAULT_GAME_FRAMES;
     }
     RunResult game{};
     if (!run_game(options, &game)) {
@@ -1976,18 +1985,12 @@ int main(int argc, char** argv) {
     }
   }
   if (options.path == BenchPath::Both) {
-    f64 ratio = rate(precise) > 0.0 ? rate(scheduled) / rate(precise) : 0.0;
-    std::println("ratio:     {:.2f}x", ratio);
+    std::println("ratio:     {:.2f}x", rate_ratio(precise, scheduled));
   }
   if (options.path == BenchPath::All) {
-    f64 scheduled_vs_precise =
-        rate(precise) > 0.0 ? rate(scheduled) / rate(precise) : 0.0;
-    f64 jit_vs_precise = rate(precise) > 0.0 ? rate(jit) / rate(precise) : 0.0;
-    f64 jit_vs_scheduled =
-        rate(scheduled) > 0.0 ? rate(jit) / rate(scheduled) : 0.0;
-    std::println("scheduled/precise: {:.2f}x", scheduled_vs_precise);
-    std::println("jit/precise:       {:.2f}x", jit_vs_precise);
-    std::println("jit/scheduled:     {:.2f}x", jit_vs_scheduled);
+    std::println("scheduled/precise: {:.2f}x", rate_ratio(precise, scheduled));
+    std::println("jit/precise:       {:.2f}x", rate_ratio(precise, jit));
+    std::println("jit/scheduled:     {:.2f}x", rate_ratio(scheduled, jit));
   }
   return 0;
 }

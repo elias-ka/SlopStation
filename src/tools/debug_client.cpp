@@ -63,7 +63,7 @@ static bool parse_address(Str address, char* host, iz host_cap, u16* port) {
   return true;
 }
 
-static void print_embedded_json(void (*fill)(char*, iz)) {
+static void print_embedded_json(iz (*fill)(char*, iz)) {
   char text[JSON_DOCUMENT_CAPACITY] = {};
   fill(text, (iz)sizeof(text));
   std::println("{}", text);

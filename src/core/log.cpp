@@ -49,7 +49,7 @@ char const* const CHANNEL_NAMES[std::to_underlying(Channel::Count)] = {
     "disc",   "mdec",       "gte",     "sio0", "sio1", "pad",   "card",
     "timers", "interrupts", "machine", "jit",  "host", "shell",
 };
-static_assert(countof(CHANNEL_NAMES) == std::to_underlying(Channel::Count),
+static_assert(countof(CHANNEL_NAMES) == (iz)std::to_underlying(Channel::Count),
               "CHANNEL_NAMES must match the Channel enum");
 
 // `[channel] <level> file:line function: message`, with colour on the level.

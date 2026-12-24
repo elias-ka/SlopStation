@@ -978,7 +978,7 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   frontend->arena = arena;
   frontend->base_title = window_title;
   SDL_SetAtomicInt(&frontend->stats_frames, 0);
-  frontend->frame = push_array(arena, u32, GPU_VRAM_PIXELS);
+  frontend->frame = push_array_no_zero(arena, u32, GPU_VRAM_PIXELS);
   for (u32 port = 0; port < 2; port++) {
     SDL_SetAtomicInt(&frontend->snapshots[port].seq, 0);
     frontend->snapshots[port].state = {};

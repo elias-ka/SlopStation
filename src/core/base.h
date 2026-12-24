@@ -499,8 +499,12 @@ inline Str str_join(Arena* a, Str dir, Str name) {
   if (!dir.len || dir == ".") {
     return name;
   }
-  Str with_slash = str_concat(a, dir, "/");
-  return str_concat(a, with_slash, name);
+  iz len = dir.len + 1 + name.len;
+  char* data = (char*)push_bytes(a, len);
+  mem_copy(data, dir.data, dir.len);
+  data[dir.len] = '/';
+  mem_copy(data + dir.len + 1, name.data, name.len);
+  return {data, len};
 }
 
 // File stem: the last path component without its final extension.

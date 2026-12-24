@@ -158,7 +158,7 @@ static void build_mirror(DebugState* state, DebugSubsystem subsystem) {
   DebugStructDesc const* desc = struct_for_subsystem(subsystem);
   CHECK(desc);
   u8* dst = state->mirrors + index * DEBUG_MIRROR_STRIDE;
-  mem_zero(dst, DEBUG_MIRROR_STRIDE);
+  mem_zero(dst, (iz)desc->size);
   copy_struct(live_base(state->machine, subsystem), dst, desc);
   state->dirty_mask &= ~((u32)1 << index);
 }
@@ -283,26 +283,23 @@ bool debug_state_read_address(DebugState* state, u32 address, u32 len,
   CHECK(state);
   CHECK(dst || len == 0);
 
-  for (u32 i = 0; i < (u32)countof(DEBUG_REGIONS); i++) {
-    DebugRegionInfo const& region = DEBUG_REGIONS[i];
-    if (address < region.base || address - region.base >= region.size) {
-      continue;
-    }
-    u32 offset = address - region.base;
-    if (len > region.size - offset) {
-      return false;
-    }
-    if (!region.is_buffer) {
-      return debug_state_read(state, region.subsystem, offset, len, dst);
-    }
-    u8 const* data = buffer_pointer(state, region);
-    if (!data) {
-      return false;
-    }
-    mem_copy(dst, data + offset, (iz)len);
-    return true;
+  DebugRegionInfo const* region = nullptr;
+  u32 offset = 0;
+  if (!debug_state_region_lookup(address, &region, &offset)) {
+    return false;
   }
-  return false;
+  if (len > region->size - offset) {
+    return false;
+  }
+  if (!region->is_buffer) {
+    return debug_state_read(state, region->subsystem, offset, len, dst);
+  }
+  u8 const* data = buffer_pointer(state, *region);
+  if (!data) {
+    return false;
+  }
+  mem_copy(dst, data + offset, (iz)len);
+  return true;
 }
 
 struct DebugPathSegment {
@@ -582,7 +579,6 @@ static u32 field_data_size(DebugFieldDesc const* field, u32 index) {
 static void fill_view(DebugState* state, DebugResolved const& resolved,
                       DebugFieldDesc const* field, u32 offset, u32 index,
                       bool array_element, Str path, DebugFieldView* view) {
-  *view = {};
   set_path(view, path);
   view->subsystem = resolved.subsystem;
   view->type = field ? field->type : DebugValueType::Struct;
@@ -703,7 +699,7 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
     field_resolved.field = field;
     field_resolved.field_offset = base + field->offset;
     field_resolved.element_index = DEBUG_FIELD_NO_INDEX;
-    DebugFieldView view = {};
+    DebugFieldView view;
     fill_view(state, field_resolved, field, field_resolved.field_offset,
               DEBUG_FIELD_NO_INDEX, false, {child_path.data, child_path.len},
               &view);
@@ -749,7 +745,7 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
 
   DebugFieldDesc const* field = resolved.field;
   if (field->kind == DebugFieldKind::Child) {
-    DebugFieldView view = {};
+    DebugFieldView view;
     fill_view(state, resolved, field, resolved.field_offset,
               DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
     visitor(ctx, view);
@@ -780,7 +776,7 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
 
   if (field->kind == DebugFieldKind::ArrayOfStruct &&
       resolved.element_index == DEBUG_FIELD_NO_INDEX) {
-    DebugFieldView view = {};
+    DebugFieldView view;
     fill_view(state, resolved, field, resolved.field_offset,
               DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
     visitor(ctx, view);
@@ -799,7 +795,7 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
     return;
   }
 
-  DebugFieldView view = {};
+  DebugFieldView view;
   fill_view(state, resolved, field, resolved.field_offset,
             resolved.element_index, resolved.array_element,
             {path->data, path->len}, &view);
@@ -1060,7 +1056,7 @@ bool debug_state_snapshot_save(DebugState* state, u32 slot,
   u32 data_size = (u32)DebugSubsystem::Count * DEBUG_MIRROR_STRIDE;
   DebugSnapshot& snapshot = state->snapshots[slot];
   if (!snapshot.data) {
-    snapshot.data = push_array(state->arena, u8, data_size);
+    snapshot.data = push_array_no_zero(state->arena, u8, data_size);
   }
   u8* data = (u8*)snapshot.data;
   mem_zero(data, data_size);
@@ -1094,7 +1090,7 @@ static void emit_diff(DebugDiffVisitor visitor, void* ctx,
                       PathBuffer const& path, DebugSubsystem subsystem,
                       DebugValueType type, u32 offset, u32 size,
                       u8 const* before, u8 const* after) {
-  DebugDiffView view = {};
+  DebugDiffView view;
   iz len = path.len < (iz)sizeof(view.path) - 1 ? path.len
                                                 : (iz)sizeof(view.path) - 1;
   if (len > 0) {

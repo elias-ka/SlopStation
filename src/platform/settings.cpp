@@ -38,8 +38,13 @@ static iz find_char(Str s, char ch) {
 
 static void add_warning(Arena* arena, Str* warnings, std::string_view line) {
   Str text = {line.data(), (iz)line.size()};
-  *warnings = str_concat(arena, *warnings,
-                         str_concat(arena, text, str_from_cstr("\n")));
+  iz old_len = warnings->len;
+  iz len = old_len + text.len + 1;
+  char* data = (char*)push_bytes(arena, len);
+  mem_copy(data, warnings->data, old_len);
+  mem_copy(data + old_len, text.data, text.len);
+  data[len - 1] = '\n';
+  *warnings = {data, len};
 }
 
 static bool parse_bool(Str value, bool* out) {

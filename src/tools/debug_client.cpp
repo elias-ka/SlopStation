@@ -161,14 +161,21 @@ int main(int argc, char** argv) {
       std::println(stderr, "timed out waiting for the debug server");
       return 2;
     }
-    iz n = os_socket_recv(socket, response + response_len, 1);
+    iz cap = (iz)sizeof(response) - 1 - response_len;
+    iz n = os_socket_recv(socket, response + response_len, cap);
     if (n <= 0) {
       break;
     }
-    if (response[response_len] == '\n') {
+    iz end = response_len + n;
+    iz newline = response_len;
+    while (newline < end && response[newline] != '\n') {
+      newline++;
+    }
+    if (newline < end) {
+      response_len = newline;
       break;
     }
-    response_len++;
+    response_len = end;
   }
   response[response_len] = 0;
   if (response_len == 0) {

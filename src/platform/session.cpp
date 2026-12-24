@@ -13,9 +13,7 @@ static void flush_tty(Tty* tty) {
   if (tty->len == 0) {
     return;
   }
-  for (iz i = 0; i < tty->len; i++) {
-    std::fputc(tty->data[i], stdout);
-  }
+  std::fwrite(tty->data, 1, (size_t)tty->len, stdout);
   std::fflush(stdout);
   tty->len = 0;
 }

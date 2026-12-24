@@ -137,6 +137,17 @@ char const* function_name(char const* function) {
     return "-";
   }
   char compact[48];
+  bool has_space = false;
+  for (size_t i = 0; i < sizeof(compact) - 1 && function[i] != '\0'; i++) {
+    if (function[i] == ' ') {
+      has_space = true;
+      break;
+    }
+  }
+  if (!has_space) {
+    return std::strncmp(function, "operator()", 10) == 0 ? "lambda"
+                                                         : function;
+  }
   size_t length = 0;
   for (char const* c = function; *c && length < sizeof(compact) - 1; c++) {
     if (*c != ' ') {

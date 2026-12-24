@@ -158,8 +158,7 @@ static inline void guest_window_add_view(GuestWindow* window, u32 guest_offset,
   window->views[window->view_count++] = {guest_offset, size, access};
 }
 
-static inline bool guest_window_append_view(GuestWindowView* views,
-                                            u32* count,
+static inline bool guest_window_append_view(GuestWindowView* views, u32* count,
                                             GuestWindowView view) {
   if (*count >= GUEST_WINDOW_MAX_VIEWS) {
     return false;

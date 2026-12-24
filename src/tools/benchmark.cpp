@@ -27,9 +27,7 @@ static constexpr u32 GAME_STEP_CYCLES = 4'000'000;
 static constexpr u32 GAME_PRESS_HOLD_FIELDS = 8;
 static constexpr u32 GAME_PRESS_CAPACITY = 32;
 
-static f64 ns_to_seconds(u64 ns) {
-  return (f64)ns / (f64)NS_PER_SECOND;
-}
+static f64 ns_to_seconds(u64 ns) { return (f64)ns / (f64)NS_PER_SECOND; }
 
 static f64 cycles_per_second(u64 cycles, f64 seconds) {
   return seconds > 0.0 ? (f64)cycles / seconds : 0.0;
@@ -523,8 +521,7 @@ static bool parse_game_presses(Str text, GameInput* input) {
     while (at < item.len && item.data[at] != '@') {
       at++;
     }
-    if (at == 0 || at >= item.len ||
-        input->count >= GAME_PRESS_CAPACITY) {
+    if (at == 0 || at >= item.len || input->count >= GAME_PRESS_CAPACITY) {
       return false;
     }
     Str button{item.data, at};
@@ -791,14 +788,15 @@ static void print_profile(MachineProfile const& profile, f64 seconds,
   std::println("  services {}  ({:.1f} ns/sync)", profile.services,
                profile.services ? (f64)sync_ns / (f64)profile.services : 0.0);
   if (fields != 0) {
-    std::println("  services/field {:.1f}", (f64)profile.services / (f64)fields);
+    std::println("  services/field {:.1f}",
+                 (f64)profile.services / (f64)fields);
   }
   std::println("  deadlines: gpu {} timer {} sio0 {} cd {} dma {} spu {} "
                "mdec {} trace {}",
                profile.service_gpu, profile.service_timers,
-               profile.service_sio0, profile.service_cdrom,
-               profile.service_dma, profile.service_spu,
-               profile.service_mdec, profile.service_trace);
+               profile.service_sio0, profile.service_cdrom, profile.service_dma,
+               profile.service_spu, profile.service_mdec,
+               profile.service_trace);
 }
 
 static void print_stats(ExecutionStats const& stats) {
@@ -918,9 +916,7 @@ static bool run_gte() {
   u64 checksum = 0;
   constexpr u32 TRIALS = 5;
   constexpr u32 ITERATIONS = 2'000'000;
-  auto accumulate = [&] {
-    checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag;
-  };
+  auto accumulate = [&] { checksum += (u64)(u32)gte->mac[0] + (u64)gte->flag; };
   struct Case {
     char const* name;
     u32 command;
@@ -937,8 +933,8 @@ static bool run_gte() {
         accumulate();
       }
     });
-    std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name, seconds,
-                 (f64)ITERATIONS / seconds / 1'000'000.0);
+    std::println("gte {:>12}: {:.3f} s  {:8.1f} Mcommands/s", item.name,
+                 seconds, (f64)ITERATIONS / seconds / 1'000'000.0);
   }
 
   u32 const mix[] = {0x4A080030u, 0x4A080030u, 0x4A000006u, 0x4A00002Du,
@@ -1062,10 +1058,8 @@ static bool run_transfers() {
                      gpu->vram[(iz)255 * GPU_VRAM_WIDTH];
 
   gpu_write(gpu, 0, 0xE6000001u, 4);
-  seconds =
-      measure_best_seconds(COPY_TRIALS, [&] {
-        copy_rect(gpu, 0, 256, 0, 0, 512, 256);
-      });
+  seconds = measure_best_seconds(
+      COPY_TRIALS, [&] { copy_rect(gpu, 0, 256, 0, 0, 512, 256); });
   gpu_write(gpu, 0, 0xE6000000u, 4);
   std::println("transfer {:>16}: {:.3f} s  {:8.1f} Mpixels/s", "masked copy",
                seconds, million_rate((f64)COPY_PIXELS, seconds));
@@ -1299,8 +1293,9 @@ static bool run_raster() {
        make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0, (u16)(256 << 6),
                      128, 16),
        SMALL_ITERATIONS / 4u, SMALL_TRI_PIXELS},
-      {"4bpp clear", make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0,
-                                   (u16)(256 << 6), 128),
+      {"4bpp clear",
+       make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), 0, (u16)(256 << 6),
+                     128),
        ITERATIONS, TRI_PIXELS, 400},
       {"8bpp clear",
        make_triangle((u16)(PRIM_TEXTURED | PRIM_GOURAUD), (u16)(1u << 7),
@@ -1368,8 +1363,7 @@ static bool run_raster() {
     f64 rseconds = time_draws(item.state, item.prim, SMALL_RECTS);
     f64 rpixels = (f64)SMALL_RECTS * 16.0 * 16.0;
     std::println("raster {:>14}: {:.3f} s  {:.1f} Mrect/s  {:.1f} Mpx/s",
-                 item.name, rseconds,
-                 (f64)SMALL_RECTS / rseconds / 1'000'000.0,
+                 item.name, rseconds, (f64)SMALL_RECTS / rseconds / 1'000'000.0,
                  rpixels / rseconds / 1'000'000.0);
   }
   return true;
@@ -1422,34 +1416,34 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
     return enc_i(op, rs, rt, delta);
   };
 
-  emit(enc_i(0x0F, 0, 8, 0x0012));  // lui t0, 0x0012
-  emit(enc_i(0x0D, 8, 8, 0x3456));  // ori t0, t0, 0x3456
-  emit(enc_i(0x09, 0, 9, 0x0123));  // addiu t1, zero, 0x123
+  emit(enc_i(0x0F, 0, 8, 0x0012)); // lui t0, 0x0012
+  emit(enc_i(0x0D, 8, 8, 0x3456)); // ori t0, t0, 0x3456
+  emit(enc_i(0x09, 0, 9, 0x0123)); // addiu t1, zero, 0x123
   emit(enc_i(0x0F, 0, 10, data >> 16));
   emit(enc_i(0x0D, 10, 10, data & 0xFFFFu)); // data base in t2
   u32 const loop = pos;
-  emit(enc_r(8, 9, 11, 0, 0x20));   // add t3, t0, t1
-  emit(enc_r(11, 8, 12, 0, 0x22));  // sub t4, t3, t0
-  emit(enc_i(0x08, 12, 12, 7));     // addi t4, t4, 7
-  emit(enc_i(0x2A, 10, 12, 1));     // swl t4, 1(t2)
-  emit(enc_i(0x2E, 10, 12, 5));     // swr t4, 5(t2)
-  emit(enc_i(0x22, 10, 13, 1));     // lwl t5, 1(t2)
-  emit(enc_i(0x26, 10, 14, 5));     // lwr t6, 5(t2)
-  emit(enc_r(8, 9, 0, 0, 0x18));    // mult t0, t1
-  emit(enc_r(0, 0, 15, 0, 0x12));   // mflo t7
-  emit(enc_r(13, 9, 0, 0, 0x1B));   // divu t5, t1
-  emit(enc_r(0, 0, 16, 0, 0x10));   // mfhi s0
-  emit(enc_cop0(4, 12, 8));         // mtc0 t4, BADVADDR
-  emit(enc_cop0(0, 17, 8));         // mfc0 s1, BADVADDR
-  emit(enc_cop0(0, 18, 15));        // mfc0 s2, PRID
-  emit(enc_j(0x03, func));          // jal func (call site 1)
-  emit(0);                          // delay slot
-  emit(enc_j(0x03, func));          // jal func (call site 2)
-  emit(0);                          // delay slot
-  emit(branch(0x04, 0, 0, loop));   // beq zero, zero, loop
-  emit(enc_i(0x09, 11, 11, 1));     // delay slot: addiu t3, t3, 1
+  emit(enc_r(8, 9, 11, 0, 0x20));  // add t3, t0, t1
+  emit(enc_r(11, 8, 12, 0, 0x22)); // sub t4, t3, t0
+  emit(enc_i(0x08, 12, 12, 7));    // addi t4, t4, 7
+  emit(enc_i(0x2A, 10, 12, 1));    // swl t4, 1(t2)
+  emit(enc_i(0x2E, 10, 12, 5));    // swr t4, 5(t2)
+  emit(enc_i(0x22, 10, 13, 1));    // lwl t5, 1(t2)
+  emit(enc_i(0x26, 10, 14, 5));    // lwr t6, 5(t2)
+  emit(enc_r(8, 9, 0, 0, 0x18));   // mult t0, t1
+  emit(enc_r(0, 0, 15, 0, 0x12));  // mflo t7
+  emit(enc_r(13, 9, 0, 0, 0x1B));  // divu t5, t1
+  emit(enc_r(0, 0, 16, 0, 0x10));  // mfhi s0
+  emit(enc_cop0(4, 12, 8));        // mtc0 t4, BADVADDR
+  emit(enc_cop0(0, 17, 8));        // mfc0 s1, BADVADDR
+  emit(enc_cop0(0, 18, 15));       // mfc0 s2, PRID
+  emit(enc_j(0x03, func));         // jal func (call site 1)
+  emit(0);                         // delay slot
+  emit(enc_j(0x03, func));         // jal func (call site 2)
+  emit(0);                         // delay slot
+  emit(branch(0x04, 0, 0, loop));  // beq zero, zero, loop
+  emit(enc_i(0x09, 11, 11, 1));    // delay slot: addiu t3, t3, 1
 
-  bus_write32(bus, func + 0, enc_i(0x09, 19, 19, 1)); // addiu s3, s3, 1
+  bus_write32(bus, func + 0, enc_i(0x09, 19, 19, 1));   // addiu s3, s3, 1
   bus_write32(bus, func + 4, enc_r(31, 0, 0, 0, 0x08)); // jr ra
   bus_write32(bus, func + 8, 0);                        // delay slot
 
@@ -1467,8 +1461,9 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   *out_seconds = ns_to_seconds(end_ns - start_ns);
   record_jit_counts(cache, out_compiles, out_patches);
 
-  bool const ok = cpu->gpr[18] == CPU_PRID_VALUE && cpu->gpr[17] == cpu->gpr[12] &&
-                  cpu->gpr[19] > 0 && cpu->cycles_total >= budget;
+  bool const ok = cpu->gpr[18] == CPU_PRID_VALUE &&
+                  cpu->gpr[17] == cpu->gpr[12] && cpu->gpr[19] > 0 &&
+                  cpu->cycles_total >= budget;
   if (!ok) {
     std::println(stderr,
                  "jit-codegen check failed: s1={:08x} s2={:08x} t4={:08x} "
@@ -1479,9 +1474,9 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   return ok;
 }
 
-static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
-                                     f64* out_seconds, u64* out_cycles,
-                                     u64* out_compiles, u64* out_patches);
+static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
+                                     u64* out_cycles, u64* out_compiles,
+                                     u64* out_patches);
 
 static bool run_jit_codegen(u64 budget) {
   f64 block_seconds = 0.0;
@@ -1494,8 +1489,8 @@ static bool run_jit_codegen(u64 budget) {
   u64 jit_patches = 0;
   if (!run_codegen_pass(budget, false, &block_seconds, &block_cycles,
                         &block_compiles, &block_patches) ||
-      !run_codegen_pass(budget, true, &jit_seconds, &jit_cycles,
-                        &jit_compiles, &jit_patches)) {
+      !run_codegen_pass(budget, true, &jit_seconds, &jit_cycles, &jit_compiles,
+                        &jit_patches)) {
     return false;
   }
   std::println("jit-codegen: block {:.3f} s  {:.0f} cycles/s  ({} cycles)",
@@ -1516,9 +1511,8 @@ static bool run_jit_codegen(u64 budget) {
   if (!run_low_ram_codegen_pass(budget, false, &low_block_seconds,
                                 &low_block_cycles, &low_block_compiles,
                                 &low_block_patches) ||
-      !run_low_ram_codegen_pass(budget, true, &low_jit_seconds,
-                                &low_jit_cycles, &low_jit_compiles,
-                                &low_jit_patches)) {
+      !run_low_ram_codegen_pass(budget, true, &low_jit_seconds, &low_jit_cycles,
+                                &low_jit_compiles, &low_jit_patches)) {
     return false;
   }
   std::println("jit-codegen: lowram block {:.3f} s  {:.0f} cycles/s  ({} "
@@ -1534,9 +1528,9 @@ static bool run_jit_codegen(u64 budget) {
   return true;
 }
 
-static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
-                                     f64* out_seconds, u64* out_cycles,
-                                     u64* out_compiles, u64* out_patches) {
+static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
+                                     u64* out_cycles, u64* out_compiles,
+                                     u64* out_patches) {
   Arena* arena = arena_create(64 << 20);
   DCHECK(arena);
   DEFER({ arena_destroy(arena); });
@@ -1583,8 +1577,7 @@ static bool run_low_ram_codegen_pass(u64 budget, bool use_jit,
 
   bool stable_ok = true;
   if (use_jit) {
-    CachedBlock* helper =
-        code_cache_lookup(cache, bus, helper_pc, nullptr, 0);
+    CachedBlock* helper = code_cache_lookup(cache, bus, helper_pc, nullptr, 0);
     stable_ok = bus->low_ram_protected && !bus->low_ram_dirty &&
                 helper != nullptr && helper->jit_chain_entry != nullptr;
   }
@@ -1642,7 +1635,7 @@ static bool run_jit_gpu(u64 budget) {
   write(28, 0x354A0010); // ori t2, t2, 0x0010 (wh = 1x16)
   write(32, 0xAD0A0000); // sw t2, 0(t0)
   write(36, 0x08000000u | ((base >> 2) & 0x03FFFFFFu)); // j base
-  write(40, 0);          // delay slot
+  write(40, 0);                                         // delay slot
 
   machine->cpu.pc = base;
   machine->cpu.next_pc = base + 4;
@@ -1651,8 +1644,8 @@ static bool run_jit_gpu(u64 budget) {
   u64 const cycles = machine_run(machine, budget, false);
   u64 const end = machine_profile_now_ns();
   f64 const seconds = ns_to_seconds(end - start);
-  u64 const words = machine->gpu.gpu_stats.command_words +
-                    machine->gpu.gpu_stats.data_words;
+  u64 const words =
+      machine->gpu.gpu_stats.command_words + machine->gpu.gpu_stats.data_words;
   bool const vram_ok = (machine->gpu.vram[0] & 0x7FFFu) == 0x001Fu;
   std::println("jit-gpu:   {:.3f} s  {} fills  {} fill_px  {} words  {:.1f} "
                "Mwords/s  {:.0f} cycles/s  vram {:04x} {}",
@@ -1789,10 +1782,10 @@ static bool run_spu() {
       spu_write(spu, SPU_OFFSET_NON1, 0u, 2);
       for (u32 v = 0; v < VOICES; v += 3) {
         u32 const base = v * SPU_VOICE_REG_SIZE;
-        spu_write(spu, base + SPU_VOICE_VOLL * 2u,
-                  (u16)(0x8000u | (12u << 2)), 2);
-        spu_write(spu, base + SPU_VOICE_VOLR * 2u,
-                  (u16)(0x8000u | (13u << 2)), 2);
+        spu_write(spu, base + SPU_VOICE_VOLL * 2u, (u16)(0x8000u | (12u << 2)),
+                  2);
+        spu_write(spu, base + SPU_VOICE_VOLR * 2u, (u16)(0x8000u | (13u << 2)),
+                  2);
       }
     }
 

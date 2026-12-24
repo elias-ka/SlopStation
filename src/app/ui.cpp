@@ -11,6 +11,20 @@ struct Ui {
       -1; // last Window Size dropdown choice, display-only state
 };
 
+static constexpr f32 UI_FONT_SIZE = 16.0f;
+static constexpr f32 UI_DEFAULT_FONT_SIZE = 13.0f;
+static constexpr f32 DIALOG_TITLE_SCALE = 1.6f;
+static constexpr f32 DIALOG_CLOSE_WIDTH = 90.0f;
+static constexpr f32 ABOUT_ACTION_COLUMN_WIDTH = 150.0f;
+static constexpr f32 ABOUT_WRAP_WIDTH = 320.0f;
+static constexpr f32 TOGGLE_PILL_WIDTH = 34.0f;
+static constexpr f32 TOGGLE_PILL_HEIGHT = 18.0f;
+static constexpr f32 ROW_CONTROL_WIDTH = 150.0f;
+static constexpr u32 WINDOW_SCALE_MAX = 8;
+static constexpr u32 DEFAULT_WINDOW_SCALE = 2;
+static constexpr u32 UI_CONTROLLER_PORT_COUNT = 2;
+static constexpr iz PATH_ELLIPSIS_LEN = 3;
+
 static ImFont* ui_try_fonts(char const* const* paths, iz count, f32 size) {
   for (iz i = 0; i < count; i++) {
     if (!file_exists(str_from_cstr(paths[i]))) {
@@ -24,7 +38,7 @@ static ImFont* ui_try_fonts(char const* const* paths, iz count, f32 size) {
   return nullptr;
 }
 
-ImFont* g_semibold_font = nullptr;
+static ImFont* g_semibold_font = nullptr;
 
 // Lucide icons merged into the interface font. Codepoints come from
 // lucide-static 1.96.0 font/lucide.css (ISC license).
@@ -59,23 +73,24 @@ void ui_load_fonts(Arena* arena, f32 scale) {
         str_join(arena, directory, str_from_cstr("fonts/Inter-Regular.ttf"));
     if (file_exists(bundled)) {
       ui_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
-          str_to_cstr(arena, bundled), 16.0f);
+          str_to_cstr(arena, bundled), UI_FONT_SIZE);
     }
   }
   if (!ui_font) {
     ui_font = ui_try_fonts(ui_fallbacks,
                            (iz)(sizeof(ui_fallbacks) / sizeof(ui_fallbacks[0])),
-                           16.0f);
+                           UI_FONT_SIZE);
   }
   if (!ui_font) {
     ImFontConfig config{};
-    config.SizePixels = 13.0f;
+    config.SizePixels = UI_DEFAULT_FONT_SIZE;
     (void)ImGui::GetIO().Fonts->AddFontDefault(&config);
   }
 
+  bool const have_directory = directory.len > 0;
   // Merge the bundled Lucide icon font into the interface face so icon
   // buttons can render a glyph from the same ImGui text pipeline.
-  if (arena && directory.len > 0) {
+  if (have_directory) {
     Str icons =
         str_join(arena, directory, str_from_cstr("fonts/Lucide.ttf"));
     if (file_exists(icons)) {
@@ -84,19 +99,19 @@ void ui_load_fonts(Arena* arena, f32 scale) {
       config.MergeMode = true;
       config.GlyphRanges = icon_ranges;
       (void)ImGui::GetIO().Fonts->AddFontFromFileTTF(
-          str_to_cstr(arena, icons), 16.0f, &config, icon_ranges);
+          str_to_cstr(arena, icons), UI_FONT_SIZE, &config, icon_ranges);
     }
   }
 
   // SemiBold is used for the dialog headings. It is optional: without the
   // file, titles fall back to the interface face.
   g_semibold_font = nullptr;
-  if (arena && directory.len > 0) {
+  if (have_directory) {
     Str semibold =
         str_join(arena, directory, str_from_cstr("fonts/Inter-SemiBold.ttf"));
     if (file_exists(semibold)) {
       g_semibold_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
-          str_to_cstr(arena, semibold), 16.0f);
+          str_to_cstr(arena, semibold), UI_FONT_SIZE);
     }
   }
 }
@@ -209,6 +224,8 @@ static ImWchar first_codepoint(char const* text) {
   return 0;
 }
 
+static f32 round_to_pixel(f32 value) { return (f32)(int)(value + 0.5f); }
+
 // A square icon button: a hidden-label Button keeps hover/active/nav behavior
 // while the Lucide glyph is centered from the merged icon font. Lucide icons
 // are designed in a centered em square, so align that em center rather than
@@ -226,7 +243,7 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
   ImFontGlyph* glyph =
       baked ? baked->FindGlyph(first_codepoint(icon)) : nullptr;
   ImVec2 pos;
-  if (glyph && glyph->Visible && baked) {
+  if (glyph && glyph->Visible) {
     f32 half = glyph->AdvanceX * 0.5f;
     f32 ascent = (f32)(int)(baked->Ascent + 0.5f);
     pos = ImVec2(center.x - half, center.y - (ascent - half));
@@ -237,14 +254,27 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
   }
   // AddText truncates positions; round to the nearest pixel so centering does
   // not bias the glyph up/left by up to one pixel.
-  pos.x = (f32)(int)(pos.x + 0.5f);
-  pos.y = (f32)(int)(pos.y + 0.5f);
+  pos.x = round_to_pixel(pos.x);
+  pos.y = round_to_pixel(pos.y);
   ImGui::GetWindowDrawList()->AddText(pos, color, icon);
   return pressed;
 }
 
 static f32 status_bar_height() {
   return ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
+}
+
+static f32 ui_style_scale() {
+  f32 scale = ImGui::GetStyle().FontScaleMain;
+  return scale < 1.0f ? 1.0f : scale;
+}
+
+static void dialog_close_button() {
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                       ImGui::GetContentRegionAvail().x - DIALOG_CLOSE_WIDTH);
+  if (ImGui::Button("Close", ImVec2(DIALOG_CLOSE_WIDTH, 0.0f))) {
+    ImGui::CloseCurrentPopup();
+  }
 }
 
 // One launcher row: label, current value, and a Select button, plus a red
@@ -273,9 +303,9 @@ static void media_row(char const* label, Str value, bool* open, bool* remove) {
 
 // A pill toggle: a fully rounded track with a circular knob. `on` moves the
 // knob to the right and switches the track to the accent colour.
-static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
+static void draw_pill(ImDrawList* draw, ImVec2 pos, f32 width, f32 height,
                       bool on, bool enabled) {
-  float radius = height * 0.5f;
+  f32 radius = height * 0.5f;
   ImU32 track;
   if (!enabled) {
     track = on ? IM_COL32(24, 58, 104, 150) : IM_COL32(56, 56, 58, 150);
@@ -287,8 +317,8 @@ static void draw_pill(ImDrawList* draw, ImVec2 pos, float width, float height,
   draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height), track,
                       radius);
 
-  float knob_radius = radius - 2.0f;
-  float knob_x = on ? pos.x + width - radius : pos.x + radius;
+  f32 knob_radius = radius - 2.0f;
+  f32 knob_x = on ? pos.x + width - radius : pos.x + radius;
   ImU32 knob =
       enabled ? IM_COL32(245, 245, 247, 255) : IM_COL32(175, 175, 178, 200);
   draw->AddCircleFilled(ImVec2(knob_x, pos.y + radius), knob_radius, knob);
@@ -300,32 +330,31 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
   bool changed = false;
   ImGui::PushID(label);
 
-  float available = ImGui::GetContentRegionAvail().x;
-  float height = ImGui::GetTextLineHeight() + 6.0f;
-  float pill_width = 34.0f;
-  float pill_height = 18.0f;
+  f32 available = ImGui::GetContentRegionAvail().x;
+  f32 height = ImGui::GetTextLineHeight() + 6.0f;
   // Request at least the label plus the pill, so an auto-sized popup menu
   // widens to fit the row instead of letting the pill draw over the label.
   // In a wider window the pill right-aligns via `available` below.
-  float row_width = ImGui::CalcTextSize(label).x + pill_width + 24.0f;
+  f32 row_width = ImGui::CalcTextSize(label).x + TOGGLE_PILL_WIDTH + 24.0f;
   ImVec2 start = ImGui::GetCursorScreenPos();
 
   // The label and the controlled right edge line up with begin_control_row's
   // text and widget columns.
   ImDrawList* draw = ImGui::GetWindowDrawList();
-  float text_y = start.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
+  f32 text_y = start.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
   draw->AddText(
       ImVec2(start.x, text_y),
       ImGui::GetColorU32(locked ? ImGuiCol_TextDisabled : ImGuiCol_Text),
       label);
 
-  ImVec2 pill(start.x + available - pill_width,
-              start.y + (height - pill_height) * 0.5f);
+  ImVec2 pill(start.x + available - TOGGLE_PILL_WIDTH,
+              start.y + (height - TOGGLE_PILL_HEIGHT) * 0.5f);
   ImGui::SetCursorScreenPos(pill);
   if (locked) {
     ImGui::BeginDisabled();
   }
-  if (ImGui::InvisibleButton("##pill", ImVec2(pill_width, pill_height))) {
+  if (ImGui::InvisibleButton("##pill",
+                             ImVec2(TOGGLE_PILL_WIDTH, TOGGLE_PILL_HEIGHT))) {
     *value = !*value;
     changed = true;
   }
@@ -335,7 +364,8 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
   if (locked) {
     ImGui::EndDisabled();
   }
-  draw_pill(draw, pill, pill_width, pill_height, *value, !locked);
+  draw_pill(draw, pill, TOGGLE_PILL_WIDTH, TOGGLE_PILL_HEIGHT, *value,
+            !locked);
 
   ImGui::SetCursorScreenPos(start);
   ImGui::Dummy(ImVec2(row_width, height));
@@ -346,9 +376,7 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
 // A settings row with its label on the left and the control on the right, the
 // same shape as the pill toggles. ImGui's own Combo()/SliderInt() put the label
 // after the widget, which looks wrong in these rows.
-static float row_control_width() { return 150.0f; }
-
-static void begin_control_row_width(char const* label, float width) {
+static void begin_control_row_width(char const* label, f32 width) {
   ImGui::PushID(label);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(label);
@@ -360,7 +388,7 @@ static void begin_control_row_width(char const* label, float width) {
 }
 
 static void begin_control_row(char const* label) {
-  begin_control_row_width(label, row_control_width());
+  begin_control_row_width(label, ROW_CONTROL_WIDTH);
 }
 
 static void end_control_row() { ImGui::PopID(); }
@@ -368,7 +396,7 @@ static void end_control_row() { ImGui::PopID(); }
 static bool combo_row(char const* label, int* current, char const* const* items,
                       int count, bool locked) {
   begin_control_row(label);
-  ImGui::SetNextItemWidth(row_control_width());
+  ImGui::SetNextItemWidth(ROW_CONTROL_WIDTH);
   if (locked) {
     ImGui::BeginDisabled();
   }
@@ -383,7 +411,7 @@ static bool combo_row(char const* label, int* current, char const* const* items,
 static bool slider_row(char const* label, int* value, int minimum, int maximum,
                        char const* format) {
   begin_control_row(label);
-  ImGui::SetNextItemWidth(row_control_width());
+  ImGui::SetNextItemWidth(ROW_CONTROL_WIDTH);
   bool changed = ImGui::SliderInt("##value", value, minimum, maximum, format);
   end_control_row();
   return changed;
@@ -404,7 +432,8 @@ static bool region_item(ConsoleRegion* region, bool* region_set, bool locked) {
   if (*region_set) {
     current = 1 + (int)*region;
   }
-  bool changed = combo_row("Region", &current, items, 4, locked);
+  bool changed = combo_row("Region", &current, items, (int)countof(items),
+                           locked);
   if (changed) {
     *region_set = current != 0;
     if (current > 0) {
@@ -422,7 +451,7 @@ static bool jit_item(JitMode* mode, bool locked) {
   } else if (*mode == JitMode::On) {
     current = 1;
   }
-  bool changed = combo_row("JIT", &current, items, 3, locked);
+  bool changed = combo_row("JIT", &current, items, (int)countof(items), locked);
   if (changed) {
     *mode = current == 0 ? JitMode::Off
                          : (current == 1 ? JitMode::On : JitMode::Auto);
@@ -438,7 +467,8 @@ static bool fastmem_item(FastmemMode* mode, bool locked) {
   } else if (*mode == FastmemMode::On) {
     current = 1;
   }
-  bool changed = combo_row("Fastmem", &current, items, 3, locked);
+  bool changed = combo_row("Fastmem", &current, items, (int)countof(items),
+                           locked);
   if (changed) {
     *mode = current == 0 ? FastmemMode::Off
                          : (current == 1 ? FastmemMode::On : FastmemMode::Auto);
@@ -453,7 +483,8 @@ static bool fastmem_item(FastmemMode* mode, bool locked) {
 static void window_size_item(int* current, s32* request) {
   static char const* const items[] = {"Fit desktop", "1x", "2x", "3x", "4x",
                                       "5x",          "6x", "7x", "8x"};
-  if (combo_row("Window Size", current, items, 9, false)) {
+  static_assert(countof(items) == WINDOW_SCALE_MAX + 1);
+  if (combo_row("Window Size", current, items, (int)countof(items), false)) {
     *request = *current;
   }
 }
@@ -480,7 +511,7 @@ static void draw_about(Ui* ui) {
   }
 
   f32 base_size = ImGui::GetStyle().FontSizeBase;
-  ImGui::PushFont(g_semibold_font, base_size * 1.6f);
+  ImGui::PushFont(g_semibold_font, base_size * DIALOG_TITLE_SCALE);
   ImGui::TextUnformatted("SlopStation");
   ImGui::PopFont();
   ImGui::TextDisabled("PlayStation 1 emulator");
@@ -488,7 +519,8 @@ static void draw_about(Ui* ui) {
   ImGui::Spacing();
   ImGui::SeparatorText("Controls");
   if (ImGui::BeginTable("about-keys", 2, ImGuiTableFlags_SizingFixedFit)) {
-    ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+    ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed,
+                            ABOUT_ACTION_COLUMN_WIDTH);
     ImGui::TableSetupColumn("Keys");
     about_key_row("D-pad", "Arrow keys");
     about_key_row("Cross / Square", "X / Z");
@@ -503,7 +535,7 @@ static void draw_about(Ui* ui) {
 
   ImGui::Spacing();
   ImGui::SeparatorText("Media");
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 320.0f);
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ABOUT_WRAP_WIDTH);
   ImGui::TextUnformatted(
       "Disc, BIOS and PS-EXE files can be dropped onto the window");
   ImGui::PopTextWrapPos();
@@ -514,12 +546,7 @@ static void draw_about(Ui* ui) {
                          "https://github.com/elias-ka/SlopStation");
 
   ImGui::Spacing();
-  float close_width = 90.0f;
-  ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                       ImGui::GetContentRegionAvail().x - close_width);
-  if (ImGui::Button("Close", ImVec2(close_width, 0.0f))) {
-    ImGui::CloseCurrentPopup();
-  }
+  dialog_close_button();
   ImGui::EndPopup();
 }
 
@@ -546,12 +573,12 @@ static void path_short_label(Str path, char* out, iz out_capacity,
       start++;
     }
     if (start >= path.len) {
-      start = path.len - (max_chars - 3);
+      start = path.len - (max_chars - PATH_ELLIPSIS_LEN);
     }
   }
   iz written = 0;
   if (truncated) {
-    for (int i = 0; i < 3 && written < out_capacity - 1; i++) {
+    for (iz i = 0; i < PATH_ELLIPSIS_LEN && written < out_capacity - 1; i++) {
       out[written++] = '.';
     }
   }
@@ -566,8 +593,7 @@ static void path_short_label(Str path, char* out, iz out_capacity,
   out[written + copy] = '\0';
 }
 
-static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
-  (void)ui;
+static void draw_launcher(UiModel const& model, UiCommand* command) {
   UiMedia const& media = model.media;
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   f32 launcher_height = viewport->WorkSize.y - status_bar_height();
@@ -660,7 +686,7 @@ static void draw_launcher(Ui* ui, UiModel const& model, UiCommand* command) {
   ImGui::End();
 }
 
-static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
+static void draw_status_bar(UiModel const& model, UiCommand* command) {
   Options* options = model.options;
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGuiStyle const& style = ImGui::GetStyle();
@@ -683,10 +709,7 @@ static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
     ImGui::SameLine();
     ImGui::TextDisabled("audio %.0f ms", model.stats.audio_ms);
 
-    f32 scale = style.FontScaleMain;
-    if (scale < 1.0f) {
-      scale = 1.0f;
-    }
+    f32 scale = ui_style_scale();
     f32 spacing = style.ItemSpacing.x;
     f32 button_size = ImGui::GetFrameHeight();
     f32 slider_width = 130.0f * scale;
@@ -722,6 +745,14 @@ static void draw_status_bar(Ui*, UiModel const& model, UiCommand* command) {
   ImGui::PopStyleVar();
 }
 
+static void request_controller_assign(UiCommand* command, u32 port,
+                                      u32 device, bool detach) {
+  command->controller_assign = true;
+  command->controller_assign_port = (s32)port;
+  command->controller_assign_device = device;
+  command->controller_assign_detach = detach;
+}
+
 static void controller_port_row(UiControllers const* controllers, u32 port,
                                 AppState state, UiCommand* command) {
   UiControllerPort const& port_state = controllers->ports[port];
@@ -736,16 +767,13 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
   } else {
     std::snprintf(preview, sizeof(preview), "None");
   }
-  float combo_width = 220.0f;
+  f32 combo_width = 220.0f;
   begin_control_row_width(row_label, combo_width);
   ImGui::SetNextItemWidth(combo_width);
   if (ImGui::BeginCombo("##assigned_controller", preview)) {
     if (ImGui::Selectable("None", !port_state.has_device)) {
       if (port_state.has_device) {
-        command->controller_assign = true;
-        command->controller_assign_port = (s32)port;
-        command->controller_assign_device = 0;
-        command->controller_assign_detach = true;
+        request_controller_assign(command, port, 0, true);
       }
     }
     for (u32 i = 0; i < controllers->device_count; i++) {
@@ -762,22 +790,15 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
                     (int)device.name.len, device.name.data, suffix,
                     device.device);
       if (ImGui::Selectable(label, selected)) {
-        command->controller_assign = true;
-        command->controller_assign_port = (s32)port;
-        command->controller_assign_device = device.device;
-        command->controller_assign_detach = false;
+        request_controller_assign(command, port, device.device, false);
       }
     }
     ImGui::EndCombo();
   }
   end_control_row();
 
-  char analog_label[48];
-  if (port_state.mode_locked) {
-    std::snprintf(analog_label, sizeof(analog_label), "Analog (locked)");
-  } else {
-    std::snprintf(analog_label, sizeof(analog_label), "Analog");
-  }
+  char const* analog_label = port_state.mode_locked ? "Analog (locked)"
+                                                     : "Analog";
   bool analog = port_state.analog;
   bool analog_disabled = !port_state.has_device || state != AppState::Running;
   if (toggle_item(analog_label, &analog, analog_disabled)) {
@@ -798,6 +819,20 @@ enum SettingsPage {
 
 static char const* const settings_page_names[SETTINGS_PAGE_COUNT] = {
     "Video", "Audio", "Emulation", "Memory Cards", "Controllers"};
+
+static_assert(countof(settings_page_names) == SETTINGS_PAGE_COUNT);
+
+// A toggle labelled by its enabled state but stored as an inverted `no_*`
+// option.
+static bool toggle_disabled_item(char const* label, bool* disabled,
+                                 bool locked) {
+  bool enabled = !*disabled;
+  if (!toggle_item(label, &enabled, locked)) {
+    return false;
+  }
+  *disabled = !enabled;
+  return true;
+}
 
 static void settings_locked_note(bool locked) {
   if (locked) {
@@ -843,11 +878,8 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
         toggle_item("VSync", &options->vsync, false);
     break;
   case SETTINGS_PAGE_AUDIO: {
-    bool enabled = !options->no_audio;
-    if (toggle_item("Enabled", &enabled, false)) {
-      options->no_audio = !enabled;
-      command->settings_changed = true;
-    }
+    command->settings_changed |=
+        toggle_disabled_item("Enabled", &options->no_audio, false);
     command->settings_changed |= volume_item(&options->volume);
     break;
   }
@@ -859,13 +891,8 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     command->settings_changed |= fastmem_item(&options->fastmem, locked);
     command->settings_changed |=
         toggle_item("Fast boot", &options->fast_boot, locked);
-    {
-      bool cache = !options->no_cache;
-      if (toggle_item("Block cache", &cache, locked)) {
-        options->no_cache = !cache;
-        command->settings_changed = true;
-      }
-    }
+    command->settings_changed |=
+        toggle_disabled_item("Block cache", &options->no_cache, locked);
     break;
   case SETTINGS_PAGE_MEMORY_CARDS:
     settings_locked_note(locked);
@@ -890,7 +917,7 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
       ImGui::TextDisabled("Controller state unavailable");
       break;
     }
-    for (u32 port = 0; port < 2; port++) {
+    for (u32 port = 0; port < UI_CONTROLLER_PORT_COUNT; port++) {
       if (port > 0) {
         ImGui::Separator();
       }
@@ -944,10 +971,7 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
       ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
              viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
       ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  f32 scale = ImGui::GetStyle().FontScaleMain;
-  if (scale < 1.0f) {
-    scale = 1.0f;
-  }
+  f32 scale = ui_style_scale();
   ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 460.0f * scale),
                            ImGuiCond_Appearing);
   if (!ImGui::BeginPopupModal("Settings##dialog", nullptr,
@@ -958,7 +982,7 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
   }
 
   f32 base_size = ImGui::GetStyle().FontSizeBase;
-  ImGui::PushFont(g_semibold_font, base_size * 1.6f);
+  ImGui::PushFont(g_semibold_font, base_size * DIALOG_TITLE_SCALE);
   ImGui::TextUnformatted("Settings");
   ImGui::PopFont();
   ImGui::Spacing();
@@ -1007,22 +1031,18 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
 
   ImGui::Spacing();
   ImGui::TextDisabled("Changes are saved automatically");
-  float close_width = 90.0f;
   ImGui::SameLine();
-  ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                       ImGui::GetContentRegionAvail().x - close_width);
-  if (ImGui::Button("Close", ImVec2(close_width, 0.0f))) {
-    ImGui::CloseCurrentPopup();
-  }
+  dialog_close_button();
   ImGui::EndPopup();
 }
 
 static void step_window_scale(Ui* ui, UiModel const& model,
                               UiCommand* command, s32 delta) {
   u32 current = model.window_scale_current > 0 ? model.window_scale_current : 1;
-  u32 limit = model.window_scale_limit > 0 ? model.window_scale_limit : 8;
-  if (limit > 8) {
-    limit = 8;
+  u32 limit = model.window_scale_limit > 0 ? model.window_scale_limit
+                                           : WINDOW_SCALE_MAX;
+  if (limit > WINDOW_SCALE_MAX) {
+    limit = WINDOW_SCALE_MAX;
   }
   if (current > limit) {
     current = limit;
@@ -1044,8 +1064,10 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
 
   if (ui->window_size_current < 0) {
-    int initial = options ? (int)options->scale : 2;
-    ui->window_size_current = initial < 0 ? 0 : (initial > 8 ? 8 : initial);
+    int initial = options ? (int)options->scale : (int)DEFAULT_WINDOW_SCALE;
+    ui->window_size_current =
+        initial < 0 ? 0 : (initial > (int)WINDOW_SCALE_MAX ? (int)WINDOW_SCALE_MAX
+                                                           : initial);
   }
 
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
@@ -1109,9 +1131,9 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   }
 
   if (model.state == AppState::Launcher) {
-    draw_launcher(ui, model, command);
+    draw_launcher(model, command);
   }
-  draw_status_bar(ui, model, command);
+  draw_status_bar(model, command);
   draw_settings(ui, model, command);
   draw_about(ui);
 }

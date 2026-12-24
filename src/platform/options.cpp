@@ -7,14 +7,56 @@
 #include <print>
 #include <string_view>
 
+static constexpr u32 SCALE_MAX = 8;
+static constexpr u32 TRACE_FIELD_MAX = 0xFFFF;
+
+static constexpr char const* COMMON_USAGE =
+    "[--precise] [--no-cache] [--fast-boot] [--no-fast-boot] "
+    "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
+    "[--tag-dump PATH] [--trace-field N] "
+    "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
+    "[--debug-json [ADDR:]PORT] [--debug-wait] [--break-at-entry] "
+    "[--cd PATH] [--card0 PATH] [--card1 PATH] [--exe PATH] "
+    "[--version] [--region MODE] [BIOS path]";
+
+static bool is_version_flag(std::string_view arg) {
+  return arg == "--version" || arg == "-V";
+}
+
+static bool is_help_flag(std::string_view arg) {
+  return arg == "--help" || arg == "-h";
+}
+
+static char const* take_value(int argc, char** argv, int* index,
+                              char const* option, char const* requirement) {
+  if (*index + 1 >= argc) {
+    std::println(stderr, "{} requires {}", option, requirement);
+    return nullptr;
+  }
+  return argv[++(*index)];
+}
+
+// Returns 0 for off, 1 for on, 2 for auto, or -1 for an unknown mode name.
+static int parse_mode_name(std::string_view mode) {
+  if (mode == "off") {
+    return 0;
+  }
+  if (mode == "on") {
+    return 1;
+  }
+  if (mode == "auto") {
+    return 2;
+  }
+  return -1;
+}
+
 static bool parse_scale(char const* text, u32* out) {
-  return parse_u32_range(str_from_cstr(text), 0, 8, out);
+  return parse_u32_range(str_from_cstr(text), 0, SCALE_MAX, out);
 }
 
 bool options_version_requested(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
-    std::string_view arg = argv[i];
-    if (arg == "--version" || arg == "-V") {
+    if (is_version_flag(argv[i])) {
       return true;
     }
   }
@@ -33,16 +75,8 @@ void options_print_version(FrontendKind frontend) {
 
 static void print_help(char const* program, bool app) {
   if (app) {
-    std::println(
-        "Usage: {} [--no-audio] [--audio-stats] [--scale N] "
-        "[--precise] [--no-cache] [--fast-boot] [--no-fast-boot] "
-        "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
-        "[--tag-dump PATH] [--trace-field N] "
-        "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
-        "[--debug-json [ADDR:]PORT] [--debug-wait] [--break-at-entry] "
-        "[--cd PATH] [--card0 PATH] [--card1 PATH] [--exe PATH] "
-        "[--version] [--region MODE] [BIOS path]",
-        program);
+    std::println("Usage: {} [--no-audio] [--audio-stats] [--scale N] {}",
+                 program, COMMON_USAGE);
     std::println("  --no-audio     run without opening an audio device");
     std::println("  --audio-stats  print host audio queue health when the "
                  "window closes");
@@ -57,16 +91,7 @@ static void print_help(char const* program, bool app) {
                  "(lower latency, "
                  "may tear)");
   } else {
-    std::println(
-        "Usage: {} [--precise] [--no-cache] [--fast-boot] [--no-fast-boot] "
-        "[--jit MODE] [--fastmem MODE] [--trace-cd] [--trace-gpu PATH] "
-        "[--tag-dump PATH] "
-        "[--trace-field N] "
-        "[--trace-dev PATH] [--debug-server [ADDR:]PORT] "
-        "[--debug-json [ADDR:]PORT] [--debug-wait] [--break-at-entry] "
-        "[--cd PATH] [--card0 PATH] [--card1 PATH] [--exe PATH] "
-        "[--version] [--region MODE] [BIOS path]",
-        program);
+    std::println("Usage: {} {}", program, COMMON_USAGE);
   }
   std::println(
       "  --precise      single-step instead of the scheduled block path");
@@ -110,11 +135,11 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
   bool app = frontend == FrontendKind::App;
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
-    if (arg == "--help" || arg == "-h") {
+    if (is_help_flag(arg)) {
       print_help(argv[0], app);
       return 1;
     }
-    if (arg == "--version" || arg == "-V") {
+    if (is_version_flag(arg)) {
       options_print_version(frontend);
       return 1;
     }
@@ -135,86 +160,84 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
     } else if (arg == "--no-fast-boot") {
       options->fast_boot = false;
     } else if (arg == "--jit") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--jit requires a mode (off, on, or auto)");
+      char const* value = take_value(argc, argv, &i, "--jit",
+                                     "a mode (off, on, or auto)");
+      if (!value) {
         return -1;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options->jit = JitMode::Off;
-      } else if (mode == "on") {
-        options->jit = JitMode::On;
-      } else if (mode == "auto") {
-        options->jit = JitMode::Auto;
-      } else {
+      int mode = parse_mode_name(value);
+      if (mode < 0) {
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
         return -1;
       }
+      options->jit = mode == 0 ? JitMode::Off
+                               : (mode == 1 ? JitMode::On : JitMode::Auto);
     } else if (arg == "--fastmem") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--fastmem requires a mode (off, on, or auto)");
+      char const* value = take_value(argc, argv, &i, "--fastmem",
+                                     "a mode (off, on, or auto)");
+      if (!value) {
         return -1;
       }
-      std::string_view mode = argv[++i];
-      if (mode == "off") {
-        options->fastmem = FastmemMode::Off;
-      } else if (mode == "on") {
-        options->fastmem = FastmemMode::On;
-      } else if (mode == "auto") {
-        options->fastmem = FastmemMode::Auto;
-      } else {
+      int mode = parse_mode_name(value);
+      if (mode < 0) {
         std::println(stderr,
                      "invalid --fastmem mode, expected off, on, or auto");
         return -1;
       }
+      options->fastmem = mode == 0 ? FastmemMode::Off
+                                   : (mode == 1 ? FastmemMode::On
+                                                : FastmemMode::Auto);
     } else if (arg == "--trace-cd") {
       options->trace_cd = true;
     } else if (arg == "--trace-gpu") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--trace-gpu requires a path");
+      char const* value = take_value(argc, argv, &i, "--trace-gpu", "a path");
+      if (!value) {
         return -1;
       }
-      options->trace_gpu = str_from_cstr(argv[++i]);
+      options->trace_gpu = str_from_cstr(value);
     } else if (arg == "--tag-dump") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--tag-dump requires a path");
+      char const* value = take_value(argc, argv, &i, "--tag-dump", "a path");
+      if (!value) {
         return -1;
       }
-      options->tag_dump = str_from_cstr(argv[++i]);
+      options->tag_dump = str_from_cstr(value);
     } else if (arg == "--trace-dev") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--trace-dev requires a path");
+      char const* value = take_value(argc, argv, &i, "--trace-dev", "a path");
+      if (!value) {
         return -1;
       }
-      options->trace_dev = str_from_cstr(argv[++i]);
+      options->trace_dev = str_from_cstr(value);
     } else if (arg == "--debug-server") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--debug-server requires [ADDR:]PORT");
+      char const* value =
+          take_value(argc, argv, &i, "--debug-server", "[ADDR:]PORT");
+      if (!value) {
         return -1;
       }
       if (options->debug_server.len > 0) {
         std::println(stderr, "only one debug endpoint can be enabled per run");
         return -1;
       }
-      options->debug_server = str_from_cstr(argv[++i]);
+      options->debug_server = str_from_cstr(value);
     } else if (arg == "--debug-json") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--debug-json requires [ADDR:]PORT");
+      char const* value =
+          take_value(argc, argv, &i, "--debug-json", "[ADDR:]PORT");
+      if (!value) {
         return -1;
       }
       if (options->debug_server.len > 0) {
         std::println(stderr, "only one debug endpoint can be enabled per run");
         return -1;
       }
-      options->debug_server = str_from_cstr(argv[++i]);
+      options->debug_server = str_from_cstr(value);
       options->debug_json = true;
     } else if (arg == "--debug-wait") {
       options->debug_wait = true;
     } else if (arg == "--break-at-entry") {
       options->break_at_entry = true;
     } else if (arg == "--trace-field") {
-      if (i + 1 >= argc || !parse_u32_range(str_from_cstr(argv[++i]), 0, 0xFFFF,
-                                            &options->trace_field)) {
+      if (i + 1 >= argc ||
+          !parse_u32_range(str_from_cstr(argv[++i]), 0, TRACE_FIELD_MAX,
+                           &options->trace_field)) {
         std::println(stderr,
                      "invalid --trace-field value, expected a field number");
         return -1;
@@ -226,35 +249,32 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       }
       options->scale_set = true;
     } else if (arg == "--exe") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--exe requires a path");
+      char const* value = take_value(argc, argv, &i, "--exe", "a path");
+      if (!value) {
         return -1;
       }
-      options->exe = str_from_cstr(argv[++i]);
+      options->exe = str_from_cstr(value);
     } else if (arg == "--cd") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--cd requires a path");
+      char const* value = take_value(argc, argv, &i, "--cd", "a path");
+      if (!value) {
         return -1;
       }
-      options->cd = str_from_cstr(argv[++i]);
+      options->cd = str_from_cstr(value);
     } else if (arg == "--card0" || arg == "--card1") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "{} requires a path", arg);
+      char const* option = argv[i];
+      char const* value = take_value(argc, argv, &i, option, "a path");
+      if (!value) {
         return -1;
       }
-      if (arg == "--card0") {
-        options->card0 = str_from_cstr(argv[++i]);
-      } else {
-        options->card1 = str_from_cstr(argv[++i]);
-      }
+      Str* target = arg == "--card0" ? &options->card0 : &options->card1;
+      *target = str_from_cstr(value);
     } else if (arg == "--region") {
-      if (i + 1 >= argc) {
-        std::println(
-            stderr,
-            "--region requires a mode (auto, america, europe, or japan)");
+      char const* value = take_value(
+          argc, argv, &i, "--region", "a mode (auto, america, europe, or japan)");
+      if (!value) {
         return -1;
       }
-      std::string_view mode = argv[++i];
+      std::string_view mode = value;
       if (mode == "auto") {
         options->region_set = false;
       } else if (mode == "america") {

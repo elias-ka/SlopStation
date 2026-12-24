@@ -4,8 +4,10 @@
 #include "options.h"
 
 // Media the shell remembers across runs, newest first. Views are arena-owned.
+inline constexpr u32 SETTINGS_RECENT_LIMIT = 8;
+
 struct RecentMedia {
-  Str paths[8];
+  Str paths[SETTINGS_RECENT_LIMIT];
   u32 count;
 };
 

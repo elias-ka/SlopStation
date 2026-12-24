@@ -8,6 +8,6 @@ inline u32 expand5(u32 value) { return (value << 3) | (value >> 2); }
 
 // Packs 0x00BBGGRR into a 15-bit VRAM color.
 inline u16 color_15(u32 rgb) {
-  return (u16)(((rgb & 0xFF) >> 3) | (((rgb >> 8) & 0xFF) >> 3) << 5 |
-               (((rgb >> 16) & 0xFF) >> 3) << 10);
+  return (u16)(((rgb >> 3) & 0x1Fu) | ((rgb >> 6) & 0x3E0u) |
+               ((rgb >> 9) & 0x7C00u));
 }

@@ -352,14 +352,18 @@ static bool gpu_advance_scanline(Gpu* gpu, u32 line_half_cycles) {
   return vblank_started;
 }
 
-static void vram_put(Gpu* gpu, u32 x, u32 y, u16 color) {
-  iz index = (iz)(y & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH +
-             (x & (GPU_VRAM_WIDTH - 1));
+static inline void vram_put_index(Gpu* gpu, iz index, u16 color) {
   gpu->vram[index] = color;
   if (gpu->pixel_tags) {
     gpu->pixel_tags[index] =
         (u16)(gpu->prim_ordinal > 0xFFFFu ? 0xFFFFu : gpu->prim_ordinal);
   }
+}
+
+static void vram_put(Gpu* gpu, u32 x, u32 y, u16 color) {
+  iz index = (iz)(y & (GPU_VRAM_HEIGHT - 1)) * GPU_VRAM_WIDTH +
+             (x & (GPU_VRAM_WIDTH - 1));
+  vram_put_index(gpu, index, color);
 }
 
 // CPU-to-VRAM and VRAM-to-VRAM transfers honour the mask bit per halfword;
@@ -374,7 +378,7 @@ static void vram_put_transfer(Gpu* gpu, u32 x, u32 y, u16 color) {
   if (gpu->mask_set) {
     color |= 0x8000;
   }
-  vram_put(gpu, x, y, color);
+  vram_put_index(gpu, index, color);
 }
 
 // Unmasked transfer writers. The command path selects one of these once per
@@ -596,10 +600,6 @@ static void copy_word(Gpu* gpu, u32 word) {
     return;
   }
   if (!gpu->copy_active) {
-    return;
-  }
-  if (gpu->copy_w == 0 || gpu->copy_h == 0) {
-    gpu->copy_active = false;
     return;
   }
 
@@ -980,7 +980,6 @@ static void decode_rect(Gpu* gpu, u8 opcode) {
 
 static void apply_draw_state(Gpu* gpu, u32 opcode) {
   u32 param = gpu->gp0_command & 0xFFFFFF;
-  gpu->raster_state_dirty = true;
 
   switch (opcode) {
   case 0xE1:
@@ -1010,6 +1009,9 @@ static void apply_draw_state(Gpu* gpu, u32 opcode) {
     break;
   default:
     break;
+  }
+  if (opcode >= 0xE1 && opcode <= 0xE6) {
+    gpu->raster_state_dirty = true;
   }
 }
 
@@ -1221,7 +1223,6 @@ static void gp1_read_info(Gpu* gpu, u32 word) {
 static void gpu_apply_display_mode(Gpu* gpu, u32 mode) {
   gpu->display_mode = mode;
   gpu->line_half_cycles = gpu_line_half_cycles(gpu);
-  gpu->raster_state_dirty = true;
   gpu->status_hres2 = (mode >> 6) & 1u;
   gpu->status_hres = mode & 3u;
   gpu->status_vres = (mode >> 2) & 1u;
@@ -1347,14 +1348,7 @@ void gpu_init(Gpu* gpu, u16* vram) {
 
 void gpu_reset(Gpu* gpu) {
   DCHECK(gpu);
-  u16* vram = gpu->vram;
-  ExecutionStats* stats = gpu->stats;
-  GpuStats gpu_stats = gpu->gpu_stats;
-  mem_zero(vram, GPU_VRAM_PIXELS * (iz)sizeof(u16));
-  mem_zero(gpu, (iz)sizeof(*gpu));
-  gpu->vram = vram;
-  gpu->stats = stats;
-  gpu->gpu_stats = gpu_stats;
+  mem_zero(gpu->vram, GPU_VRAM_PIXELS * (iz)sizeof(u16));
   gpu_clear_state(gpu);
 }
 
@@ -1413,9 +1407,9 @@ static void upload_fast_words(Gpu* gpu, u32 const** words, iz* count) {
 // Copies one contiguous run of unmasked generic-layout upload words. Returns
 // false when the cursor cannot take a bulk run and must decode word by word.
 static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
-  if (!gpu->copy_active || gpu->copy_w == 0 || gpu->copy_h == 0 ||
-      gpu->mask_check || gpu->mask_set || gpu->copy_hold_valid ||
-      gpu->copy_remaining < 2 || gpu->copy_cx + 1 >= gpu->copy_w) {
+  if (!gpu->copy_active || gpu->mask_check || gpu->mask_set ||
+      gpu->copy_hold_valid || gpu->copy_remaining < 2 ||
+      gpu->copy_cx + 1 >= gpu->copy_w) {
     return false;
   }
   u32 const px = gpu->copy_x + gpu->copy_cx;
@@ -1635,7 +1629,6 @@ u64 gpu_field_duration_ns(Gpu const* gpu) {
 
 GpuResult gpu_scan_peterlemon(Gpu* gpu) {
   bool saw_green = false;
-  bool saw_red = false;
 
   // PeterLemon's CPUTest template draws PASS/FAIL at x=280, below the header.
   for (u32 y = 16; y < GPU_VRAM_HEIGHT; y++) {
@@ -1644,7 +1637,7 @@ GpuResult gpu_scan_peterlemon(Gpu* gpu) {
       u32 red = pixel & 0x1F;
       u32 green = (pixel >> 5) & 0x1F;
       if (red != 0 && green == 0) {
-        saw_red = true;
+        return GpuResult::Fail;
       }
       if (green != 0 && red == 0) {
         saw_green = true;
@@ -1652,9 +1645,6 @@ GpuResult gpu_scan_peterlemon(Gpu* gpu) {
     }
   }
 
-  if (saw_red) {
-    return GpuResult::Fail;
-  }
   if (saw_green) {
     return GpuResult::Pass;
   }

@@ -35,11 +35,12 @@ public:
   u32 fixup_count_ = 0;
 
   void reset() {
+    u32 const used = next_label_ < MAX_LABELS ? next_label_ : MAX_LABELS;
     size_ = 0;
     failed_ = false;
     next_label_ = 0;
     fixup_count_ = 0;
-    for (u32 i = 0; i < MAX_LABELS; i++) {
+    for (u32 i = 0; i < used; i++) {
       label_offsets_[i] = 0;
       label_bound_[i] = false;
     }
@@ -98,20 +99,38 @@ public:
   }
 
   void put16(u16 value) {
-    put8((u8)value);
-    put8((u8)(value >> 8));
+    if (size_ > BUFFER_SIZE - 2u) {
+      failed_ = true;
+      return;
+    }
+    buffer[size_++] = (u8)value;
+    buffer[size_++] = (u8)(value >> 8);
   }
 
   void put32(u32 value) {
-    put8((u8)value);
-    put8((u8)(value >> 8));
-    put8((u8)(value >> 16));
-    put8((u8)(value >> 24));
+    if (size_ > BUFFER_SIZE - 4u) {
+      failed_ = true;
+      return;
+    }
+    buffer[size_++] = (u8)value;
+    buffer[size_++] = (u8)(value >> 8);
+    buffer[size_++] = (u8)(value >> 16);
+    buffer[size_++] = (u8)(value >> 24);
   }
 
   void put64(u64 value) {
-    put32((u32)value);
-    put32((u32)(value >> 32));
+    if (size_ > BUFFER_SIZE - 8u) {
+      failed_ = true;
+      return;
+    }
+    buffer[size_++] = (u8)value;
+    buffer[size_++] = (u8)(value >> 8);
+    buffer[size_++] = (u8)(value >> 16);
+    buffer[size_++] = (u8)(value >> 24);
+    buffer[size_++] = (u8)(value >> 32);
+    buffer[size_++] = (u8)(value >> 40);
+    buffer[size_++] = (u8)(value >> 48);
+    buffer[size_++] = (u8)(value >> 56);
   }
 
   void modrm(u8 mod, u8 reg, u8 rm) {

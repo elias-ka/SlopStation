@@ -81,14 +81,7 @@ struct JitCallsite {
   u32 stub_offset;
   u32 scratch_stub_offset;
   u32 guest_pc;
-  union {
-    u32 packed;
-    BitField<0, 3, u32> width; // access width in bytes: 1, 2, or 4
-    BitField<3, 1, u32> sign;
-    BitField<4, 1, u32> is_write;
-    BitField<5, 5, u32> dst;
-    BitField<10, 2, u32> load_mode;
-  };
+  u32 is_write;
 };
 
 static_assert(sizeof(JitCallsite) == 24, "JitCallsite packing changed size");
@@ -768,8 +761,6 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   case BlockOp::Lwr:
   case BlockOp::Swl:
   case BlockOp::Swr:
-    width = 4;
-    break;
   case BlockOp::Swc2:
     width = 4;
     break;
@@ -1117,21 +1108,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       }
       // Fall through to the resume point.
     } else {
-      if (width == 1) {
-        if (sign) {
-          a.movsx(x86::eax, x86::byte_ptr(x86::r12, x86::rdx));
-        } else {
-          a.movzx(x86::eax, x86::byte_ptr(x86::r12, x86::rdx));
-        }
-      } else if (width == 2) {
-        if (sign) {
-          a.movsx(x86::eax, x86::word_ptr(x86::r12, x86::rdx));
-        } else {
-          a.movzx(x86::eax, x86::word_ptr(x86::r12, x86::rdx));
-        }
-      } else {
-        a.mov(x86::eax, x86::dword_ptr(x86::r12, x86::rdx));
-      }
+      emit_load_mem(a, x86::ptr(x86::r12, x86::rdx), width, sign);
       // RAM data cost is 7 cycles; the fetch is already counted.
       a.add(JIT_CYCLES_REG, asmjit::imm(6));
       a.jmp(commit);
@@ -1287,24 +1264,6 @@ static void emit_cached_shift(JitEncoder& a, JitRegCache* cache,
   }
   bool keep = (future & (1u << op->rd)) != 0;
   cache_write(a, cache, op->rd, x86::eax, keep);
-}
-
-static bool block_op_is_branch(BlockOp id) {
-  switch (id) {
-  case BlockOp::Jr:
-  case BlockOp::Jalr:
-  case BlockOp::Regimm:
-  case BlockOp::J:
-  case BlockOp::Jal:
-  case BlockOp::Beq:
-  case BlockOp::Bne:
-  case BlockOp::Blez:
-  case BlockOp::Bgtz:
-  case BlockOp::Bc2:
-    return true;
-  default:
-    return false;
-  }
 }
 
 static bool block_op_is_memory(BlockOp id) {
@@ -1659,18 +1618,27 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
 
   if (!block_op_uses_gpr_cache((BlockOp)op->id) &&
       !block_op_is_memory((BlockOp)op->id) &&
-      !block_op_is_branch((BlockOp)op->id)) {
+      !op_is_control((BlockOp)op->id)) {
     cache_flush(a, &emit->cache);
   }
 
+  bool const delay_slot = (op->flags & BLOCK_OP_DELAY_SLOT) != 0;
   // A conditional branch keeps its fall-through in `next_pc` when not taken.
-  // The per-op advance is gone, so restore that value before the branch. A
-  // branch in a delay slot inherits the outer target instead.
-  if (op_is_control((BlockOp)op->id) &&
-      (op->flags & BLOCK_OP_DELAY_SLOT) == 0) {
+  // Other control ops store `next_pc` themselves; Bc2 leaves it untouched when
+  // it does not branch, so it alone needs the fall-through restored up front.
+  if ((BlockOp)op->id == BlockOp::Bc2 && !delay_slot) {
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
           asmjit::imm(pc + 8));
   }
+  // A branch in a delay slot inherits the outer target from `next_pc`; an
+  // ordinary conditional branch falls through to pc + 8.
+  auto load_fallthrough = [&](x86::Gp dst) {
+    if (delay_slot) {
+      a.mov(dst, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+    } else {
+      a.mov(dst, asmjit::imm(pc + 8));
+    }
+  };
 
   switch ((BlockOp)op->id) {
   case BlockOp::Nop:
@@ -1988,7 +1956,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     cache_read(a, &emit->cache, op->rt, x86::ecx);
     a.cmp(x86::eax, x86::ecx);
     a.mov(x86::ecx, asmjit::imm(op->aux));
-    a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+    load_fallthrough(x86::edx);
     a.cmovne(x86::ecx, x86::edx);
     a.sete(x86::al);
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::ecx);
@@ -2000,7 +1968,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     cache_read(a, &emit->cache, op->rt, x86::ecx);
     a.cmp(x86::eax, x86::ecx);
     a.mov(x86::ecx, asmjit::imm(op->aux));
-    a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+    load_fallthrough(x86::edx);
     a.cmovz(x86::ecx, x86::edx);
     a.setne(x86::al);
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::ecx);
@@ -2011,7 +1979,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     cache_read(a, &emit->cache, op->rs, x86::eax);
     a.cmp(x86::eax, asmjit::imm(0));
     a.mov(x86::ecx, asmjit::imm(op->aux));
-    a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+    load_fallthrough(x86::edx);
     a.cmovg(x86::ecx, x86::edx);
     a.setle(x86::al);
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::ecx);
@@ -2022,7 +1990,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     cache_read(a, &emit->cache, op->rs, x86::eax);
     a.cmp(x86::eax, asmjit::imm(0));
     a.mov(x86::ecx, asmjit::imm(op->aux));
-    a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
+    load_fallthrough(x86::edx);
     a.cmovle(x86::ecx, x86::edx);
     a.setg(x86::al);
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)), x86::ecx);
@@ -2032,14 +2000,14 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   case BlockOp::Regimm:
     cache_read(a, &emit->cache, op->rs, x86::eax);
     a.test(x86::eax, x86::eax);
-    a.sets(x86::al);
     if ((op->rt & 1u) != 0) {
-      a.xor_(x86::al, asmjit::imm(1));
+      a.setcc(9, x86::al);
+    } else {
+      a.sets(x86::al);
     }
-    a.movzx(x86::eax, x86::al);
     a.mov(x86::ecx, asmjit::imm(op->aux));
-    a.mov(x86::edx, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
-    a.test(x86::eax, x86::eax);
+    load_fallthrough(x86::edx);
+    a.test(x86::al, x86::al);
     a.cmovz(x86::ecx, x86::edx);
     if (op->writes_reg == 31) {
       a.mov(x86::edx, asmjit::imm(pc + 8));
@@ -2953,7 +2921,7 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   CachedOp local_ops[BLOCK_MAX_OPS];
   code_cache_decode_jit_ops(bus, block, local_ops);
 
-  JitEmitState emit{};
+  JitEmitState emit;
   emit_block(a, bus, block, local_ops, &emit, jit->fault_handler, jit);
   if (!a.finalize()) {
     LOG_WARNING(Jit, "block encode failed");
@@ -3011,17 +2979,12 @@ static void* jit_compile(void* ctx, Bus* bus, CachedBlock* block) {
   auto add_site = [&](JitStub const& stub, u32 slot_offset, u32 access_offset,
                       bool is_write) {
     JitCallsite& site = jit->sites[jit->site_count++];
-    mem_zero(&site, (iz)sizeof(JitCallsite));
     site.access_offset = access_offset;
     site.slot_offset = slot_offset;
     site.stub_offset = stub.stub_offset;
     site.scratch_stub_offset = stub.scratch_stub_offset;
     site.guest_pc = stub.guest_pc;
-    site.width = (u16)(stub.size_sign & 7u);
-    site.sign = (stub.size_sign & 8u) != 0;
-    site.is_write = is_write;
-    site.dst = (u8)stub.op->rt;
-    site.load_mode = (u8)stub.op->load_mode;
+    site.is_write = is_write ? 1u : 0u;
   };
   for (u32 i = 0; i < emit.count; i++) {
     JitStub const& stub = emit.stubs[i];

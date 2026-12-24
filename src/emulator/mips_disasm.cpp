@@ -18,6 +18,9 @@ static u32 sa(u32 word) { return (word >> 6) & 31u; }
 static u32 target(u32 pc, u32 word) {
   return ((pc + 4u) & 0xF0000000u) | ((word & 0x03FFFFFFu) << 2);
 }
+static u32 branch_addr(u32 pc, u32 word) {
+  return pc + 4u + (imm_se(word) << 2);
+}
 
 static void fmt(char* out, iz cap, char const* text) {
   std::snprintf(out, (size_t)cap, "%s", text);
@@ -52,6 +55,10 @@ static void fmt_branch(char* out, iz cap, char const* op, u32 a, u32 b,
                        u32 address) {
   std::snprintf(out, (size_t)cap, "%s %s, %s, 0x%08X", op, REGS[a & 31u],
                 REGS[b & 31u], address);
+}
+
+static void fmt_li(char* out, iz cap, u32 reg, u32 imm) {
+  std::snprintf(out, (size_t)cap, "li %s, 0x%X", REGS[reg & 31u], imm);
 }
 
 void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
@@ -165,7 +172,7 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
     }
     break;
   case 0x01: {
-    u32 addr = pc + 4u + (imm_se(word) << 2);
+    u32 addr = branch_addr(pc, word);
     switch (rt(word)) {
     case 0x00:
       fmt_branch(out, cap, "bltz", rs(word), 0, addr);
@@ -192,34 +199,29 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
     return;
   case 0x04:
     if (rs(word) == 0 && rt(word) == 0) {
-      std::snprintf(out, (size_t)cap, "b 0x%08X",
-                    pc + 4u + (imm_se(word) << 2));
+      std::snprintf(out, (size_t)cap, "b 0x%08X", branch_addr(pc, word));
     } else {
-      fmt_branch(out, cap, "beq", rs(word), rt(word),
-                 pc + 4u + (imm_se(word) << 2));
+      fmt_branch(out, cap, "beq", rs(word), rt(word), branch_addr(pc, word));
     }
     return;
   case 0x05:
-    fmt_branch(out, cap, "bne", rs(word), rt(word),
-               pc + 4u + (imm_se(word) << 2));
+    fmt_branch(out, cap, "bne", rs(word), rt(word), branch_addr(pc, word));
     return;
   case 0x06:
-    fmt_branch(out, cap, "blez", rs(word), 0, pc + 4u + (imm_se(word) << 2));
+    fmt_branch(out, cap, "blez", rs(word), 0, branch_addr(pc, word));
     return;
   case 0x07:
-    fmt_branch(out, cap, "bgtz", rs(word), 0, pc + 4u + (imm_se(word) << 2));
+    fmt_branch(out, cap, "bgtz", rs(word), 0, branch_addr(pc, word));
     return;
   case 0x08:
     if (rs(word) == 0)
-      std::snprintf(out, (size_t)cap, "li %s, 0x%X", REGS[rt(word)],
-                    imm16(word));
+      fmt_li(out, cap, rt(word), imm16(word));
     else
       fmt_imm(out, cap, "addi", rt(word), rs(word), imm_se(word));
     return;
   case 0x09:
     if (rs(word) == 0)
-      std::snprintf(out, (size_t)cap, "li %s, 0x%X", REGS[rt(word)],
-                    imm16(word));
+      fmt_li(out, cap, rt(word), imm16(word));
     else
       fmt_imm(out, cap, "addiu", rt(word), rs(word), imm_se(word));
     return;

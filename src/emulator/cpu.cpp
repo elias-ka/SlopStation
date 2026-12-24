@@ -344,9 +344,10 @@ static void queue_load(Cpu* cpu, u32 reg, u32 value) {
 // addressed bytes with the register or memory value. `shift` is
 // (addr & 3) * 8. ps1_docs/cpu/cpuspecifications.md
 static bool read_aligned_word(Cpu* cpu, Bus* bus, u32 addr, u32* word) {
+  u32 const aligned = addr & ~3u;
   bus->fault = false;
-  *word = bus_read32(bus, addr & ~3u);
-  cpu->cycles += bus_data_cycles(bus, addr & ~3u) - 1u;
+  *word = bus_read32(bus, aligned);
+  cpu->cycles += bus_data_cycles(bus, aligned) - 1u;
   if (bus->fault) {
     take_exception(cpu, EXC_DBE, addr);
     return false;
@@ -472,20 +473,22 @@ static void sp_mtlo(Cpu* cpu, Bus*, InstFields f) {
 }
 
 static void sp_mult(Cpu* cpu, Bus*, InstFields f) {
-  s64 value = (s64)(s32)get_gpr(cpu, f.rs) * (s64)(s32)get_gpr(cpu, f.rt);
+  u32 const rs = get_gpr(cpu, f.rs);
+  u32 const rt = get_gpr(cpu, f.rt);
+  s64 value = (s64)(s32)rs * (s64)(s32)rt;
   u64 bits = (u64)value;
   cpu->lo = (u32)bits;
   cpu->hi = (u32)(bits >> 32);
-  cpu->muldiv_ready =
-      cpu->cycles_total + cpu->cycles + mul_latency(get_gpr(cpu, f.rs), true);
+  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + mul_latency(rs, true);
 }
 
 static void sp_multu(Cpu* cpu, Bus*, InstFields f) {
-  u64 value = (u64)get_gpr(cpu, f.rs) * (u64)get_gpr(cpu, f.rt);
+  u32 const rs = get_gpr(cpu, f.rs);
+  u32 const rt = get_gpr(cpu, f.rt);
+  u64 value = (u64)rs * (u64)rt;
   cpu->lo = (u32)value;
   cpu->hi = (u32)(value >> 32);
-  cpu->muldiv_ready =
-      cpu->cycles_total + cpu->cycles + mul_latency(get_gpr(cpu, f.rs), false);
+  cpu->muldiv_ready = cpu->cycles_total + cpu->cycles + mul_latency(rs, false);
 }
 
 static void sp_div(Cpu* cpu, Bus*, InstFields f) {
@@ -1160,13 +1163,13 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   // Resolve the fetch page once for both the cycle cost and the word load.
   // Fast RAM/BIOS pages are recorded in page_cycles, so the cost lookup needs
   // no extra address classification; slow pages fall back to the bus helper.
-  u8* fetch_page = bus->read_page[fetch_pc >> BUS_PAGE_SHIFT];
+  u32 const fetch_page_index = fetch_pc >> BUS_PAGE_SHIFT;
+  u8* fetch_page = bus->read_page[fetch_page_index];
   if (fetch_page != nullptr) [[likely]] {
     if (bus_is_cached(fetch_pc)) {
       cpu->cycles = 1;
     } else {
-      u32 const page_index = fetch_pc >> BUS_PAGE_SHIFT;
-      u8 cost = bus->page_cycles[page_index];
+      u8 cost = bus->page_cycles[fetch_page_index];
       cpu->cycles = cost ? cost : 7;
     }
   } else {
@@ -1212,7 +1215,6 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
     set_gpr(cpu, previous.reg, previous.value);
   }
   cpu->previous_load.valid = false;
-  set_gpr(cpu, 0, 0);
   // `in_delay_slot` describes the instruction just executed. The next step
   // derives it from `delay_next`, so clearing it here keeps the single-step
   // and block paths in the same state.
@@ -1547,7 +1549,6 @@ static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
     }
   }
 
-  set_gpr(cpu, 0, 0);
   cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
   if (cpu->exception_taken) {
     return JitStepResult::Exception;
@@ -1842,6 +1843,40 @@ static void cpu_step_timed(Cpu* cpu, Bus* bus, ExecutionStats* stats) {
                start_cycles, cpu, bus, pc);
 }
 
+static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
+                                        u32 code_gen, u32 map_gen,
+                                        bool trace) {
+  if (previous == nullptr) {
+    return nullptr;
+  }
+  CachedBlock* predicted = previous->chain_block;
+  if (predicted == nullptr || predicted->pc != pc ||
+      predicted->generation != code_gen ||
+      predicted->map_generation != map_gen || predicted->count == 0 ||
+      ((predicted->flags & BLOCK_FLAG_TRACE) != 0) != trace ||
+      (predicted->flags & BLOCK_FLAG_LOW_RAM) != 0) {
+    return nullptr;
+  }
+  return predicted;
+}
+
+// Services a pending enabled interrupt before a block's first instruction.
+// EPC must identify that instruction, not the last one from the previous
+// block. Charges the interrupted fetch (and any interrupt-time GTE command)
+// the same way cpu_step does and returns true when an exception was taken.
+static bool block_entry_interrupt(Cpu* cpu, Bus* bus, u32 current_pc) {
+  cpu->current_pc = current_pc;
+  cpu->cycles = 0;
+  cpu->exception_taken = false;
+  check_interrupt(cpu, bus);
+  if (!cpu->exception_taken) {
+    return false;
+  }
+  cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
+  cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+  return true;
+}
+
 // Interpreter-only scheduled loop. Consecutive cacheable blocks keep their
 // architectural state in a stack-local BlockState instead of writing it back
 // to Cpu and reloading it at every block boundary. Cpu is synchronized before
@@ -1878,15 +1913,8 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
     // The block cache entry is checked against the run's generations, so a
     // predicted successor also skips the fetch-eligibility lookup.
     CachedBlock* block = nullptr;
-    if (state_live && previous != nullptr) {
-      CachedBlock* predicted = previous->chain_block;
-      if (predicted != nullptr && predicted->pc == pc &&
-          predicted->generation == code_gen &&
-          predicted->map_generation == map_gen && predicted->count != 0 &&
-          ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
-          (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0) {
-        block = predicted;
-      }
+    if (state_live) {
+      block = predict_chain_block(previous, pc, code_gen, map_gen, trace);
     }
     if (block == nullptr) {
       // A delay-slot entry, a non-linear successor, an isolated-mode fetch,
@@ -1933,13 +1961,7 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
     // previous block.
     if (cpu->irq_pending != 0) {
       block_state_flush(cpu, &state, &state_live);
-      cpu->current_pc = pc;
-      cpu->cycles = 0;
-      cpu->exception_taken = false;
-      check_interrupt(cpu, bus);
-      if (cpu->exception_taken) {
-        cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
-        cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+      if (block_entry_interrupt(cpu, bus, pc)) {
         previous = nullptr;
         continue;
       }
@@ -1986,6 +2008,21 @@ static void cpu_run_stats_add_scheduler(CodeCache* cache, u64 start_ns) {
   stats->scheduler_ticks += elapsed;
 }
 
+// Clears the optional compiled-code state attached to one block. Kept in one
+// place so the map-changed and retired-block paths cannot drift apart.
+static void block_clear_jit_state(CachedBlock* block) {
+  block->jit_entry = nullptr;
+  block->jit_chain_entry = nullptr;
+  block->jit_span_rx = nullptr;
+  block->jit_body_entry = nullptr;
+  block->jit_next_pc = 0;
+  block->jit_next_pc2 = 0;
+  block->jit_next_block = nullptr;
+  block->jit_next_block2 = nullptr;
+  block->jit_state = JitState::None;
+  block->hot = 0;
+}
+
 // Reconcilies compiled code with the current guest generations. Runs only at a
 // safe session boundary where no compiled code is executing.
 static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
@@ -2003,17 +2040,8 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
     mem_zero(cache->jit_ras_block, (iz)sizeof(cache->jit_ras_block));
     for (u32 i = 0; i < cache->compiled_count; i++) {
       CachedBlock* block = &cache->blocks[cache->compiled_blocks[i]];
-      block->jit_entry = nullptr;
-      block->jit_chain_entry = nullptr;
-      block->jit_span_rx = nullptr;
-      block->jit_body_entry = nullptr;
-      block->jit_next_pc = 0;
-      block->jit_next_pc2 = 0;
-      block->jit_next_block = nullptr;
-      block->jit_next_block2 = nullptr;
-      block->jit_state = JitState::None;
+      block_clear_jit_state(block);
       block->compiled_index = BLOCK_NO_INDEX;
-      block->hot = 0;
     }
     cache->compiled_count = 0;
     cache->jit->flush(cache->jit->ctx);
@@ -2033,16 +2061,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
       if (can_retire && block->jit_span_rx != nullptr) {
         cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
       }
-      block->jit_entry = nullptr;
-      block->jit_chain_entry = nullptr;
-      block->jit_span_rx = nullptr;
-      block->jit_body_entry = nullptr;
-      block->jit_next_pc = 0;
-      block->jit_next_pc2 = 0;
-      block->jit_next_block = nullptr;
-      block->jit_next_block2 = nullptr;
-      block->jit_state = JitState::None;
-      block->hot = 0;
+      block_clear_jit_state(block);
       u32 const last = cache->compiled_count - 1u;
       u16 const last_block = cache->compiled_blocks[last];
       cache->compiled_count = last;
@@ -2176,16 +2195,9 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
     }
 
     CachedBlock* block = nullptr;
-    if (chain_blocks && previous != nullptr) {
-      CachedBlock* predicted = previous->chain_block;
-      if (predicted != nullptr && predicted->pc == cpu->pc &&
-          predicted->generation == bus->code_generation &&
-          predicted->map_generation == bus->map_generation &&
-          predicted->count != 0 &&
-          ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == cache->trace &&
-          (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0) {
-        block = predicted;
-      }
+    if (chain_blocks) {
+      block = predict_chain_block(previous, cpu->pc, bus->code_generation,
+                                  bus->map_generation, cache->trace);
     }
     if (block == nullptr) {
       block = code_cache_lookup(cache, bus, cpu->pc, watch.pc, watch.count);
@@ -2209,13 +2221,7 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache,
     // pending; it charges the interrupted fetch (and any interrupt-time GTE
     // command) the same way cpu_step does.
     if (cpu->irq_pending != 0) {
-      cpu->current_pc = cpu->pc;
-      cpu->cycles = 0;
-      cpu->exception_taken = false;
-      check_interrupt(cpu, bus);
-      if (cpu->exception_taken) {
-        cpu->cycles += bus_fetch_cycles(bus, cpu->current_pc);
-        cpu->cycles_total += cpu->cycles ? cpu->cycles : 1;
+      if (block_entry_interrupt(cpu, bus, cpu->pc)) {
         previous = nullptr;
         continue;
       }

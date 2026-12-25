@@ -41,6 +41,9 @@ template <typename T>
 }
 
 [[nodiscard]] inline bool parse_u32(Str text, u32* out) {
+  if (!out) {
+    return false;
+  }
   u64 value = 0;
   if (!parse_u64(text, &value) || value > std::numeric_limits<u32>::max()) {
     return false;
@@ -51,6 +54,9 @@ template <typename T>
 
 [[nodiscard]] inline bool parse_u32_range(Str text, u32 minimum, u32 maximum,
                                           u32* out) {
+  if (!out) {
+    return false;
+  }
   u32 value = 0;
   if (!parse_u32(text, &value) || value < minimum || value > maximum) {
     return false;

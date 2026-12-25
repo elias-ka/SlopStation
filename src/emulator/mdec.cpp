@@ -482,8 +482,9 @@ void mdec_start_input(Mdec* mdec, u32 words) {
 void finish_command(Mdec* mdec) {
   MdecCommand command = mdec_command(mdec);
   if (command == MdecCommand::Decode) {
-    if (mdec->depth < 2) {
-      // Monochrome output is not decoded; the command still completes.
+    if (mdec->depth < 2 || mdec->input_words == 0) {
+      // Monochrome output is not decoded; an empty parameter stream has
+      // nothing to decode; either way the command still completes.
       mdec_finish_decode(mdec);
       return;
     }
@@ -612,6 +613,11 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
   }
 
   if (mdec->busy) {
+    if (mdec->remaining == 0) {
+      // The parameter stream is already complete and the command is
+      // processing; later writes must not re-run its completion.
+      return;
+    }
     iz index = mdec->input_words;
     if (index < mdec->input_capacity && index < (iz)MDEC_INPUT_WORDS) {
       mdec->input[index] = value;
@@ -619,9 +625,7 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
       // A blocked drain can retry the macroblock that was waiting.
       mdec->drain_waiting = false;
     }
-    if (mdec->remaining > 0) {
-      mdec->remaining--;
-    }
+    mdec->remaining--;
     if (mdec->remaining == 0) {
       finish_command(mdec);
     }

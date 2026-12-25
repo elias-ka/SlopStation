@@ -120,7 +120,16 @@ static u16 block_index(CodeCache const* cache, CachedBlock const* block) {
 
 static bool block_chunk_index(u32 pc, u32* out) {
   u32 const segment = pc >> BLOCK_PC_SEGMENT_SHIFT;
-  u32 const segment_index = segment == 4u ? 1u : (segment == 5u ? 2u : 0u);
+  u32 segment_index = 0;
+  if (segment == 0u) {
+    segment_index = 0;
+  } else if (segment == 4u) {
+    segment_index = 1;
+  } else if (segment == 5u) {
+    segment_index = 2;
+  } else {
+    return false;
+  }
   u32 const paddr = pc & BLOCK_PHYSICAL_MASK;
   u32 page;
   if (paddr < BUS_RAM_MIRROR_MAX) {

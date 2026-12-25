@@ -13,9 +13,15 @@ from __future__ import annotations
 import argparse
 import re
 import statistics
-import subprocess
 import sys
 from pathlib import Path
+
+from bench_pairs_common import (
+    add_common_arguments,
+    run_binary,
+    run_paired,
+    workload_samples,
+)
 
 RATE_RE = re.compile(
     r"^gte\s+(.+?):\s+[0-9.]+\s+s\s+([0-9.]+)\s+Mcommands/s",
@@ -25,66 +31,37 @@ RATE_RE = re.compile(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", required=True, type=Path)
-    parser.add_argument("--candidate", required=True, type=Path)
-    parser.add_argument(
-        "--pairs", type=int, default=5, help="counted alternating pairs (default: 5)"
-    )
-    parser.add_argument(
-        "--warmup", type=int, default=1, help="uncounted warmup pairs (default: 1)"
-    )
+    add_common_arguments(parser)
     return parser.parse_args()
 
 
 def run_once(binary: Path) -> dict[str, float]:
-    result = subprocess.run(
-        [str(binary), "--path", "gte"], text=True, capture_output=True
-    )
-    if result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        raise SystemExit(f"{binary} exited with {result.returncode}")
+    output = run_binary(binary, ["--path", "gte"])
     values = {
         match.group(1).strip(): float(match.group(2))
-        for match in RATE_RE.finditer(result.stdout)
+        for match in RATE_RE.finditer(output)
     }
     if not values:
-        sys.stderr.write(result.stdout)
+        sys.stderr.write(output)
         raise SystemExit(f"could not find GTE rates in {binary} output")
     return values
 
 
 def main() -> int:
     args = parse_args()
-    for path in (args.baseline, args.candidate):
-        if not path.exists():
-            raise SystemExit(f"missing path: {path}")
-    if args.pairs < 5:
-        print(
-            "warning: the spec floor calls for at least five counted pairs",
-            file=sys.stderr,
-        )
 
-    for index in range(args.warmup):
-        baseline = run_once(args.baseline)
-        candidate = run_once(args.candidate)
+    def on_warmup(
+        index: int, baseline: dict[str, float], candidate: dict[str, float]
+    ) -> None:
         print(
             f"warmup {index + 1}: baseline {baseline['game mix']:.1f} / candidate {candidate['game mix']:.1f} Mcommands/s (game mix)"
         )
 
-    baseline_rates: dict[str, list[float]] = {}
-    candidate_rates: dict[str, list[float]] = {}
-    for index in range(args.pairs):
-        if index % 2 == 0:
-            baseline = run_once(args.baseline)
-            candidate = run_once(args.candidate)
-        else:
-            candidate = run_once(args.candidate)
-            baseline = run_once(args.baseline)
-        for name, value in baseline.items():
-            baseline_rates.setdefault(name, []).append(value)
-        for name, value in candidate.items():
-            candidate_rates.setdefault(name, []).append(value)
+    baseline_samples, candidate_samples = run_paired(
+        args, run_once, on_warmup=on_warmup
+    )
+    baseline_rates = workload_samples(baseline_samples)
+    candidate_rates = workload_samples(candidate_samples)
 
     for name in baseline_rates:
         if name not in candidate_rates:

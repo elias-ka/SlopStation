@@ -13,35 +13,20 @@ from __future__ import annotations
 import argparse
 import re
 import statistics
-import subprocess
 import sys
 from pathlib import Path
+
+from bench_pairs_common import add_common_arguments, run_binary, run_paired
 
 RATE_RE = re.compile(r"^\s*scheduled:\s+[0-9.]+\s+s\s+(\d+)\s+cycles/s", re.MULTILINE)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--baseline",
-        required=True,
-        type=Path,
-        help="pre-change slopstation_bench binary",
-    )
-    parser.add_argument(
-        "--candidate",
-        required=True,
-        type=Path,
-        help="post-change slopstation_bench binary",
-    )
-    parser.add_argument(
-        "--pairs",
-        type=int,
-        default=5,
-        help="counted baseline/candidate pairs (default: 5)",
-    )
-    parser.add_argument(
-        "--warmup", type=int, default=1, help="uncounted warmup pairs (default: 1)"
+    add_common_arguments(
+        parser,
+        pairs_help="counted baseline/candidate pairs (default: 5)",
+        warmup_help="uncounted warmup pairs (default: 1)",
     )
     parser.add_argument(
         "--cycles",
@@ -66,7 +51,6 @@ def parse_args() -> argparse.Namespace:
 
 def run_once(binary: Path, args: argparse.Namespace) -> int:
     command = [
-        str(binary),
         "--path",
         args.path,
         "--cycles",
@@ -74,14 +58,10 @@ def run_once(binary: Path, args: argparse.Namespace) -> int:
     ]
     if args.rom is not None:
         command.extend(["--rom", str(args.rom)])
-    result = subprocess.run(command, text=True, capture_output=True)
-    if result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        raise SystemExit(f"{binary} exited with {result.returncode}")
-    match = RATE_RE.search(result.stdout)
+    output = run_binary(binary, command)
+    match = RATE_RE.search(output)
     if match is None:
-        sys.stderr.write(result.stdout)
+        sys.stderr.write(output)
         raise SystemExit(f"could not find a scheduled rate in {binary} output")
     return int(match.group(1))
 
@@ -95,42 +75,28 @@ def describe(label: str, rates: list[int]) -> None:
 
 def main() -> int:
     args = parse_args()
-    paths = [args.baseline, args.candidate]
-    if args.rom is not None:
-        paths.append(args.rom)
-    for path in paths:
-        if not path.exists():
-            raise SystemExit(f"missing path: {path}")
-    if args.pairs < 5:
-        print(
-            "warning: the spec floor calls for at least five counted pairs",
-            file=sys.stderr,
-        )
 
-    for index in range(args.warmup):
-        baseline = run_once(args.baseline, args)
-        candidate = run_once(args.candidate, args)
+    def on_warmup(index: int, baseline: int, candidate: int) -> None:
         print(
             f"warmup {index + 1}: baseline {baseline:,}, candidate {candidate:,} cycles/s"
         )
 
-    baseline_rates: list[int] = []
-    candidate_rates: list[int] = []
-    for index in range(args.pairs):
+    def on_pair(index: int, baseline: int, candidate: int) -> None:
         # Alternate the order inside each pair so a slow upward or downward
         # host drift does not land on one side of the comparison.
-        if index % 2 == 0:
-            baseline = run_once(args.baseline, args)
-            candidate = run_once(args.candidate, args)
-        else:
-            candidate = run_once(args.candidate, args)
-            baseline = run_once(args.baseline, args)
-        baseline_rates.append(baseline)
-        candidate_rates.append(candidate)
         print(
             f"pair {index + 1}: baseline {baseline:,}, candidate {candidate:,} cycles/s "
             f"({candidate / baseline:.3f}x)"
         )
+
+    extra_paths = [args.rom] if args.rom is not None else []
+    baseline_rates, candidate_rates = run_paired(
+        args,
+        lambda binary: run_once(binary, args),
+        on_warmup=on_warmup,
+        on_pair=on_pair,
+        extra_paths=extra_paths,
+    )
 
     baseline_median = statistics.median(baseline_rates)
     candidate_median = statistics.median(candidate_rates)

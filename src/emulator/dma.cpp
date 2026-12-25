@@ -338,7 +338,7 @@ static void dma_run_gpu_list(Machine* machine, bool to_device) {
 
     u32 header = dma_ram_read_word(machine, addr);
 
-    u32 next = (header & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
+    u32 next = header & DMA_ADDRESS_MASK;
     u32 count = header >> DMA_NODE_COUNT_SHIFT;
 
     if (to_device) {
@@ -371,7 +371,7 @@ static void dma_run_gpu_list(Machine* machine, bool to_device) {
       ch->madr = DMA_END_NODE;
       break;
     }
-    addr = next;
+    addr = next & ~DMA_WORD_ALIGN_MASK;
   }
 
   dma_finish_channel(machine, DMA_CHANNEL_GPU, bus_error, words);

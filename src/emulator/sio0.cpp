@@ -218,11 +218,14 @@ static void pad_fill_config_param_reply(Pad* pad, u8 param) {
     }
     break;
   case PAD_CMD_QUERY_MODE:
-    pad_set_param_reply(pad, 0, 0,
-                        param == 0x00 ? 0x04 : (param == 0x01 ? 0x07 : 0), 0);
+    // Reply after F3h 5Ah: 00h 00h IdHi IdLo 00h 00h.
+    pad_set_param_reply(pad, 0x00,
+                        param == 0x00 ? 0x04 : (param == 0x01 ? 0x07 : 0x00),
+                        0x00, 0x00);
     break;
   case PAD_CMD_QUERY_MODEL_ALT:
-    pad_set_param_reply(pad, 0, 0, 0, param <= 0x01 ? 0x01 : 0x00);
+    // Reply after F3h 5Ah: 00h 00h 00h 00h ee 00h.
+    pad_set_param_reply(pad, 0x00, 0x00, param <= 0x01 ? 0x01 : 0x00, 0x00);
     break;
   default:
     break;

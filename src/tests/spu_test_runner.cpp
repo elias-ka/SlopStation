@@ -510,5 +510,8 @@ int main(int argc, char** argv) {
                  "{:.2f}x real time",
                  emulated_total, capture_total, emulated_total / capture_total);
   }
+  if (ran == 0) {
+    return 1;
+  }
   return failed == 0 ? 0 : 1;
 }

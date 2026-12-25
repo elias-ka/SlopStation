@@ -357,8 +357,9 @@ static bool run_entry(Options const& options, Str base,
     region_h = options.region_h;
   }
 
-  if (region_x + region_w > width || region_y + region_h > height ||
-      region_w == 0 || region_h == 0) {
+  if (region_w == 0 || region_h == 0 || region_x >= width ||
+      region_y >= height || region_w > width - region_x ||
+      region_h > height - region_y) {
     std::println("FAIL (region outside reference {}x{})", width, height);
     return false;
   }

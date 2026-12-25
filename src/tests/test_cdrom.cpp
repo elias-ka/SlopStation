@@ -55,11 +55,17 @@ void test_cdrom_registers() {
         "clear all removes the cause");
 
   bus_write8(&machine->bus, CDROM_REG_INDEX, 1);
-  bus_write8(&machine->bus, CDROM_REG_PARAMETER, 0x00);
+  bus_write8(&machine->bus, CDROM_REG_PARAMETER, 0x1F); // HINTMSK bank 1
+  bus_write8(&machine->bus, CDROM_REG_INDEX, 0);
   check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0xE0) == 0xE0,
         "hintmsk reserved bits");
-  check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0x07) == 0,
+  check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0x1F) == 0x1F,
         "hintmsk value");
+  bus_write8(&machine->bus, CDROM_REG_INDEX, 1);
+  bus_write8(&machine->bus, CDROM_REG_PARAMETER, 0x00);
+  bus_write8(&machine->bus, CDROM_REG_INDEX, 0);
+  check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0x1F) == 0,
+        "hintmsk cleared by write");
   bus_write8(&machine->bus, CDROM_REG_INDEX, 3);
   check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0xE0) == 0xE0,
         "hintsts reserved bits");
@@ -74,7 +80,7 @@ void test_cdrom_registers() {
         "chprst resets the bank");
   check(machine->cdrom.motor_on && machine->cdrom.position_lba == 7,
         "chprst keeps the motor and position");
-  bus_write8(&machine->bus, CDROM_REG_INDEX, 1);
+  bus_write8(&machine->bus, CDROM_REG_INDEX, 0);
   check((bus_read8(&machine->bus, CDROM_REG_REQUEST) & 0x1F) == 0,
         "chprst clears hintmsk");
 

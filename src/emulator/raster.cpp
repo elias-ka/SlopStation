@@ -902,6 +902,42 @@ static inline void write_palette_semi_pixel(u16* dst, u32 entry, bool semi_flag,
                    mask_set);
 }
 
+// Expands one 4bpp/8bpp palette row into a plain span. `uu0` is the starting
+// texture column within the page; callers already checked that the span stays
+// inside one non-wrapping row.
+template <u32 Depth>
+static inline void write_palette_row_plain(u16* dst, s32 count, u16 const* row,
+                                           s32 page_x, u32 uu0,
+                                           u32 const* palette) {
+  u8 const* row_bytes = (u8 const*)row;
+  s32 i = 0;
+  if constexpr (Depth == 0) {
+    u8 const* bytes = row_bytes + 2 * page_x + (uu0 >> 1);
+    if ((uu0 & 1u) != 0) {
+      u32 entry = palette[(*bytes++) >> 4];
+      dst[0] = (entry & PALETTE_TRANSPARENT) ? dst[0] : (u16)entry;
+      i = 1;
+    }
+    for (; i + 1 < count; i += 2) {
+      u8 byte = *bytes++;
+      u32 e0 = palette[byte & 0xFu];
+      u32 e1 = palette[byte >> 4];
+      dst[i] = (e0 & PALETTE_TRANSPARENT) ? dst[i] : (u16)e0;
+      dst[i + 1] = (e1 & PALETTE_TRANSPARENT) ? dst[i + 1] : (u16)e1;
+    }
+    if (i < count) {
+      u32 entry = palette[(*bytes) & 0xFu];
+      dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
+    }
+  } else {
+    u8 const* bytes = row_bytes + 2 * page_x + (s32)uu0;
+    for (; i < count; i++) {
+      u32 entry = palette[*bytes++];
+      dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
+    }
+  }
+}
+
 #if defined(_M_X64) || defined(__SSE2__)
 template <int Mode>
 static inline __m128i blend_semi_vec(__m128i back, __m128i front) {
@@ -1341,32 +1377,8 @@ static void write_span_textured_t(SpanParams const& p) {
                 : (2 * tex.page_x + uu0 + count <= 2 * RASTER_WIDTH);
         if (uu0 + count <= 256 && no_wrap) {
           u16 const* const row = texture_row(tex, vv);
-          s32 i = 0;
-          if constexpr (Depth == 0) {
-            u8 const* bytes = (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
-            if ((uu0 & 1) != 0) {
-              u32 entry = palette[(*bytes++) >> 4];
-              dst[0] = (entry & PALETTE_TRANSPARENT) ? dst[0] : (u16)entry;
-              i = 1;
-            }
-            for (; i + 1 < count; i += 2) {
-              u8 byte = *bytes++;
-              u32 e0 = palette[byte & 0xFu];
-              u32 e1 = palette[byte >> 4];
-              dst[i] = (e0 & PALETTE_TRANSPARENT) ? dst[i] : (u16)e0;
-              dst[i + 1] = (e1 & PALETTE_TRANSPARENT) ? dst[i + 1] : (u16)e1;
-            }
-            if (i < count) {
-              u32 entry = palette[(*bytes) & 0xFu];
-              dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
-            }
-          } else {
-            u8 const* bytes = (u8 const*)row + 2 * tex.page_x + uu0;
-            for (; i < count; i++) {
-              u32 entry = palette[*bytes++];
-              dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
-            }
-          }
+          write_palette_row_plain<Depth>(dst, count, row, tex.page_x, (u32)uu0,
+                                         palette);
           return;
         }
       }
@@ -2017,32 +2029,8 @@ static void draw_rect_textured_plain_t(u16* vram, RasterState const* state,
             s32 const v = oriented_coord((s32)prim->verts[0].v, y - y0, flip_y);
             u16 const* const row = rect_texture_row<false>(tex, v);
             u16* dst = vram + (iz)y * RASTER_WIDTH + left;
-            if constexpr (Depth == 0) {
-              u8 const* bytes = (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
-              s32 i = 0;
-              if ((uu0 & 1u) != 0) {
-                u32 entry = palette[(*bytes++) >> 4];
-                dst[0] = (entry & PALETTE_TRANSPARENT) ? dst[0] : (u16)entry;
-                i = 1;
-              }
-              for (; i + 1 < count; i += 2) {
-                u8 byte = *bytes++;
-                u32 e0 = palette[byte & 0xFu];
-                u32 e1 = palette[byte >> 4];
-                dst[i] = (e0 & PALETTE_TRANSPARENT) ? dst[i] : (u16)e0;
-                dst[i + 1] = (e1 & PALETTE_TRANSPARENT) ? dst[i + 1] : (u16)e1;
-              }
-              if (i < count) {
-                u32 entry = palette[(*bytes) & 0xFu];
-                dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
-              }
-            } else {
-              u8 const* bytes = (u8 const*)row + 2 * tex.page_x + uu0;
-              for (s32 i = 0; i < count; i++) {
-                u32 entry = palette[*bytes++];
-                dst[i] = (entry & PALETTE_TRANSPARENT) ? dst[i] : (u16)entry;
-              }
-            }
+            write_palette_row_plain<Depth>(dst, count, row, tex.page_x, uu0,
+                                           palette);
           }
           return;
         }

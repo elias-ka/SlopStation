@@ -89,16 +89,19 @@ void test_jit_branch_differential() {
   check(block != nullptr && block->count == 2, "jit jal block built");
   check_jit_block(machine, block, jal, "jit jal matches");
 
-  // bltzal links whether or not the branch is taken.
+  // bltzal links whether or not the branch is taken. The branch offset is
+  // relative to the delay slot (branch pc + 4).
   u32 bltzal = 0x00100400;
   u32 bltzal_target = 0x00100440;
   bus_write32(bus, bltzal + 0, 0x2408FFFF); // addiu t0, zero, -1
-  u32 offset = ((bltzal_target - (bltzal + 4)) >> 2) & 0xFFFFu;
+  u32 offset = ((bltzal_target - (bltzal + 8)) >> 2) & 0xFFFFu;
   bus_write32(bus, bltzal + 4, 0x05100000u | offset); // bltzal t0, target
   bus_write32(bus, bltzal + 8, 0);
   block = code_cache_lookup(cache, bus, bltzal, nullptr, 0);
   check(block != nullptr && block->count == 3, "jit bltzal block built");
   check_jit_block(machine, block, bltzal, "jit bltzal matches");
+  check(machine->cpu.pc == bltzal_target, "jit bltzal targets the branch target");
+  check(machine->cpu.gpr[31] == bltzal + 12, "jit bltzal links after delay slot");
 
   // beq taken and not taken.
   u32 beq = 0x00100480;
@@ -148,6 +151,7 @@ void test_jit_branch_differential() {
   check(block != nullptr && block->count == 4, "jit jalr block built");
   check_jit_block(machine, block, jalr, "jit jalr matches");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -170,6 +174,7 @@ void test_jit_r0_differential() {
   check_jit_block(machine, block, pc, "jit r0 block matches");
   check(machine->cpu.gpr[0] == 0, "r0 remains zero after JIT execution");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -197,6 +202,7 @@ void test_jit_hot_threshold() {
         "hot threshold block compiles on first entry");
   check(block->jit_entry != nullptr, "hot threshold block has an entry");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -251,6 +257,7 @@ void test_jit_generation_flush() {
   check(block->jit_entry == nullptr, "reset clears the JIT entry");
   check(block->jit_state == JitState::None, "reset resets the JIT state");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -296,6 +303,7 @@ void test_debugger_write_invalidates_jit() {
   check(machine->cpu.gpr[8] == 7,
         "patched words execute after scheduled resume");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -344,6 +352,7 @@ void test_jit_span_reclaim_churn() {
           "patched callsite survives reclaim cycles");
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -478,6 +487,7 @@ void test_jit_fastmem_patch() {
     check(store_cycles == store_block_cycles,
           "patched device store cycles match the interpreter");
   }
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -536,6 +546,7 @@ void test_jit_fastmem_faults() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
   if (bus->fastmem_base == nullptr) {
+    machine_destroy(machine);
     arena_destroy(arena);
     return;
   }
@@ -675,6 +686,7 @@ void test_jit_fastmem_faults() {
   check(device.writes == 1 && device.value == 0x1234u,
         "patched device store applies once per execution");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -754,6 +766,7 @@ void test_jit_selective_invalidation() {
   run_jit_entry_once(machine, rebuilt_a->jit_entry, pc_a, &cycles);
   check(machine->cpu.gpr[8] == 2, "changed block executes its new word");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -796,6 +809,7 @@ void test_jit_chain_compiles_successor() {
   check(machine->cpu.gpr[9] == 2,
         "chain resolver enters the freshly compiled successor");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -847,6 +861,7 @@ void test_jit_chain_interrupt_boundary() {
         "runner takes the interrupt at the chain boundary EPC");
   check(machine->cpu.gpr[9] == 0, "interrupted successor does not execute");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1086,6 +1101,7 @@ void test_jit_memory_differential() {
   check(block != nullptr, "jit constant address block built");
   check_jit_block(machine, block, constant, "jit constant address matches");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1270,6 +1286,7 @@ void test_jit_unaligned_differential() {
                 "unaligned BIOS store matches");
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1396,6 +1413,7 @@ void test_jit_exception_differential() {
         "jit delay-slot exception block built");
   check_jit_block(machine, block, ds, "jit delay-slot exception matches");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1485,6 +1503,7 @@ void test_jit_overflow_differential() {
     check_jit_block(machine, block, pc, label);
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1521,6 +1540,7 @@ void test_jit_block_differential() {
   check_jit_block(machine, load_block, load_pc,
                   "jit load block matches the block interpreter");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1620,6 +1640,7 @@ void test_jit_two_way_chain_differential() {
   check_cpu_same(&mapped_jit, &mapped_ref,
                  "mapped two-way chain matches single-step");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1664,6 +1685,7 @@ void test_jit_chain_differential() {
   check_cpu_same(&jit_cpu, &machine->cpu, "chained blocks match single-step");
   check(stored == 100u, "chained loop runs every iteration");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1756,7 +1778,9 @@ void test_scratchpad_fastmem() {
   check(cblock != nullptr, "checked scratchpad block built");
   check_jit_block(checked, cblock, cpc, "checked scratchpad fallback matches");
   check(cbus->scratch[0x30] == 0x55, "checked scratchpad write");
+  machine_destroy(checked);
   arena_destroy(checked_arena);
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1860,6 +1884,7 @@ void test_jit_slow_access_continuation() {
             machine->cpu.pc == pc_slot + 24,
         "slow delay-slot load leaves pending value and branch target");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -1902,9 +1927,9 @@ void test_jit_many_slow_pcs() {
   run_jit_entry_once(machine, entry, last_pc, &cycles);
   check(jit_patch_count(cache->jit) == patches,
         "slow-PC set prevents refault after rebuild");
+  machine_destroy(machine);
   arena_destroy(arena);
 }
-#endif
 
 void test_jit_helper_chain_differential() {
   Arena* arena = arena_create(64 << 20);
@@ -1950,6 +1975,7 @@ void test_jit_helper_chain_differential() {
                  "helper chained blocks match single-step");
   check(stored == 10000u, "helper chained loop runs every iteration");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -2021,6 +2047,7 @@ void test_jit_cop0_differential() {
   check(machine->cpu.irq_pending == CAUSE_IP0,
         "COp0 RFE refreshes irq_pending");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -2052,6 +2079,7 @@ void test_jit_mixed_codegen_differential() {
   check(machine->cpu.gpr[18] == CPU_PRID_VALUE,
         "mixed codegen PRID constant matches");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -2209,6 +2237,7 @@ void test_jit_muldiv_differential() {
     run_case(3, rs, rt);
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -2257,8 +2286,10 @@ void test_bios_block_differential() {
   check(alias->ops[0].fetch_cycles == 1, "KSEG0 BIOS fetch is cached");
   check_jit_block(machine, alias, kseg0, "KSEG0 BIOS block matches");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
+#endif
 
 void test_low_ram_block_invalidation() {
   Arena* arena = arena_create(64 << 20);
@@ -2320,9 +2351,11 @@ void test_low_ram_block_invalidation() {
   check(machine->cpu.gpr[8] == 9u, "patched low RAM JIT executes new word");
 #endif
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
+#if SLOP_ENABLE_JIT && SLOP_ENABLE_FASTMEM
 void test_jit_low_ram_tracking() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -2455,9 +2488,12 @@ void test_jit_low_ram_tracking() {
   check(jit_cycles == ref_cycles, "low-RAM writer cycles match");
   check(bus_read32(bus, data_addr) == 0x77u, "writer reference store");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
+#endif
 
+#if SLOP_ENABLE_JIT
 void test_jit_compiled_block_list_flush() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -2514,5 +2550,7 @@ void test_jit_compiled_block_list_flush() {
             block_b->jit_entry == nullptr,
         "mapping change clears compiled list");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
+#endif

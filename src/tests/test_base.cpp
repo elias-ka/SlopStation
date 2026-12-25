@@ -230,8 +230,12 @@ int main() {
   test_bios_block_differential();
 #endif
   test_low_ram_block_invalidation();
+#if SLOP_ENABLE_JIT
+#if SLOP_ENABLE_FASTMEM
   test_jit_low_ram_tracking();
+#endif
   test_jit_compiled_block_list_flush();
+#endif
   test_cpu_state_differential();
   test_load_delay_modes();
   test_block_entry_interrupt_epc();

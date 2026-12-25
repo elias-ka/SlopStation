@@ -92,6 +92,7 @@ void test_block_build() {
   check(block != nullptr && block->count == 1, "rfe ends the block");
   check((block->flags & BLOCK_FLAG_WRITES_SR) != 0, "rfe marks the block");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -142,6 +143,7 @@ void test_block_differential() {
   check_cpu_same(&load_block_cpu, &machine->cpu,
                  "load-delay block matches single-step");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 struct MemoryOpCase {
@@ -250,6 +252,7 @@ void test_block_memory_differential() {
     }
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -451,6 +454,7 @@ void test_block_opcode_differential() {
                       "memory value");
   }
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 void test_cpu_state_differential() {
@@ -476,6 +480,7 @@ void test_cpu_state_differential() {
   check(!cpu_state_same(&expected, &actual),
         "differential detects a COP0 divergence");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -556,6 +561,7 @@ void test_load_delay_modes() {
   check_cpu_same(&block_cpu, &machine->cpu,
                  "lwl merge-base block matches single-step");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -591,6 +597,7 @@ void test_block_entry_interrupt_epc() {
 
   check(machine->cpu.cop0[COP0_EPC] == pc + 16, "block-entry interrupt EPC");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -625,6 +632,7 @@ void test_block_flush() {
   cpu_run_block(&machine->cpu, bus, block);
   check(machine->cpu.gpr[8] == 2, "flush rebuilds the block");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -690,6 +698,7 @@ void test_dma_write_invalidates_code_cache() {
   check(machine->cpu.gpr[8] == 2u,
         "dma-written instruction replaces stale cached code");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -734,6 +743,7 @@ void test_muldiv_cycles() {
   check(run_one_instruction(machine, 0x00100204, mflo_v0) == 1,
         "mthi aborts the pending multiply");
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -752,6 +762,7 @@ void test_gte_cycles() {
   check(run_one_instruction(machine, 0x00100300, NCDT) == 45, "ncdt cycles");
   cpu->cop0[COP0_SR] = 0;
 
+  machine_destroy(machine);
   arena_destroy(arena);
 }
 
@@ -787,5 +798,6 @@ void test_load_completes_on_interrupt() {
 
   cpu->cop0[COP0_SR] = 0;
   cpu->cop0[COP0_CAUSE] = 0;
+  machine_destroy(machine);
   arena_destroy(arena);
 }

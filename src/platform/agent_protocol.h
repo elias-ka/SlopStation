@@ -4,6 +4,7 @@
 
 // Agent wire helpers: one request per line, simple quoted tokens, and the
 // versioned JSON envelope. The server and its tests share these helpers.
+inline constexpr iz AGENT_REQUEST_LINE_MAX = 1024;
 u32 agent_tokenize(char* line, char* tokens[], u32 capacity);
 iz agent_ok_json(char* out, iz cap);
 iz agent_error_json(char* out, iz cap, char const* code, char const* message,

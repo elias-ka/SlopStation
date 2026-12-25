@@ -17,12 +17,22 @@ u32 agent_tokenize(char* line, char* tokens[], u32 capacity) {
     char* token = p;
     if (*p == '"') {
       token = ++p;
-      while (*p && *p != '"') {
-        p++;
+      char* out = p;
+      while (*p) {
+        if (*p == '"') {
+          if (p[1] == '"') {
+            *out++ = '"';
+            p += 2;
+            continue;
+          }
+          break;
+        }
+        *out++ = *p++;
       }
       if (*p == '"') {
-        *p++ = 0;
+        p++;
       }
+      *out = 0;
     } else {
       while (*p && !agent_is_separator(*p)) {
         p++;
@@ -77,6 +87,7 @@ iz agent_help_json(char* out, iz cap) {
       {"dma", "dma", "dma"},
       {"irq", "irq", "irq"},
       {"spu", "spu", "spu"},
+      {"cd", "cd", "cd"},
       {"cdrom", "cdrom", "cdrom"},
       {"mdec", "mdec", "mdec"},
       {"sio0", "sio0", "sio0"},

@@ -5,7 +5,6 @@
 #include <print>
 #include <string_view>
 
-static constexpr iz COMMAND_LINE_CAPACITY = 4096;
 static constexpr iz RESPONSE_CAPACITY = 16384;
 static constexpr iz JSON_DOCUMENT_CAPACITY = 8192;
 static constexpr iz ADDRESS_HOST_CAPACITY = 64;
@@ -69,23 +68,67 @@ static void print_embedded_json(iz (*fill)(char*, iz)) {
   std::println("{}", text);
 }
 
-static iz build_command_line(int argc, char** argv, int first_command,
-                             char* line, iz capacity) {
-  iz at = 0;
-  for (int i = first_command; i < argc; i++) {
-    iz len = (iz)std::strlen(argv[i]);
-    if (i > first_command) {
-      if (at + 1 >= capacity) {
-        break;
-      }
-      line[at++] = ' ';
+static bool append_line_text(char* line, iz* at, iz capacity, char const* text,
+                             iz len) {
+  if (*at + len > capacity) {
+    return false;
+  }
+  mem_copy(line + *at, text, len);
+  *at += len;
+  return true;
+}
+
+static bool append_command_arg(char* line, iz* at, iz capacity,
+                               char const* arg) {
+  iz len = (iz)std::strlen(arg);
+  for (iz i = 0; i < len; i++) {
+    if (arg[i] == '\n' || arg[i] == '\r') {
+      return false;
     }
-    for (iz j = 0; j < len && at + 1 < capacity; j++) {
-      line[at++] = argv[i][j];
+  }
+  bool quote = len == 0;
+  for (iz i = 0; i < len; i++) {
+    if (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '"') {
+      quote = true;
+      break;
+    }
+  }
+  if (!quote) {
+    return append_line_text(line, at, capacity, arg, len);
+  }
+  if (!append_line_text(line, at, capacity, "\"", 1)) {
+    return false;
+  }
+  for (iz i = 0; i < len; i++) {
+    if (arg[i] == '"') {
+      if (!append_line_text(line, at, capacity, "\"\"", 2)) {
+        return false;
+      }
+    } else if (!append_line_text(line, at, capacity, arg + i, 1)) {
+      return false;
+    }
+  }
+  return append_line_text(line, at, capacity, "\"", 1);
+}
+
+static bool build_command_line(int argc, char** argv, int first_command,
+                               char* line, iz capacity, iz* out_len) {
+  iz at = 0;
+  // Reserve one byte for the trailing newline.
+  iz const max_text = capacity - 1;
+  for (int i = first_command; i < argc; i++) {
+    if (i > first_command) {
+      if (!append_line_text(line, &at, max_text, " ", 1)) {
+        return false;
+      }
+    }
+    if (!append_command_arg(line, &at, max_text, argv[i])) {
+      return false;
     }
   }
   line[at++] = '\n';
-  return at;
+  *out_len = at;
+  return true;
 }
 
 int main(int argc, char** argv) {
@@ -148,9 +191,14 @@ int main(int argc, char** argv) {
   }
   DEFER({ os_socket_close(socket); });
 
-  char line[COMMAND_LINE_CAPACITY] = {};
-  iz at = build_command_line(argc, argv, first_command, line,
-                             COMMAND_LINE_CAPACITY);
+  char line[AGENT_REQUEST_LINE_MAX] = {};
+  iz at = 0;
+  if (!build_command_line(argc, argv, first_command, line,
+                          (iz)sizeof(line), &at)) {
+    std::println(stderr, "command line exceeds {} bytes",
+                 AGENT_REQUEST_LINE_MAX - 1);
+    return 2;
+  }
   if (os_socket_send(socket, line, at) != at) {
     std::println(stderr, "could not send command");
     return 2;

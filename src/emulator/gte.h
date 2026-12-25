@@ -11,6 +11,18 @@
 inline constexpr u32 GTE_FLAG_WRITABLE_MASK = 0x7FFFF000u;
 inline constexpr u32 GTE_FLAG_ERROR_SOURCES_MASK = 0x7F87E000u;
 inline constexpr u32 GTE_FLAG_ERROR = 0x80000000u;
+
+// Register and packed-field constants shared by the interpreter and JIT.
+// ps1_docs/cpu/gte/geometrytransformationenginegte.md
+inline constexpr u32 GTE_REG_MAC0 = 24;
+inline constexpr u32 GTE_REG_MAC3 = 27;
+inline constexpr u32 GTE_SXY_WORD_BYTES = 4;
+inline constexpr u32 GTE_IRGB_REG_MASK = 0x7FFFu;
+inline constexpr u32 GTE_IR_COMPONENT_MASK = 0x1Fu;
+inline constexpr u32 GTE_IR_COMPONENT_MAX = 0x1Fu;
+inline constexpr u32 GTE_IR_FRACTION_BITS = 7;
+inline constexpr u32 GTE_IRGB_GREEN_SHIFT = 5;
+inline constexpr u32 GTE_IRGB_BLUE_SHIFT = 10;
 struct GteVertex {
   s16 x;
   s16 y;

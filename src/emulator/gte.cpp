@@ -57,9 +57,6 @@ constexpr s64 GTE_SXY_MIN = -0x400;
 constexpr s64 GTE_SXY_MAX = 0x3FF;
 constexpr s32 GTE_SZ3_MAX = 0xFFFF;
 constexpr s32 GTE_RGB_MAX = 0xFF;
-constexpr s32 GTE_IRGB_MAX = 0x1F;
-constexpr u32 GTE_REG_MAC0 = 24;
-constexpr u32 GTE_REG_MAC3 = 27;
 
 struct GteVec3 {
   s64 x;
@@ -257,17 +254,18 @@ static inline s32 clamp_irgb_channel(s32 value) {
   if (value < 0) {
     return 0;
   }
-  if (value > GTE_IRGB_MAX) {
-    return GTE_IRGB_MAX;
+  if (value > (s32)GTE_IR_COMPONENT_MAX) {
+    return (s32)GTE_IR_COMPONENT_MAX;
   }
   return value;
 }
 
 static inline u32 irgb_value(Gte* gte) {
-  s32 r = clamp_irgb_channel(gte->ir[1] >> 7);
-  s32 g = clamp_irgb_channel(gte->ir[2] >> 7);
-  s32 b = clamp_irgb_channel(gte->ir[3] >> 7);
-  gte->irgb = (u16)((u32)r | ((u32)g << 5) | ((u32)b << 10));
+  s32 r = clamp_irgb_channel(gte->ir[1] >> GTE_IR_FRACTION_BITS);
+  s32 g = clamp_irgb_channel(gte->ir[2] >> GTE_IR_FRACTION_BITS);
+  s32 b = clamp_irgb_channel(gte->ir[3] >> GTE_IR_FRACTION_BITS);
+  gte->irgb = (u16)((u32)r | ((u32)g << GTE_IRGB_GREEN_SHIFT) |
+                    ((u32)b << GTE_IRGB_BLUE_SHIFT));
   return gte->irgb;
 }
 
@@ -1076,10 +1074,16 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
     break;
   }
   case GteRegWrite::Irgb:
-    gte->irgb = (u16)(value & 0x7FFFu);
-    gte->ir[1] = (s16)((gte->irgb & GTE_IRGB_MAX) * 0x80u);
-    gte->ir[2] = (s16)(((gte->irgb >> 5) & GTE_IRGB_MAX) * 0x80u);
-    gte->ir[3] = (s16)(((gte->irgb >> 10) & GTE_IRGB_MAX) * 0x80u);
+    gte->irgb = (u16)(value & GTE_IRGB_REG_MASK);
+    gte->ir[1] =
+        (s16)((gte->irgb & GTE_IR_COMPONENT_MASK)
+              << GTE_IR_FRACTION_BITS);
+    gte->ir[2] =
+        (s16)(((gte->irgb >> GTE_IRGB_GREEN_SHIFT) & GTE_IR_COMPONENT_MASK)
+              << GTE_IR_FRACTION_BITS);
+    gte->ir[3] =
+        (s16)(((gte->irgb >> GTE_IRGB_BLUE_SHIFT) & GTE_IR_COMPONENT_MASK)
+              << GTE_IR_FRACTION_BITS);
     break;
   case GteRegWrite::Lzcs:
     gte->lzcs = (s32)value;

@@ -35,6 +35,17 @@ enum : u32 {
 // ps1_docs/cpu/cpuspecifications.md (cop0r15 - PRID)
 inline constexpr u32 CPU_PRID_VALUE = 0x00000002;
 
+// Multiply/divide latencies shared by the interpreter and JIT.
+// ps1_docs/cpu/cpuspecifications.md
+enum : u32 {
+  MUL_SMALL_MAGNITUDE = 0x7FFu,
+  MUL_MEDIUM_MAGNITUDE = 0xFFFFFu,
+  MUL_LATENCY_SMALL = 6u,
+  MUL_LATENCY_MEDIUM = 9u,
+  MUL_LATENCY_LARGE = 13u,
+  DIV_LATENCY = 36u,
+};
+
 enum : u32 {
   SR_IEC = 0x00000001,
   SR_ISC = 0x00010000,

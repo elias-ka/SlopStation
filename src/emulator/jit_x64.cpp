@@ -91,12 +91,7 @@ inline constexpr u32 JIT_LOW24_MASK = 0x00FFFFFFu;
 inline constexpr u32 JIT_HIGH24_MASK = 0xFFFFFF00u;
 inline constexpr u32 JIT_WORD_MERGE_SHIFT = 24;
 inline constexpr u32 JIT_RETURN_LINK_REG = 31;
-inline constexpr u32 JIT_MUL_FAST_CYCLES = 6;
-inline constexpr u32 JIT_MUL_MEDIUM_CYCLES = 9;
-inline constexpr u32 JIT_MUL_SLOW_CYCLES = 13;
-inline constexpr u32 JIT_DIV_CYCLES = 36;
-inline constexpr u32 JIT_MULDIV_FAST_THRESHOLD = 0x7FFu;
-inline constexpr u32 JIT_MULDIV_MEDIUM_THRESHOLD = 0xFFFFFu;
+
 
 // COP0/COP2 rs-field encodings used by the inlined paths.
 // ps1_docs/cpu/cpuspecifications.md
@@ -1323,15 +1318,6 @@ static asmjit::Label emit_cold_exit(JitEncoder& a, CachedOp const* op, u32 pc,
 }
 
 constexpr u32 JIT_GTE_OFFSET = (u32)offsetof(Cpu, gte);
-constexpr u32 GTE_DATA_MAC0_REG = 24;
-constexpr u32 GTE_DATA_MAC3_REG = 27;
-constexpr u32 GTE_SXY_WORD_BYTES = 4;
-constexpr u32 GTE_IRGB_REG_MASK = 0x7FFFu;
-constexpr u32 GTE_IR_COMPONENT_MASK = 0x1Fu;
-constexpr u32 GTE_IR_COMPONENT_MAX = 0x1Fu;
-constexpr u32 GTE_IR_FRACTION_BITS = 7;
-constexpr u32 GTE_IRGB_GREEN_SHIFT = 5;
-constexpr u32 GTE_IRGB_BLUE_SHIFT = 10;
 constexpr u32 GTE_LZCR_BITS = 32;
 constexpr u32 GTE_LZCR_BIT_INDEX = 31;
 
@@ -1400,8 +1386,8 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
     emit_gte_store_sized(a, access);
     // Keep the wider intermediates used by the next command in step with
     // what software wrote to MAC0/MAC3.
-    if (reg == GTE_DATA_MAC0_REG || reg == GTE_DATA_MAC3_REG) {
-      u32 const mac_offset = reg == GTE_DATA_MAC0_REG
+    if (reg == GTE_REG_MAC0 || reg == GTE_REG_MAC3) {
+      u32 const mac_offset = reg == GTE_REG_MAC0
                                  ? (u32)offsetof(Gte, s_mac0)
                                  : (u32)offsetof(Gte, s_mac3);
       a.movsxd(x86::rcx, x86::eax);
@@ -1783,12 +1769,12 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
         a.xor_(x86::eax, x86::edx);
         a.sub(x86::eax, x86::edx);
       }
-      a.mov(x86::ecx, asmjit::imm(JIT_MUL_MEDIUM_CYCLES));
-      a.mov(x86::edx, asmjit::imm(JIT_MUL_FAST_CYCLES));
-      a.cmp(x86::eax, asmjit::imm(JIT_MULDIV_FAST_THRESHOLD));
+      a.mov(x86::ecx, asmjit::imm(MUL_LATENCY_MEDIUM));
+      a.mov(x86::edx, asmjit::imm(MUL_LATENCY_SMALL));
+      a.cmp(x86::eax, asmjit::imm(MUL_SMALL_MAGNITUDE));
       a.cmovbe(x86::ecx, x86::edx);
-      a.mov(x86::edx, asmjit::imm(JIT_MUL_SLOW_CYCLES));
-      a.cmp(x86::eax, asmjit::imm(JIT_MULDIV_MEDIUM_THRESHOLD));
+      a.mov(x86::edx, asmjit::imm(MUL_LATENCY_LARGE));
+      a.cmp(x86::eax, asmjit::imm(MUL_MEDIUM_MAGNITUDE));
       a.cmova(x86::ecx, x86::edx);
       a.mov(x86::rdx, JIT_CYCLES_REG);
       a.add(x86::rdx, x86::rcx);
@@ -1840,7 +1826,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, lo)), x86::eax);
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, hi)), x86::edx);
     a.mov(x86::rdx, JIT_CYCLES_REG);
-    a.add(x86::rdx, asmjit::imm(JIT_DIV_CYCLES));
+    a.add(x86::rdx, asmjit::imm(DIV_LATENCY));
     a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, muldiv_ready)), x86::rdx);
     break;
   }

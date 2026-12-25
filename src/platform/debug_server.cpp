@@ -2294,7 +2294,7 @@ static void agent_cmd_screenshot(DebugServer* server, char const*,
   GpuDisplayArea area = gpu_display_area(&server->machine->gpu);
   iz scratch_bytes =
       (iz)area.width * area.height * AGENT_SCREENSHOT_BYTES_PER_PIXEL;
-  Arena* scratch = arena_create(scratch_bytes);
+  Arena* scratch = arena_create(scratch_bytes + ARENA_HEADER_OFFSET);
   DEFER({ arena_destroy(scratch); });
   u32* pixels = push_array(scratch, u32, (iz)area.width * area.height);
   for (u32 y = 0; y < area.height; y++) {

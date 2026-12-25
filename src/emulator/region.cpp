@@ -69,6 +69,24 @@ ConsoleRegion region_from_bios(Str bios_data, ConsoleRegion fallback) {
   }
 }
 
+bool console_region_parse(Str text, ConsoleRegion* region, bool* region_set) {
+  if (str_equal_fold(text, "auto")) {
+    *region_set = false;
+    return true;
+  }
+  if (str_equal_fold(text, "america")) {
+    *region = ConsoleRegion::America;
+  } else if (str_equal_fold(text, "europe")) {
+    *region = ConsoleRegion::Europe;
+  } else if (str_equal_fold(text, "japan")) {
+    *region = ConsoleRegion::Japan;
+  } else {
+    return false;
+  }
+  *region_set = true;
+  return true;
+}
+
 char const* region_name(ConsoleRegion region) {
   switch (region) {
   case ConsoleRegion::Europe:

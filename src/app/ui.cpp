@@ -20,7 +20,7 @@ static constexpr f32 ABOUT_WRAP_WIDTH = 320.0f;
 static constexpr f32 TOGGLE_PILL_WIDTH = 34.0f;
 static constexpr f32 TOGGLE_PILL_HEIGHT = 18.0f;
 static constexpr f32 ROW_CONTROL_WIDTH = 150.0f;
-static constexpr u32 WINDOW_SCALE_MAX = 8;
+static constexpr u32 WINDOW_SCALE_MAX = OPTIONS_SCALE_MAX;
 static constexpr u32 UI_CONTROLLER_PORT_COUNT = 2;
 static constexpr iz PATH_ELLIPSIS_LEN = 3;
 

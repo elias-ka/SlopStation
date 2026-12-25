@@ -5,6 +5,8 @@
 #include "jit_mode.h"
 #include "region.h"
 
+inline constexpr u32 OPTIONS_SCALE_MAX = 8;
+
 // Parsed command-line options shared by the headless CLI and the windowed
 // application. Callers choose which frontend's option set is accepted.
 struct Options {

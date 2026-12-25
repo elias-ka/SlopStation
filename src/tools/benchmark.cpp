@@ -204,32 +204,6 @@ static bool parse_bench_path(std::string_view mode, BenchPath* out) {
   return true;
 }
 
-static bool parse_jit_mode(std::string_view mode, JitMode* out) {
-  if (mode == "off") {
-    *out = JitMode::Off;
-  } else if (mode == "on") {
-    *out = JitMode::On;
-  } else if (mode == "auto") {
-    *out = JitMode::Auto;
-  } else {
-    return false;
-  }
-  return true;
-}
-
-static bool parse_fastmem_mode(std::string_view mode, FastmemMode* out) {
-  if (mode == "off") {
-    *out = FastmemMode::Off;
-  } else if (mode == "on") {
-    *out = FastmemMode::On;
-  } else if (mode == "auto") {
-    *out = FastmemMode::Auto;
-  } else {
-    return false;
-  }
-  return true;
-}
-
 static bool parse_options(int argc, char** argv, Options* options) {
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
@@ -318,7 +292,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
         return false;
       }
-      if (!parse_jit_mode(argv[++i], &options->jit)) {
+      if (!jit_mode_parse(str_from_cstr(argv[++i]), &options->jit)) {
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
         return false;
       }
@@ -327,7 +301,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
         std::println(stderr, "--fastmem requires a mode (off, on, or auto)");
         return false;
       }
-      if (!parse_fastmem_mode(argv[++i], &options->fastmem)) {
+      if (!fastmem_mode_parse(str_from_cstr(argv[++i]), &options->fastmem)) {
         std::println(stderr,
                      "invalid --fastmem mode, expected off, on, or auto");
         return false;

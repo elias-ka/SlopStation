@@ -7,7 +7,6 @@
 #include <print>
 #include <string_view>
 
-static constexpr u32 SCALE_MAX = 8;
 static constexpr u32 TRACE_FIELD_MAX = 0xFFFF;
 
 static constexpr char const* COMMON_USAGE =
@@ -36,22 +35,8 @@ static char const* take_value(int argc, char** argv, int* index,
   return argv[++(*index)];
 }
 
-// Returns 0 for off, 1 for on, 2 for auto, or -1 for an unknown mode name.
-static int parse_mode_name(std::string_view mode) {
-  if (mode == "off") {
-    return 0;
-  }
-  if (mode == "on") {
-    return 1;
-  }
-  if (mode == "auto") {
-    return 2;
-  }
-  return -1;
-}
-
 static bool parse_scale(char const* text, u32* out) {
-  return parse_u32_range(str_from_cstr(text), 0, SCALE_MAX, out);
+  return parse_u32_range(str_from_cstr(text), 0, OPTIONS_SCALE_MAX, out);
 }
 
 bool options_version_requested(int argc, char** argv) {
@@ -163,28 +148,21 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       if (!value) {
         return -1;
       }
-      int mode = parse_mode_name(value);
-      if (mode < 0) {
+      if (!jit_mode_parse(str_from_cstr(value), &options->jit)) {
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
         return -1;
       }
-      options->jit =
-          mode == 0 ? JitMode::Off : (mode == 1 ? JitMode::On : JitMode::Auto);
     } else if (arg == "--fastmem") {
       char const* value =
           take_value(argc, argv, &i, "--fastmem", "a mode (off, on, or auto)");
       if (!value) {
         return -1;
       }
-      int mode = parse_mode_name(value);
-      if (mode < 0) {
+      if (!fastmem_mode_parse(str_from_cstr(value), &options->fastmem)) {
         std::println(stderr,
                      "invalid --fastmem mode, expected off, on, or auto");
         return -1;
       }
-      options->fastmem =
-          mode == 0 ? FastmemMode::Off
-                    : (mode == 1 ? FastmemMode::On : FastmemMode::Auto);
     } else if (arg == "--trace-cd") {
       options->trace_cd = true;
     } else if (arg == "--trace-gpu") {
@@ -273,19 +251,8 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       if (!value) {
         return -1;
       }
-      std::string_view mode = value;
-      if (mode == "auto") {
-        options->region_set = false;
-      } else if (mode == "america") {
-        options->region = ConsoleRegion::America;
-        options->region_set = true;
-      } else if (mode == "europe") {
-        options->region = ConsoleRegion::Europe;
-        options->region_set = true;
-      } else if (mode == "japan") {
-        options->region = ConsoleRegion::Japan;
-        options->region_set = true;
-      } else {
+      if (!console_region_parse(str_from_cstr(value), &options->region,
+                                &options->region_set)) {
         std::println(
             stderr,
             "invalid --region mode, expected auto, america, europe, or japan");

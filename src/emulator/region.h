@@ -28,3 +28,8 @@ ConsoleRegion region_from_bios(Str bios_data, ConsoleRegion fallback);
 
 // Diagnostic name for a region: "America", "Europe", or "Japan".
 char const* region_name(ConsoleRegion region);
+
+// Parses an option value ("auto", "america", "europe", or "japan",
+// case-insensitive) and updates `region_set`; "auto" clears it.
+[[nodiscard]] bool console_region_parse(Str text, ConsoleRegion* region,
+                                        bool* region_set);

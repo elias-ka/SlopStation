@@ -6,35 +6,12 @@
 #include <format>
 #include <string>
 
-static constexpr u32 SETTINGS_SCALE_MAX = 8;
 static constexpr s32 SETTINGS_WINDOW_COORD_MAX = 16384;
 static constexpr u32 SETTINGS_WINDOW_SIZE_MAX = 16384;
 static constexpr u32 SETTINGS_VOLUME_MAX = 100;
 
-static bool is_trim_char(char c) { return c == ' ' || c == '\t' || c == '\r'; }
-
-static Str trim(Str s) {
-  while (s.len > 0 && is_trim_char(s.data[0])) {
-    s.data++;
-    s.len--;
-  }
-  while (s.len > 0 && is_trim_char(s.data[s.len - 1])) {
-    s.len--;
-  }
-  return s;
-}
-
 static bool name_is(Str s, char const* name) {
   return str_equal_fold(s, str_from_cstr(name));
-}
-
-static iz find_char(Str s, char ch) {
-  for (iz i = 0; i < s.len; i++) {
-    if (s.data[i] == ch) {
-      return i;
-    }
-  }
-  return -1;
 }
 
 static void add_warning(Arena* arena, Str* warnings, std::string_view line) {
@@ -70,45 +47,6 @@ static bool parse_disabled_flag(Str value, bool* disabled) {
   }
   *disabled = !enabled;
   return true;
-}
-
-static bool parse_region(Str value, ConsoleRegion* region, bool* region_set) {
-  if (str_equal_fold(value, "auto")) {
-    *region_set = false;
-    return true;
-  }
-  *region_set = true;
-  if (str_equal_fold(value, "america")) {
-    *region = ConsoleRegion::America;
-    return true;
-  }
-  if (str_equal_fold(value, "europe")) {
-    *region = ConsoleRegion::Europe;
-    return true;
-  }
-  if (str_equal_fold(value, "japan")) {
-    *region = ConsoleRegion::Japan;
-    return true;
-  }
-  *region_set = false;
-  return false;
-}
-
-template <class T>
-static bool parse_three_way_mode(Str value, T off, T on, T auto_value, T* out) {
-  if (str_equal_fold(value, "off")) {
-    *out = off;
-    return true;
-  }
-  if (str_equal_fold(value, "on")) {
-    *out = on;
-    return true;
-  }
-  if (str_equal_fold(value, "auto")) {
-    *out = auto_value;
-    return true;
-  }
-  return false;
 }
 
 static bool is_hex_digit(char c) {
@@ -159,9 +97,7 @@ static bool parse_controller_identity(Str value, Str* out) {
 }
 
 static Str clone_cstr(Arena* arena, Str s) {
-  char* text = push_array(arena, char, s.len + 1);
-  mem_copy(text, s.data, s.len);
-  text[s.len] = '\0';
+  char* text = str_to_cstr(arena, s);
   return {text, s.len};
 }
 
@@ -202,7 +138,7 @@ static bool apply_value(Arena* arena, Options* options, RecentMedia* recent,
     if (name_is(key, "scale")) {
       // Legacy key: sizes the first window when no geometry is saved yet.
       // No longer written back; window_* below supersedes it.
-      return parse_u32_range(value, 0, SETTINGS_SCALE_MAX, &options->scale);
+      return parse_u32_range(value, 0, OPTIONS_SCALE_MAX, &options->scale);
     }
     if (name_is(key, "window_x")) {
       return parse_i32_range(value, -SETTINGS_WINDOW_COORD_MAX,
@@ -249,15 +185,13 @@ static bool apply_value(Arena* arena, Options* options, RecentMedia* recent,
 
   if (name_is(section, "emulation")) {
     if (name_is(key, "region")) {
-      return parse_region(value, &options->region, &options->region_set);
+      return console_region_parse(value, &options->region, &options->region_set);
     }
     if (name_is(key, "jit")) {
-      return parse_three_way_mode(value, JitMode::Off, JitMode::On,
-                                  JitMode::Auto, &options->jit);
+      return jit_mode_parse(value, &options->jit);
     }
     if (name_is(key, "fastmem")) {
-      return parse_three_way_mode(value, FastmemMode::Off, FastmemMode::On,
-                                  FastmemMode::Auto, &options->fastmem);
+      return fastmem_mode_parse(value, &options->fastmem);
     }
     if (name_is(key, "fast_boot")) {
       return parse_bool(value, &options->fast_boot);
@@ -319,28 +253,29 @@ void settings_load(Arena* arena, Str path, Options* options,
     while (end < data.len && data.data[end] != '\n') {
       end++;
     }
-    Str line = trim(str_take_head(str_cut_head(data, pos), end - pos));
+    Str line = str_trim(str_take_head(str_cut_head(data, pos), end - pos));
     pos = end + 1;
 
     if (line.len == 0 || line.data[0] == '#' || line.data[0] == ';') {
       continue;
     }
     if (line.data[0] == '[') {
-      iz close = find_char(line, ']');
-      section = close < 0
-                    ? Str{}
-                    : trim(str_take_head(str_cut_head(line, 1), close - 1));
+      iz close = str_find(line, str_from_cstr("]"));
+      section =
+          close < 0
+              ? Str{}
+              : str_trim(str_take_head(str_cut_head(line, 1), close - 1));
       continue;
     }
 
-    iz equals = find_char(line, '=');
+    iz equals = str_find(line, str_from_cstr("="));
     if (equals < 0) {
       add_warning(arena, warnings,
                   std::format("line {}: ignored", line_number));
       continue;
     }
-    Str key = trim(str_take_head(line, equals));
-    Str value = trim(str_cut_head(line, equals + 1));
+    Str key = str_trim(str_take_head(line, equals));
+    Str value = str_trim(str_cut_head(line, equals + 1));
 
     if (!apply_value(arena, options, recent, section, key, value)) {
       add_warning(arena, warnings,
@@ -360,30 +295,6 @@ static char const* region_text(Options const& options) {
     return "europe";
   case ConsoleRegion::Japan:
     return "japan";
-  }
-  return "auto";
-}
-
-static char const* jit_text(JitMode mode) {
-  switch (mode) {
-  case JitMode::Off:
-    return "off";
-  case JitMode::On:
-    return "on";
-  case JitMode::Auto:
-    return "auto";
-  }
-  return "auto";
-}
-
-static char const* fastmem_text(FastmemMode mode) {
-  switch (mode) {
-  case FastmemMode::Off:
-    return "off";
-  case FastmemMode::On:
-    return "on";
-  case FastmemMode::Auto:
-    return "auto";
   }
   return "auto";
 }
@@ -442,8 +353,8 @@ bool settings_save(Arena* arena, Str path, Options const& options,
 
   text += "\n[emulation]\n";
   append_setting(text, "region", region_text(options));
-  append_setting(text, "jit", jit_text(options.jit));
-  append_setting(text, "fastmem", fastmem_text(options.fastmem));
+  append_setting(text, "jit", jit_mode_name(options.jit));
+  append_setting(text, "fastmem", fastmem_mode_name(options.fastmem));
   append_setting(text, "fast_boot", options.fast_boot ? 1 : 0);
   append_setting(text, "cache", options.no_cache ? 0 : 1);
 

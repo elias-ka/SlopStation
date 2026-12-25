@@ -116,7 +116,7 @@ python tools/bench_interpreter_pairs.py \
 ```
 
 The tool runs the documented ALU workload with `--path all --cycles 20000000`,
-reports the median and min/max for each binary, and fails below a 1.10x median
+reports the median and min/max for each binary, and fails below a 1.12x median
 ratio by default. `--min-ratio` lowers or raises the gate for experiments.
 
 The specialized interpreter measured 89,558,599 cycles/s against a 79,278,303

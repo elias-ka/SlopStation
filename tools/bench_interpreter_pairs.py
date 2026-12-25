@@ -23,14 +23,43 @@ DEFAULT_ROM = "roms/tests/PeterLemon-PSX/CPUTest/CPU/ADDU/CPUADDU.exe"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", required=True, type=Path, help="pre-change slopstation_bench binary")
-    parser.add_argument("--candidate", required=True, type=Path, help="post-change slopstation_bench binary")
-    parser.add_argument("--pairs", type=int, default=5, help="counted baseline/candidate pairs (default: 5)")
-    parser.add_argument("--warmup", type=int, default=1, help="uncounted warmup pairs (default: 1)")
-    parser.add_argument("--cycles", type=int, default=20_000_000, help="emulated-cycle budget (default: 20000000)")
-    parser.add_argument("--path", default="all", help="slopstation_bench --path value (default: all)")
+    parser.add_argument(
+        "--baseline",
+        required=True,
+        type=Path,
+        help="pre-change slopstation_bench binary",
+    )
+    parser.add_argument(
+        "--candidate",
+        required=True,
+        type=Path,
+        help="post-change slopstation_bench binary",
+    )
+    parser.add_argument(
+        "--pairs",
+        type=int,
+        default=5,
+        help="counted baseline/candidate pairs (default: 5)",
+    )
+    parser.add_argument(
+        "--warmup", type=int, default=1, help="uncounted warmup pairs (default: 1)"
+    )
+    parser.add_argument(
+        "--cycles",
+        type=int,
+        default=20_000_000,
+        help="emulated-cycle budget (default: 20000000)",
+    )
+    parser.add_argument(
+        "--path", default="all", help="slopstation_bench --path value (default: all)"
+    )
     parser.add_argument("--rom", default=DEFAULT_ROM, help="PS-EXE workload path")
-    parser.add_argument("--min-ratio", type=float, default=1.10, help="required candidate/baseline ratio (default: 1.10)")
+    parser.add_argument(
+        "--min-ratio",
+        type=float,
+        default=1.12,
+        help="required candidate/baseline ratio (default: 1.12)",
+    )
     return parser.parse_args()
 
 
@@ -69,12 +98,17 @@ def main() -> int:
         if not path.exists():
             raise SystemExit(f"missing path: {path}")
     if args.pairs < 5:
-        print("warning: the spec floor calls for at least five counted pairs", file=sys.stderr)
+        print(
+            "warning: the spec floor calls for at least five counted pairs",
+            file=sys.stderr,
+        )
 
     for index in range(args.warmup):
         baseline = run_once(args.baseline, args)
         candidate = run_once(args.candidate, args)
-        print(f"warmup {index + 1}: baseline {baseline:,}, candidate {candidate:,} cycles/s")
+        print(
+            f"warmup {index + 1}: baseline {baseline:,}, candidate {candidate:,} cycles/s"
+        )
 
     baseline_rates: list[int] = []
     candidate_rates: list[int] = []

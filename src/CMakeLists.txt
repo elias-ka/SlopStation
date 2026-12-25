@@ -315,6 +315,8 @@ if(BUILD_TESTING)
                              PASS_REGULAR_EXPRESSION "Usage:.*slopstation")
         set_tests_properties(slopstation_app_version PROPERTIES
                              PASS_REGULAR_EXPRESSION "slopstation [0-9]")
+        set_tests_properties(slopstation_app_vsync_flag PROPERTIES
+                             PASS_REGULAR_EXPRESSION "slopstation [0-9]")
     endif()
     set_tests_properties(slopstation_cli_budget_trailing slopstation_cli_budget_negative
                          slopstation_cli_manifest_missing slopstation_cli_unknown

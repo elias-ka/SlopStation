@@ -159,6 +159,11 @@ void frontend_set_title(Frontend* frontend, Str title);
 void frontend_audio_pause(Frontend* frontend);
 void frontend_audio_resume(Frontend* frontend);
 
+// Opens the audio device on demand when audio is enabled at runtime. Disabling
+// keeps the device open and relies on the volume gain (0 = muted).
+void frontend_set_audio_enabled(Frontend* frontend, bool enabled);
+bool frontend_audio_active(Frontend* frontend);
+
 // Drops the last presented picture so the next frame starts from a blank
 // window. Used when the game returns to the launcher.
 void frontend_clear_content(Frontend* frontend);

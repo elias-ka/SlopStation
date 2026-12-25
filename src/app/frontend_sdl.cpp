@@ -113,6 +113,10 @@ struct Frontend {
   bool present_dirty;
   u32 output_width;
   u32 output_height;
+  // Dimensions of the frame currently uploaded to `texture`. Main thread only;
+  // the worker may publish a differently sized frame while it is read.
+  u32 texture_width;
+  u32 texture_height;
   // last windowed geometry; never a fullscreen size
   FrontendWindowPlacement window_placement;
 
@@ -121,6 +125,7 @@ struct Frontend {
   // worker converts directly into `frame` under the mutex, so no second
   // conversion buffer is needed and the copy is just the texture upload.
   SDL_Mutex* frame_mutex;
+  SDL_Mutex* audio_mutex;
   u32* frame;
   u32 frame_width;
   u32 frame_height;
@@ -227,12 +232,22 @@ static constexpr u32 FRONTEND_AUDIO_MAX_FRAMES = 4410;
 static constexpr u32 FRONTEND_AUDIO_FRAME_BYTES =
     FRONTEND_AUDIO_CHANNELS * (u32)sizeof(s16);
 
-static u32 frontend_audio_queued(Frontend* frontend) {
+static u32 frontend_audio_queued_unlocked(Frontend* frontend) {
   if (!frontend || !frontend->audio) {
     return 0;
   }
   int bytes = SDL_GetAudioStreamQueued(frontend->audio);
   return bytes > 0 ? (u32)bytes / FRONTEND_AUDIO_FRAME_BYTES : 0;
+}
+
+static u32 frontend_audio_queued(Frontend* frontend) {
+  if (!frontend || !frontend->audio_mutex) {
+    return 0;
+  }
+  SDL_LockMutex(frontend->audio_mutex);
+  u32 const queued = frontend_audio_queued_unlocked(frontend);
+  SDL_UnlockMutex(frontend->audio_mutex);
+  return queued;
 }
 
 static u32 frontend_audio_queued_query(void* ctx) {
@@ -276,11 +291,16 @@ static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
 
 static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
   Frontend* frontend = (Frontend*)ctx;
-  if (!frontend || !frontend->audio) {
+  if (!frontend || !frontend->audio_mutex) {
+    return;
+  }
+  SDL_LockMutex(frontend->audio_mutex);
+  if (!frontend->audio) {
+    SDL_UnlockMutex(frontend->audio_mutex);
     return;
   }
 
-  u32 queued = frontend_audio_queued(frontend);
+  u32 queued = frontend_audio_queued_unlocked(frontend);
   if (queued > 0) {
     frontend->audio_primed = true;
   }
@@ -306,24 +326,31 @@ static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
   if (queued > frontend->audio_max_queued) {
     frontend->audio_max_queued = queued;
   }
+  SDL_UnlockMutex(frontend->audio_mutex);
 }
 
 // Frames to generate before the next field: enough to return the queue to the
 // target, or zero when it is already there. Also enforces the latency ceiling.
 u32 frontend_audio_wanted(Frontend* frontend) {
-  if (!frontend || !frontend->audio) {
+  if (!frontend || !frontend->audio_mutex) {
     return 0;
   }
-  u32 queued = frontend_audio_queued(frontend);
+  SDL_LockMutex(frontend->audio_mutex);
+  if (!frontend->audio) {
+    SDL_UnlockMutex(frontend->audio_mutex);
+    return 0;
+  }
+  u32 queued = frontend_audio_queued_unlocked(frontend);
   if (queued > FRONTEND_AUDIO_MAX_FRAMES) {
     queued -= frontend_audio_trim(frontend, queued);
   }
   frontend->audio_requests++;
-  if (queued >= FRONTEND_AUDIO_TARGET_FRAMES) {
-    return 0;
+  u32 want = 0;
+  if (queued < FRONTEND_AUDIO_TARGET_FRAMES) {
+    want = FRONTEND_AUDIO_TARGET_FRAMES - queued;
+    frontend->audio_requested_frames += want;
   }
-  u32 want = FRONTEND_AUDIO_TARGET_FRAMES - queued;
-  frontend->audio_requested_frames += want;
+  SDL_UnlockMutex(frontend->audio_mutex);
   return want;
 }
 
@@ -366,14 +393,22 @@ void frontend_set_drop_handler(Frontend* frontend,
 // While a session is paused the device stops consuming, so the queued cushion
 // survives the pause instead of draining into an underrun.
 void frontend_audio_pause(Frontend* frontend) {
-  if (frontend && frontend->audio) {
-    SDL_PauseAudioStreamDevice(frontend->audio);
+  if (frontend && frontend->audio_mutex) {
+    SDL_LockMutex(frontend->audio_mutex);
+    if (frontend->audio) {
+      SDL_PauseAudioStreamDevice(frontend->audio);
+    }
+    SDL_UnlockMutex(frontend->audio_mutex);
   }
 }
 
 void frontend_audio_resume(Frontend* frontend) {
-  if (frontend && frontend->audio) {
-    (void)SDL_ResumeAudioStreamDevice(frontend->audio);
+  if (frontend && frontend->audio_mutex) {
+    SDL_LockMutex(frontend->audio_mutex);
+    if (frontend->audio) {
+      (void)SDL_ResumeAudioStreamDevice(frontend->audio);
+    }
+    SDL_UnlockMutex(frontend->audio_mutex);
   }
 }
 
@@ -489,11 +524,15 @@ void frontend_set_vsync(Frontend* frontend, bool enabled) {
 }
 
 void frontend_set_volume(Frontend* frontend, u32 volume) {
-  if (!frontend || !frontend->audio) {
+  if (!frontend || !frontend->audio_mutex) {
     return;
   }
-  f32 gain = volume > 100 ? 1.0f : (f32)volume / 100.0f;
-  (void)SDL_SetAudioStreamGain(frontend->audio, gain);
+  SDL_LockMutex(frontend->audio_mutex);
+  if (frontend->audio) {
+    f32 gain = volume > 100 ? 1.0f : (f32)volume / 100.0f;
+    (void)SDL_SetAudioStreamGain(frontend->audio, gain);
+  }
+  SDL_UnlockMutex(frontend->audio_mutex);
 }
 
 static void frontend_cancel_file_dialog(Frontend* frontend) {
@@ -604,7 +643,10 @@ static void frontend_audio_reset_stats(Frontend* frontend) {
   frontend->audio_primed = false;
 }
 
-static void frontend_audio_open(Frontend* frontend, SpuAudioSink* sink) {
+static void frontend_audio_open_locked(Frontend* frontend) {
+  if (!frontend->sink || frontend->audio) {
+    return;
+  }
   SDL_AudioSpec spec{
       .format = SDL_AUDIO_S16,
       .channels = FRONTEND_AUDIO_CHANNELS,
@@ -632,20 +674,32 @@ static void frontend_audio_open(Frontend* frontend, SpuAudioSink* sink) {
       SDL_GetAudioStreamFormat(frontend->audio, nullptr, &device_spec)
           ? device_spec.freq
           : 0;
+}
 
-  frontend->sink = sink;
-  sink->push = frontend_audio_push;
-  sink->queued = frontend_audio_queued_query;
-  sink->ctx = frontend;
+void frontend_set_audio_enabled(Frontend* frontend, bool enabled) {
+  if (!frontend || !frontend->audio_mutex || !enabled) {
+    return;
+  }
+  SDL_LockMutex(frontend->audio_mutex);
+  frontend_audio_open_locked(frontend);
+  SDL_UnlockMutex(frontend->audio_mutex);
+}
+
+bool frontend_audio_active(Frontend* frontend) {
+  if (!frontend || !frontend->audio_mutex) {
+    return false;
+  }
+  SDL_LockMutex(frontend->audio_mutex);
+  bool const active = frontend->audio != nullptr;
+  SDL_UnlockMutex(frontend->audio_mutex);
+  return active;
 }
 
 static void frontend_audio_close(Frontend* frontend) {
-  if (frontend->sink) {
-    frontend->sink->push = nullptr;
-    frontend->sink->queued = nullptr;
-    frontend->sink->ctx = nullptr;
-    frontend->sink = nullptr;
+  if (!frontend->audio_mutex) {
+    return;
   }
+  SDL_LockMutex(frontend->audio_mutex);
   if (frontend->audio_stats && frontend->audio_frames > 0) {
     u32 minimum =
         frontend->audio_min_queued == ~0u ? 0 : frontend->audio_min_queued;
@@ -664,6 +718,7 @@ static void frontend_audio_close(Frontend* frontend) {
     SDL_DestroyAudioStream(frontend->audio);
     frontend->audio = nullptr;
   }
+  SDL_UnlockMutex(frontend->audio_mutex);
 }
 
 // The source is intended for a 4:3 television, so widen narrow displays and
@@ -749,8 +804,8 @@ static Str compose_title(Arena* arena, Str title) {
 template <class T>
 static void seqlock_publish(SDL_AtomicInt* seq, T* payload, T const& value) {
   int current = SDL_GetAtomicInt(seq);
-  SDL_MemoryBarrierRelease();
   SDL_SetAtomicInt(seq, current + 1);
+  SDL_MemoryBarrierRelease();
   *payload = value;
   SDL_MemoryBarrierRelease();
   SDL_SetAtomicInt(seq, current + 2);
@@ -763,6 +818,7 @@ static T seqlock_read(SDL_AtomicInt* seq, T const* payload) {
     if ((first & 1) != 0) {
       continue;
     }
+    SDL_MemoryBarrierAcquire();
     T value = *payload;
     SDL_MemoryBarrierAcquire();
     int second = SDL_GetAtomicInt(seq);
@@ -1178,8 +1234,16 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
     LOG_ERROR(Shell, "SDL_CreateMutex failed: {}", SDL_GetError());
     return nullptr;
   }
+  frontend->audio_mutex = SDL_CreateMutex();
+  if (!frontend->audio_mutex) {
+    LOG_ERROR(Shell, "SDL_CreateMutex failed: {}", SDL_GetError());
+    return nullptr;
+  }
+  frontend->sink = sink;
   if (sink) {
-    frontend_audio_open(frontend, sink);
+    sink->push = frontend_audio_push;
+    sink->queued = frontend_audio_queued_query;
+    sink->ctx = frontend;
   }
 
   keep = true;
@@ -1202,6 +1266,16 @@ void frontend_destroy(Frontend* frontend) {
   frontend->device_count = 0;
   frontend->gamepads_ready = false;
   frontend_audio_close(frontend);
+  if (frontend->sink) {
+    frontend->sink->push = nullptr;
+    frontend->sink->queued = nullptr;
+    frontend->sink->ctx = nullptr;
+    frontend->sink = nullptr;
+  }
+  if (frontend->audio_mutex) {
+    SDL_DestroyMutex(frontend->audio_mutex);
+    frontend->audio_mutex = nullptr;
+  }
   frontend_ui_shutdown(frontend);
   if (frontend->frame_mutex) {
     SDL_DestroyMutex(frontend->frame_mutex);
@@ -1463,6 +1537,8 @@ bool frontend_present(Frontend* frontend) {
       }
     }
     SDL_UnlockTexture(frontend->texture);
+    frontend->texture_width = frame_width;
+    frontend->texture_height = frame_height;
     frontend->has_content = true;
   }
   SDL_UnlockMutex(frontend->frame_mutex);
@@ -1477,8 +1553,8 @@ bool frontend_present(Frontend* frontend) {
   SDL_SetRenderDrawColor(frontend->renderer, 0, 0, 0, 255);
   SDL_RenderClear(frontend->renderer);
   if (frontend->has_content) {
-    SDL_FRect src_rect{0.0f, 0.0f, (float)frontend->frame_width,
-                       (float)frontend->frame_height};
+    SDL_FRect src_rect{0.0f, 0.0f, (float)frontend->texture_width,
+                       (float)frontend->texture_height};
     int out_width = 0;
     int out_height = 0;
     bool const have_output =

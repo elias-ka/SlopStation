@@ -439,35 +439,18 @@ static bool region_item(ConsoleRegion* region, bool* region_set, bool locked) {
   return changed;
 }
 
-static bool jit_item(JitMode* mode, bool locked) {
+template <typename Mode>
+static bool mode_item(char const* label, Mode* mode, bool locked) {
   static char const* const items[] = {"Off", "On", "Auto"};
   int current = 2;
-  if (*mode == JitMode::Off) {
+  if (*mode == Mode::Off) {
     current = 0;
-  } else if (*mode == JitMode::On) {
+  } else if (*mode == Mode::On) {
     current = 1;
   }
-  bool changed = combo_row("JIT", &current, items, (int)countof(items), locked);
+  bool changed = combo_row(label, &current, items, (int)countof(items), locked);
   if (changed) {
-    *mode = current == 0 ? JitMode::Off
-                         : (current == 1 ? JitMode::On : JitMode::Auto);
-  }
-  return changed;
-}
-
-static bool fastmem_item(FastmemMode* mode, bool locked) {
-  static char const* const items[] = {"Off", "On", "Auto"};
-  int current = 2;
-  if (*mode == FastmemMode::Off) {
-    current = 0;
-  } else if (*mode == FastmemMode::On) {
-    current = 1;
-  }
-  bool changed =
-      combo_row("Fastmem", &current, items, (int)countof(items), locked);
-  if (changed) {
-    *mode = current == 0 ? FastmemMode::Off
-                         : (current == 1 ? FastmemMode::On : FastmemMode::Auto);
+    *mode = current == 0 ? Mode::Off : (current == 1 ? Mode::On : Mode::Auto);
   }
   return changed;
 }
@@ -881,8 +864,9 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     settings_locked_note(locked);
     command->settings_changed |=
         region_item(&options->region, &options->region_set, locked);
-    command->settings_changed |= jit_item(&options->jit, locked);
-    command->settings_changed |= fastmem_item(&options->fastmem, locked);
+    command->settings_changed |= mode_item("JIT", &options->jit, locked);
+    command->settings_changed |=
+        mode_item("Fastmem", &options->fastmem, locked);
     command->settings_changed |=
         toggle_item("Fast boot", &options->fast_boot, locked);
     command->settings_changed |=

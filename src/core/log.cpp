@@ -7,10 +7,8 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace slop {
 namespace log {
@@ -20,10 +18,6 @@ namespace {
 // name, which the pattern prints as `%n`, and its level is that channel's
 // level.
 std::shared_ptr<spdlog::logger> g_loggers[std::to_underlying(Channel::Count)];
-
-// Every sink is shared by all channel loggers, so a record written through any
-// channel reaches the same destinations.
-std::vector<std::shared_ptr<spdlog::sinks::sink>> g_sinks;
 
 // The values mirror spdlog's enum exactly, which the static assert pins.
 spdlog::level::level_enum to_spdlog(Level level) {
@@ -75,13 +69,10 @@ void init(Level level) {
     return;
   }
 
-  g_sinks.clear();
   auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-  g_sinks.push_back(console);
 
   for (u32 i = 0; i < std::to_underlying(Channel::Count); i++) {
-    auto logger = std::make_shared<spdlog::logger>(
-        CHANNEL_NAMES[i], g_sinks.begin(), g_sinks.end());
+    auto logger = std::make_shared<spdlog::logger>(CHANNEL_NAMES[i], console);
     logger->set_pattern(PATTERN);
     logger->set_level(to_spdlog(level));
     logger->flush_on(spdlog::level::warn);
@@ -96,7 +87,6 @@ void shutdown() {
       logger.reset();
     }
   }
-  g_sinks.clear();
 }
 
 void set_level(Level level) {
@@ -133,7 +123,6 @@ bool add_file_sink(Str path, u64 max_bytes) {
     return false;
   }
   sink->set_formatter(std::make_unique<spdlog::pattern_formatter>(PATTERN));
-  g_sinks.push_back(sink);
   for (auto& logger : g_loggers) {
     if (logger) {
       logger->sinks().push_back(sink);

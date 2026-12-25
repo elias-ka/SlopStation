@@ -11,14 +11,10 @@ LogFileSink::LogFileSink(std::string path, u64 max_bytes)
 LogFileSink::~LogFileSink() {
   if (file_) {
     std::fclose(file_);
-    file_ = nullptr;
   }
 }
 
 bool LogFileSink::open() {
-  if (file_) {
-    return true;
-  }
   file_ = std::fopen(path_.c_str(), "a");
   if (!file_) {
     return false;

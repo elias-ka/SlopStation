@@ -503,13 +503,9 @@ static u32 load_value(u8 const* p) {
   if constexpr (Width == 1) {
     return p[0];
   } else if constexpr (Width == 2) {
-    u16 value;
-    mem_copy(&value, p, (iz)sizeof(value));
-    return value;
+    return read_u16le(p);
   } else {
-    u32 value;
-    mem_copy(&value, p, (iz)sizeof(value));
-    return value;
+    return read_u32le(p);
   }
 }
 
@@ -518,10 +514,9 @@ static void store_value(u8* p, u32 value) {
   if constexpr (Width == 1) {
     p[0] = (u8)value;
   } else if constexpr (Width == 2) {
-    u16 half = (u16)value;
-    mem_copy(p, &half, (iz)sizeof(half));
+    write_u16le(p, (u16)value);
   } else {
-    mem_copy(p, &value, (iz)sizeof(value));
+    write_u32le(p, value);
   }
 }
 

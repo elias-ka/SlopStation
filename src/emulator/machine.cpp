@@ -97,9 +97,7 @@ static bool machine_io_locked(u32 offset) {
 }
 
 static u32 machine_io_word(Machine const* machine, u32 offset) {
-  u8 const* bytes = &machine->io_regs[offset];
-  return (u32)bytes[0] | ((u32)bytes[1] << 8) | ((u32)bytes[2] << 16) |
-         ((u32)bytes[3] << 24);
+  return read_u32le(&machine->io_regs[offset]);
 }
 
 static u32 machine_bit(u32 value, u32 mask) {

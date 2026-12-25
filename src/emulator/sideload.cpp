@@ -2,11 +2,6 @@
 
 #include "machine.h"
 
-static u32 read_u32le(char const* p) {
-  return (u32)(u8)p[0] | ((u32)(u8)p[1] << 8) | ((u32)(u8)p[2] << 16) |
-         ((u32)(u8)p[3] << 24);
-}
-
 bool sideload_at_hook(u32 pc) { return pc == SIDELOAD_HOOK_PC; }
 
 // PS-X EXE header layout. ps1_docs/cdr/cdromfileformats/executables.md

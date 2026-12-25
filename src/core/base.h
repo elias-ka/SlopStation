@@ -87,6 +87,26 @@ inline void mem_set(void* dst, u8 value, iz len) {
 
 inline void mem_zero(void* dst, iz len) { mem_set(dst, 0, len); }
 
+inline u16 read_u16le(void const* p) {
+  u16 value;
+  mem_copy(&value, p, (iz)sizeof(value));
+  return value;
+}
+
+inline u32 read_u32le(void const* p) {
+  u32 value;
+  mem_copy(&value, p, (iz)sizeof(value));
+  return value;
+}
+
+inline void write_u16le(void* p, u16 value) {
+  mem_copy(p, &value, (iz)sizeof(value));
+}
+
+inline void write_u32le(void* p, u32 value) {
+  mem_copy(p, &value, (iz)sizeof(value));
+}
+
 constexpr bool is_pow2(uz x) { return x != 0 && (x & (x - 1)) == 0; }
 
 constexpr iz align_up(iz value, iz align) {

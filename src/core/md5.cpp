@@ -37,21 +37,10 @@ static constexpr u8 MD5_PADDING_BYTE = 0x80;
 static constexpr iz MD5_DIGEST_BYTES = 16;
 static constexpr iz MD5_HEX_LENGTH = 32;
 
-static u32 read_le32(u8 const* p) {
-  return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
-}
-
-static void write_le32(u8* p, u32 value) {
-  p[0] = (u8)value;
-  p[1] = (u8)(value >> 8);
-  p[2] = (u8)(value >> 16);
-  p[3] = (u8)(value >> 24);
-}
-
 static void md5_block(u32 state[4], u8 const* block) {
   u32 words[MD5_WORD_COUNT];
   for (iz i = 0; i < MD5_WORD_COUNT; i++) {
-    words[i] = read_le32(block + i * 4);
+    words[i] = read_u32le(block + i * 4);
   }
 
   u32 a = state[0];
@@ -113,7 +102,7 @@ Md5Digest md5_hash(u8 const* data, iz size) {
 
   Md5Digest digest{};
   for (iz i = 0; i < 4; i++) {
-    write_le32(digest.bytes + i * 4, state[i]);
+    write_u32le(digest.bytes + i * 4, state[i]);
   }
   return digest;
 }

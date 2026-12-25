@@ -1014,6 +1014,20 @@ void code_cache_note_low_ram_write(CodeCache* cache, Bus* bus, u32 address) {
   }
 }
 
+bool code_cache_refresh_fetch_cycles(Bus* bus, CachedBlock* block) {
+  DCHECK(bus);
+  DCHECK(block);
+  bool changed = false;
+  for (u32 i = 0; i < block->count; i++) {
+    u8 const cycles = (u8)bus_fetch_cycles(bus, block->pc + 4u * i);
+    if (block->ops[i].fetch_cycles != cycles) {
+      block->ops[i].fetch_cycles = cycles;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count) {
   DCHECK(cache);
@@ -1042,6 +1056,12 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
       }
       if (block->count > 0) {
         if (code_cache_words_match(block, bus)) {
+          bool const costs_changed =
+              code_cache_refresh_fetch_cycles(bus, block);
+          if (costs_changed && block->jit_entry != nullptr) {
+            return code_cache_build(cache, bus, pc, block, true, watch_pc,
+                                    watch_count);
+          }
           block->generation = bus->code_generation;
           return block;
         }

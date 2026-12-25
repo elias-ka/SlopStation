@@ -2190,9 +2190,12 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
     bool const can_retire = cache->jit->retire != nullptr;
     for (u32 position = 0; position < cache->compiled_count;) {
       CachedBlock* block = &cache->blocks[cache->compiled_blocks[position]];
-      if (block->jit_entry != nullptr &&
+      bool const words_match =
+          block->jit_entry != nullptr &&
           block->map_generation == bus->map_generation &&
-          code_cache_words_match(block, bus)) {
+          code_cache_words_match(block, bus);
+      if (words_match &&
+          !code_cache_refresh_fetch_cycles(bus, block)) {
         position++;
         continue;
       }

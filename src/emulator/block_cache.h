@@ -317,6 +317,10 @@ bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block);
 // True when the cached block's instruction words still match guest RAM.
 bool code_cache_words_match(CachedBlock const* block, Bus* bus);
 
+// Recomputes each cached op's fetch cycle cost from the current bus cost
+// table. Returns true when any op changed.
+bool code_cache_refresh_fetch_cycles(Bus* bus, CachedBlock* block);
+
 // Decodes a cached block's raw instruction words into a compiler-local op
 // buffer for the JIT so host code generation does not depend on persistent
 // decoded-op IR.

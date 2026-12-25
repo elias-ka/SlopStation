@@ -4,7 +4,7 @@
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
 
 using DebugRingBufferDiscSector4 = RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x9145455F;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xA2B25C89;
 
 
 static DebugFieldDesc const debug_fields_Sio1[] = {
@@ -532,7 +532,6 @@ static DebugFieldDesc const debug_fields_Cdrom[] = {
     {"mode", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::CdromMode, nullptr, offsetof(Cdrom, mode), sizeof(((Cdrom *)0)->mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"filter_file", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, filter_file), sizeof(((Cdrom *)0)->filter_file), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"filter_channel", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, filter_channel), sizeof(((Cdrom *)0)->filter_channel), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"stat", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::CdromStat, nullptr, offsetof(Cdrom, stat), sizeof(((Cdrom *)0)->stat), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"atv", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, atv), sizeof(((Cdrom *)0)->atv[0]), sizeof(((Cdrom *)0)->atv) / (sizeof(((Cdrom *)0)->atv[0])), 1, {4, 1}, nullptr, DebugSubsystem::Count},
     {"cdda_muted", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, cdda_muted), sizeof(((Cdrom *)0)->cdda_muted), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"target_lba", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, target_lba), sizeof(((Cdrom *)0)->target_lba), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},

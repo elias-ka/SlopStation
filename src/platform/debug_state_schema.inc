@@ -4,7 +4,7 @@
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
 
 using DebugRingBufferDiscSector4 = RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x0A0FA1C9;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x9145455F;
 
 
 static DebugFieldDesc const debug_fields_Sio1[] = {
@@ -674,7 +674,6 @@ static DebugFieldDesc const debug_fields_Pad[] = {
     {"reply_data", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, reply_data), sizeof(((Pad *)0)->reply_data[0]), sizeof(((Pad *)0)->reply_data) / (sizeof(((Pad *)0)->reply_data[0])), 1, {6, 1}, nullptr, DebugSubsystem::Count},
     {"pending_mode", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_mode), sizeof(((Pad *)0)->pending_mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"pending_lock", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_lock), sizeof(((Pad *)0)->pending_lock), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"pending_mode_valid", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, pending_mode_valid), sizeof(((Pad *)0)->pending_mode_valid), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"config_exit_pending", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_exit_pending), sizeof(((Pad *)0)->config_exit_pending), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"config_packet", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_packet), sizeof(((Pad *)0)->config_packet), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"config_mode", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Pad, config_mode), sizeof(((Pad *)0)->config_mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},

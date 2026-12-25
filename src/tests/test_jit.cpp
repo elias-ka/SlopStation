@@ -324,8 +324,7 @@ void test_jit_span_reclaim_churn() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  // Two loop blocks hashing to the same cache slot under the multiplicative
-  // slot hash.
+  // Two loop blocks that repeatedly enter the compiled cache.
   u32 pc_a = 0x00100000;
   bus_write32(bus, pc_a + 0, 0x25080001); // addiu t0, t0, 1
   write_jump(machine, pc_a + 4, pc_a);
@@ -342,6 +341,7 @@ void test_jit_span_reclaim_churn() {
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "span churn JIT created");
 
+  // Repeated entries without eviction must not recompile either block.
   for (int round = 0; round < 24; round++) {
     u32 pc = (round % 2 == 0) ? pc_a : pc_b;
     reset_cpu_for_program(machine, pc);
@@ -355,13 +355,59 @@ void test_jit_span_reclaim_churn() {
     check(block->jit_entry != nullptr,
           "churn block still compiles after evictions");
   }
-  check(jit_compile_count(cache->jit) >= 2 &&
-            jit_compile_count(cache->jit) <= 4,
+  check(jit_compile_count(cache->jit) == 2,
         "loop blocks stay compiled across entries without churn");
   if (bus->fastmem_base != nullptr) {
     check(jit_patch_count(cache->jit) > 0,
           "patched callsite survives reclaim cycles");
   }
+
+  CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(block_a != nullptr && block_b != nullptr, "churn blocks present");
+  void* const a_span = block_a->jit_span_rx;
+  void* const b_entry = block_b->jit_entry;
+  void* const b_span = block_b->jit_span_rx;
+  u64 const patches_before_evict = jit_patch_count(cache->jit);
+  check(a_span != nullptr && b_entry != nullptr && b_span != nullptr,
+        "churn blocks start compiled with spans");
+
+  // Force the next allocation to evict block A. The builder retires A's span
+  // and removes it from the compiled list while leaving block B untouched.
+  cache->free_block = BLOCK_NO_INDEX;
+  cache->evict_cursor = (u16)(block_a - cache->blocks);
+  u32 const pc_c = 0x00106000;
+  bus_write32(bus, pc_c + 0, 0x250A0001); // addiu t2, t2, 1
+  write_jump(machine, pc_c + 4, pc_c);
+  bus_write32(bus, pc_c + 8, 0);
+  CachedBlock* recycled = code_cache_lookup(cache, bus, pc_c, nullptr, 0);
+  check(recycled == block_a, "eviction reuses the selected block slot");
+  check(recycled->pc == pc_c && recycled->jit_entry == nullptr &&
+            recycled->jit_span_rx == nullptr &&
+            recycled->compiled_index == BLOCK_NO_INDEX,
+        "evicted block drops compiled state");
+  check(block_b->jit_entry == b_entry && block_b->jit_span_rx == b_span &&
+            block_b->compiled_index != BLOCK_NO_INDEX,
+        "unrelated block keeps its compiled span across eviction");
+  check(cache->compiled_count == 1,
+        "evicted block leaves the compiled list");
+
+  check(code_cache_compile_jit(cache, bus, recycled),
+        "recycled block compiles");
+  void* const c_span = recycled->jit_span_rx;
+  check(c_span != nullptr && jit_compile_count(cache->jit) == 3,
+        "recycled block gets a fresh span");
+
+  // A session boundary reclaims the retired span and compacts the registry;
+  // surviving blocks keep their entry/span identity and still execute.
+  cpu_run_until(&machine->cpu, bus, cache, machine->cpu.cycles_total, {});
+  check(block_b->jit_entry == b_entry && block_b->jit_span_rx == b_span &&
+            recycled->jit_span_rx == c_span && cache->compiled_count == 2,
+        "reclaim compacts spans without moving surviving blocks");
+  check_jit_block(machine, recycled, pc_c, "reclaimed block executes");
+  check_jit_block(machine, block_b, pc_b, "reclaim survivor block executes");
+  check(jit_patch_count(cache->jit) == patches_before_evict,
+        "reclaim keeps surviving patched callsites");
 
   machine_destroy(machine);
   arena_destroy(arena);

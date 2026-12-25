@@ -2040,6 +2040,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     emit_branch_flags(a, 1);
     break;
   case BlockOp::Bc2: {
+    emit_cop2_cold_check(a, op, pc, index, emit);
     bool take = (op->rt & 1u) == 0;
     if (take) {
       a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
@@ -2051,6 +2052,10 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   default:
     NOTREACHED();
     break;
+  }
+  if (delay_slot && !op_is_control(id)) {
+    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)),
+          asmjit::imm(0));
   }
 }
 

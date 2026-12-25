@@ -93,16 +93,6 @@ struct TagDump {
   bool done = false;
 };
 
-static bool write_dump_file(char const* path, void const* data, size_t bytes) {
-  FILE* f = std::fopen(path, "wb");
-  if (!f) {
-    return false;
-  }
-  std::fwrite(data, 1, bytes, f);
-  std::fclose(f);
-  return true;
-}
-
 static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   if (dump->path.len == 0 || dump->done || !machine->gpu.tag_ready) {
     return;
@@ -113,19 +103,18 @@ static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   DEFER({ arena_destroy(scratch); });
   Str tags_path = str_concat(scratch, dump->path, str_from_cstr(".tags"));
   Str vram_path = str_concat(scratch, dump->path, str_from_cstr(".vram"));
-  char* tags_c = str_to_cstr(scratch, tags_path);
-  char* vram_c = str_to_cstr(scratch, vram_path);
 
-  size_t const bytes = sizeof(u16) * (size_t)GPU_VRAM_PIXELS;
-  bool ok = write_dump_file(tags_c, machine->gpu.tag_snapshot, bytes);
-  if (!write_dump_file(vram_c, machine->gpu.vram, bytes)) {
-    ok = false;
-  }
+  iz const bytes = (iz)sizeof(u16) * (iz)GPU_VRAM_PIXELS;
+  bool const tags_written =
+      file_write(tags_path, (u8 const*)machine->gpu.tag_snapshot, bytes);
+  bool const vram_written =
+      file_write(vram_path, (u8 const*)machine->gpu.vram, bytes);
 
   GpuDisplayArea area = gpu_display_area(&machine->gpu);
   LOG_INFO(Host, "trace: field {} tags {} vram {} display {},{} {}x{}",
-           machine->gpu.field_index, ok ? "written" : "failed",
-           ok ? "written" : "failed", area.x, area.y, area.width, area.height);
+           machine->gpu.field_index, tags_written ? "written" : "failed",
+           vram_written ? "written" : "failed", area.x, area.y, area.width,
+           area.height);
   std::fflush(stdout);
 }
 

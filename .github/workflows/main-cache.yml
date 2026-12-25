@@ -47,12 +47,10 @@ jobs:
         include:
           - name: windows-x64
             os: windows-latest
-            platform: windows
             configure: x64-windows
             build: x64-windows-rel
           - name: linux-x64
             os: ubuntu-26.04
-            platform: linux
             configure: x64-linux
             build: x64-linux-rel
     steps:

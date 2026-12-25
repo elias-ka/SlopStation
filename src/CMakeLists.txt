@@ -13,7 +13,6 @@ else()
 endif()
 
 # The emulator is deliberately C-style; C-style casts are part of the convention.
-set(SLOPSTATION_WARNINGS_CXX ${SLOPSTATION_WARNINGS_CXX})
 list(REMOVE_ITEM SLOPSTATION_WARNINGS_CXX -Wold-style-cast)
 
 function(slopstation_set_compile_options target)

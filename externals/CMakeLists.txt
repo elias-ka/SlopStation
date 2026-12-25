@@ -33,8 +33,6 @@ if(SLOPSTATION_BUILD_SDL)
     GIT_REPOSITORY https://github.com/libsdl-org/SDL
     GIT_TAG release-3.4.20
     GIT_SHALLOW TRUE
-    OPTIONS
-      "SYSTEM ON"
   )
 
   # Sam Hocevar's portable file dialogs (WTFPL). Vendored under externals so

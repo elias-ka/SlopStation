@@ -65,5 +65,3 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 else()
   message(AUTHOR_WARNING "No compiler warnings set for CXX compiler: '${CMAKE_CXX_COMPILER_ID}'")
 endif()
-
-set(SLOPSTATION_WARNINGS_C "${SLOPSTATION_WARNINGS_CXX}")

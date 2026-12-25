@@ -78,7 +78,3 @@ void dma_tick(Machine* machine, u32 cycles);
 // Cycles until the next busy-transfer or delayed-IRQ event. 0xFFFFFFFF means
 // no event is pending.
 u32 dma_next_event_cycles(Dma const* dma);
-
-// Completion and error helpers shared by the channel implementations.
-bool dma_set_channel_flag(Dma* dma, u32 channel);
-bool dma_set_bus_error(Dma* dma, bool raised);

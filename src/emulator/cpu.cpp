@@ -18,15 +18,9 @@ enum : u32 {
   DIV_LATENCY = 36u,
   MIN_INSTRUCTION_CYCLES = 1u,
   DEFAULT_PAGE_FETCH_CYCLES = 7u,
-  JIT_ACCESS_SIZE_MASK = 7u,
-  JIT_ACCESS_SIGN_BIT = 8u,
   REGIMM_BGEZ_BIT = 1u,
   REGIMM_LINK_MASK = 0x1Eu,
   REGIMM_LINK_VALUE = 0x10u,
-  MULDIV_KIND_MULT = 0,
-  MULDIV_KIND_MULTU = 1,
-  MULDIV_KIND_DIV = 2,
-  MULDIV_KIND_DIVU = 3,
 };
 
 static_assert((1u << (32u - WATCH_HASH_SHIFT)) == CPU_WATCH_HASH_SLOTS,
@@ -468,38 +462,6 @@ static bool store_bus(Cpu* cpu, Bus* bus, u32 addr, u32 value) {
     return false;
   }
   return true;
-}
-
-static bool load_mem(Cpu* cpu, Bus* bus, u32 addr, u32 width, bool sign,
-                     u32* out) {
-  switch (width) {
-  case 1:
-    return sign ? load_bus<1, true>(cpu, bus, addr, out)
-                : load_bus<1, false>(cpu, bus, addr, out);
-  case 2:
-    return sign ? load_bus<2, true>(cpu, bus, addr, out)
-                : load_bus<2, false>(cpu, bus, addr, out);
-  case 4:
-    return sign ? load_bus<4, true>(cpu, bus, addr, out)
-                : load_bus<4, false>(cpu, bus, addr, out);
-  default:
-    NOTREACHED();
-    return false;
-  }
-}
-
-static bool store_mem(Cpu* cpu, Bus* bus, u32 addr, u32 width, u32 value) {
-  switch (width) {
-  case 1:
-    return store_bus<1>(cpu, bus, addr, value);
-  case 2:
-    return store_bus<2>(cpu, bus, addr, value);
-  case 4:
-    return store_bus<4>(cpu, bus, addr, value);
-  default:
-    NOTREACHED();
-    return false;
-  }
 }
 
 static void queue_load(Cpu* cpu, u32 reg, u32 value) {
@@ -1381,27 +1343,6 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   return cpu_finish_step(cpu);
 }
 
-// Cold-path entry points used by the JIT. The hot paths inline the same
-// semantics; these wrappers exist so a slow or faulting op has one
-// implementation to call. ps1_docs/cpu/cpuspecifications.md
-u32 cpu_jit_load(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign) {
-  DCHECK(cpu);
-  DCHECK(bus);
-  u32 const width = size_sign & JIT_ACCESS_SIZE_MASK;
-  bool const sign = (size_sign & JIT_ACCESS_SIGN_BIT) != 0;
-  u32 value = 0;
-  if (!load_mem(cpu, bus, addr, width, sign, &value)) {
-    return 0;
-  }
-  return value;
-}
-
-bool cpu_jit_store(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign, u32 value) {
-  DCHECK(cpu);
-  DCHECK(bus);
-  return store_mem(cpu, bus, addr, size_sign & JIT_ACCESS_SIZE_MASK, value);
-}
-
 bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc) {
   DCHECK(cpu);
   if (!cop_enabled(cpu, 2)) {
@@ -1412,31 +1353,6 @@ bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc) {
   gte_execute(&cpu->gte, command);
   cpu->cycles_total += gte_command_cycles(command);
   return true;
-}
-
-void cpu_jit_muldiv(Cpu* cpu, u32 rs, u32 rt, u32 kind) {
-  DCHECK(cpu);
-  switch (kind) {
-  case MULDIV_KIND_MULT:
-    set_muldiv_product(cpu, (u64)((s64)(s32)rs * (s64)(s32)rt));
-    cpu->muldiv_ready = cpu->cycles_total + mul_latency(rs, true);
-    break;
-  case MULDIV_KIND_MULTU:
-    set_muldiv_product(cpu, (u64)rs * (u64)rt);
-    cpu->muldiv_ready = cpu->cycles_total + mul_latency(rs, false);
-    break;
-  case MULDIV_KIND_DIV:
-    divide_signed(cpu, rs, rt);
-    cpu->muldiv_ready = cpu->cycles_total + DIV_LATENCY;
-    break;
-  case MULDIV_KIND_DIVU:
-    divide_unsigned(cpu, rs, rt);
-    cpu->muldiv_ready = cpu->cycles_total + DIV_LATENCY;
-    break;
-  default:
-    NOTREACHED();
-    break;
-  }
 }
 
 // Hot architectural state for the specialized block runner. The general
@@ -1542,7 +1458,7 @@ block_complete_pending_load(Cpu* cpu, BlockState* state, CachedOp const* op) {
   }
 }
 
-static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
+static SLOP_FORCEINLINE void block_execute_local(Cpu* cpu, CachedOp const* op,
                                                  BlockState* state, u32 pc) {
   switch ((BlockOp)op->id) {
   case BlockOp::Nop:
@@ -1664,9 +1580,9 @@ static SLOP_FORCEINLINE bool block_execute_local(Cpu* cpu, CachedOp const* op,
     break;
   }
   default:
-    return false;
+    NOTREACHED();
+    break;
   }
-  return true;
 }
 
 static void complete_cpu_pending_load(Cpu* cpu, CachedOp const* op) {

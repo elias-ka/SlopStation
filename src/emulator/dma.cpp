@@ -215,7 +215,7 @@ bool dma_write(Dma* dma, u32 offset, u32 value, u32 width) {
   return false;
 }
 
-bool dma_set_channel_flag(Dma* dma, u32 channel) {
+static bool dma_set_channel_flag(Dma* dma, u32 channel) {
   DCHECK(dma);
   CHECK(channel < DMA_CHANNEL_COUNT);
 
@@ -228,14 +228,10 @@ bool dma_set_channel_flag(Dma* dma, u32 channel) {
   return master_flag_rose(before, dma->interrupt);
 }
 
-bool dma_set_bus_error(Dma* dma, bool raised) {
+static bool dma_set_bus_error(Dma* dma) {
   DCHECK(dma);
   u32 before = dma->interrupt;
-  if (raised) {
-    dma->interrupt |= DMA_DICR_BUS_ERROR;
-  } else {
-    dma->interrupt &= ~DMA_DICR_BUS_ERROR;
-  }
+  dma->interrupt |= DMA_DICR_BUS_ERROR;
   dma_update_master_flag(dma);
   return master_flag_rose(before, dma->interrupt);
 }
@@ -256,7 +252,7 @@ static void dma_finish_channel(Machine* machine, u32 channel, bool bus_error,
 
   bool irq3 = dma_set_channel_flag(dma, channel);
   if (bus_error) {
-    irq3 = dma_set_bus_error(dma, true) || irq3;
+    irq3 = dma_set_bus_error(dma) || irq3;
   }
   if (irq3 && !dma->irq_pending) {
     // ps1_docs/system/dmachannels.md: a GPU DMA takes about one cycle per
@@ -741,9 +737,6 @@ void dma_run_pending(Machine* machine) {
       break;
     case DMA_CHANNEL_MDEC_OUT:
       dma_run_mdec(machine, false);
-      break;
-    default:
-      dma_set_pending(dma, channel, false);
       break;
     }
   }

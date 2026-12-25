@@ -11,9 +11,6 @@ enum : u32 {
 
 enum : u32 {
   EXC_INT = 0,
-  EXC_MOD = 1,
-  EXC_TLBL = 2,
-  EXC_TLBS = 3,
   EXC_ADEL = 4,
   EXC_ADES = 5,
   EXC_IBE = 6,
@@ -209,21 +206,13 @@ enum class JitStepResult : u32 {
   Exception = 2,
 };
 
-// Cold-path helpers for the JIT. They keep the interpreter's exception, bus,
-// and cycle semantics in one place; generated code calls them only for
-// ineligible or faulting accesses.
+// Cold-path helper for the JIT. Keeps the interpreter's exception, bus, and
+// cycle semantics in one place; generated code calls it only for ineligible or
+// faulting ops.
 u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
 // Recomputes the cached block-entry interrupt predicate after a device handler
 // changes the live interrupt line outside the normal scheduler service pass.
 void cpu_refresh_irq_pending(Cpu* cpu);
-// `size_sign` packs the access width in the low three bits and the sign
-// extension flag in bit 3. This keeps the generated-code call within four
-// register arguments on x64.
-u32 cpu_jit_load(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign);
-bool cpu_jit_store(Cpu* cpu, Bus* bus, u32 addr, u32 size_sign, u32 value);
-// Multiply/divide for the JIT. `kind` is 0=mult, 1=multu, 2=div, 3=divu.
-// The caller has already added the op's fetch cycles to cycles_total.
-void cpu_jit_muldiv(Cpu* cpu, u32 rs, u32 rt, u32 kind);
 // Executes a COP2 command for the JIT. Returns false when CU2 is disabled and
 // an exception was taken.
 bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc);

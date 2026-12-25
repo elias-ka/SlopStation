@@ -7,9 +7,6 @@
 
 static constexpr iz RESPONSE_CAPACITY = 16384;
 static constexpr iz JSON_DOCUMENT_CAPACITY = 8192;
-static constexpr iz ADDRESS_HOST_CAPACITY = 64;
-static constexpr u16 DEFAULT_PORT = 1234;
-static constexpr char DEFAULT_HOST[] = "127.0.0.1";
 static constexpr u32 DEFAULT_WAIT_MS = 5000;
 static constexpr u32 RUN_WAIT_MS = 30000;
 static constexpr u32 TIMEOUT_MARGIN_MS = 5000;
@@ -24,47 +21,20 @@ static void usage(char const* name) {
   for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
     char const* command = AGENT_COMMAND_HELP[i].name;
     iz len = (iz)std::strlen(command);
-    if (line_len + 2 + len > 78) {
-      std::print("\n          ");
-      line_len = 10;
+    if (i == 0) {
+      std::print(" {}", command);
+      line_len += 1 + len;
+    } else if (line_len + 2 + len > 78) {
+      std::print(",\n          {}", command);
+      line_len = 10 + len;
+    } else {
+      std::print(", {}", command);
+      line_len += 2 + len;
     }
-    std::print("{}{}", i ? ", " : " ", command);
-    line_len += (i ? 2 : 1) + len;
   }
   std::println("");
   std::println(
       "Exit codes: 0 success, 1 server error, 2 usage or connection failure");
-}
-
-static bool parse_address(Str address, char* host, iz host_cap, u16* port) {
-  mem_set(host, 0, host_cap);
-  *port = DEFAULT_PORT;
-  if (address.len == 0) {
-    return false;
-  }
-  iz colon = -1;
-  for (iz i = 0; i < address.len; i++) {
-    if (address.data[i] == ':') {
-      colon = i;
-    }
-  }
-  Str host_part = colon >= 0 ? str_take_head(address, colon) : Str{};
-  Str port_part = colon >= 0 ? str_cut_head(address, colon + 1) : address;
-  if (host_part.len > 0) {
-    iz copy = host_part.len < host_cap - 1 ? host_part.len : host_cap - 1;
-    mem_copy(host, host_part.data, copy);
-  } else {
-    mem_copy(host, DEFAULT_HOST, (iz)(sizeof(DEFAULT_HOST) - 1));
-  }
-  u32 value = 0;
-  for (iz i = 0; i < port_part.len; i++) {
-    if (port_part.data[i] < '0' || port_part.data[i] > '9') {
-      return false;
-    }
-    value = value * 10u + (u32)(port_part.data[i] - '0');
-  }
-  *port = (u16)value;
-  return true;
 }
 
 static void print_embedded_json(iz (*fill)(char*, iz)) {
@@ -182,10 +152,11 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  char host[ADDRESS_HOST_CAPACITY] = {};
+  char host[AGENT_ADDRESS_HOST_MAX] = {};
   u16 port = 0;
-  if (!parse_address(str_from_cstr(connect), host, ADDRESS_HOST_CAPACITY,
-                     &port)) {
+  Str address = str_from_cstr(connect);
+  if (address.len == 0 ||
+      !agent_parse_address(address, host, (iz)sizeof(host), &port)) {
     std::println(stderr, "invalid --connect address");
     return 2;
   }

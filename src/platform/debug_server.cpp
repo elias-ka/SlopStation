@@ -1,6 +1,7 @@
 #include "debug_server.h"
 
 #include "log.h"
+#include "str_format.h"
 
 #include "agent_protocol.h"
 #include "debug_state.h"
@@ -41,8 +42,6 @@ inline constexpr u32 DEBUG_MAX_BREAKPOINTS = 64;
 inline constexpr u32 DEBUG_REG_COUNT =
     DEBUG_REG_GTE_START + DEBUG_GTE_DATA_COUNT + DEBUG_GTE_CTRL_COUNT;
 
-inline constexpr char DEFAULT_DEBUG_HOST[] = "127.0.0.1";
-inline constexpr u16 DEFAULT_DEBUG_PORT = 1234;
 inline constexpr u32 DEBUG_POLL_TIMEOUT_MS = 50;
 inline constexpr iz DEBUG_RESPONSE_TEXT_MAX = 16384;
 inline constexpr iz DEBUG_AGENT_LINE_MAX = AGENT_REQUEST_LINE_MAX;
@@ -262,36 +261,6 @@ static u32 parse_u32_hex(char const* text) {
 
 static u32 parse_u32_auto(char const* text) {
   return (u32)std::strtoul(text, nullptr, 0);
-}
-
-static void copy_host_name(char* host, iz host_cap, Str host_part) {
-  if (host_part.len == 0) {
-    iz len = (iz)sizeof(DEFAULT_DEBUG_HOST) - 1;
-    iz copy = len < host_cap - 1 ? len : host_cap - 1;
-    mem_copy(host, DEFAULT_DEBUG_HOST, copy);
-    return;
-  }
-  iz copy = host_part.len < host_cap - 1 ? host_part.len : host_cap - 1;
-  mem_copy(host, host_part.data, copy);
-}
-
-static void parse_address(Str address, char* host, iz host_cap, u16* port) {
-  mem_set(host, 0, host_cap);
-  *port = DEFAULT_DEBUG_PORT;
-  if (address.len == 0) {
-    copy_host_name(host, host_cap, {});
-    return;
-  }
-  iz colon = -1;
-  for (iz i = 0; i < address.len; i++) {
-    if (address.data[i] == ':') {
-      colon = i;
-    }
-  }
-  Str host_part = colon >= 0 ? str_take_head(address, colon) : Str{};
-  Str port_part = colon >= 0 ? str_cut_head(address, colon + 1) : address;
-  copy_host_name(host, host_cap, host_part);
-  *port = (u16)parse_dec_u32(port_part.data, port_part.len);
 }
 
 static void init_registers(DebugServer* server) {
@@ -1273,8 +1242,12 @@ DebugServer* debug_server_create(Arena* arena, Machine* machine,
   server->state = debug_state_create(arena, machine);
   machine->debug_trace = debug_trace_callback;
   machine->debug_trace_ctx = server;
-  parse_address(config.address, server->host, (iz)sizeof(server->host),
-                &server->port);
+  if (!agent_parse_address(config.address, server->host,
+                           (iz)sizeof(server->host), &server->port)) {
+    LOG_WARNING(Host, "invalid debug address {}", config.address);
+    (void)agent_parse_address({}, server->host, (iz)sizeof(server->host),
+                              &server->port);
+  }
   server->listener = OS_SOCKET_INVALID;
   server->client = OS_SOCKET_INVALID;
   server->wait = config.wait;

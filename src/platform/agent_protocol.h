@@ -5,6 +5,14 @@
 // Agent wire helpers: one request per line, simple quoted tokens, and the
 // versioned JSON envelope. The server and its tests share these helpers.
 inline constexpr iz AGENT_REQUEST_LINE_MAX = 1024;
+inline constexpr char AGENT_DEFAULT_HOST[] = "127.0.0.1";
+inline constexpr u16 AGENT_DEFAULT_PORT = 1234;
+inline constexpr iz AGENT_ADDRESS_HOST_MAX = 64;
+
+// Parses "[host:]port"; an empty address selects the default host and port.
+// Rejects a missing/non-numeric/out-of-range port or an overlong host.
+[[nodiscard]] bool agent_parse_address(Str address, char* host, iz host_cap,
+                                       u16* port);
 u32 agent_tokenize(char* line, char* tokens[], u32 capacity);
 iz agent_ok_json(char* out, iz cap);
 iz agent_error_json(char* out, iz cap, char const* code, char const* message,

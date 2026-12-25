@@ -4,6 +4,53 @@
 
 static bool agent_is_separator(char c) { return c == ' ' || c == '\t'; }
 
+bool agent_parse_address(Str address, char* host, iz host_cap, u16* port) {
+  if (!host || !port || host_cap <= 0) {
+    return false;
+  }
+  Str host_part{};
+  Str port_part = address;
+  if (address.len > 0) {
+    iz colon = -1;
+    for (iz i = 0; i < address.len; i++) {
+      if (address.data[i] == ':') {
+        colon = i;
+      }
+    }
+    if (colon >= 0) {
+      host_part = str_take_head(address, colon);
+      port_part = str_cut_head(address, colon + 1);
+    }
+  }
+  u64 port_value = 0;
+  if (address.len > 0) {
+    if (port_part.len == 0) {
+      return false;
+    }
+    for (iz i = 0; i < port_part.len; i++) {
+      char c = port_part.data[i];
+      if (c < '0' || c > '9') {
+        return false;
+      }
+      port_value = port_value * 10u + (u32)(c - '0');
+      if (port_value > 0xFFFFu) {
+        return false;
+      }
+    }
+  } else {
+    port_value = AGENT_DEFAULT_PORT;
+  }
+  Str name =
+      host_part.len > 0 ? host_part : str_from_cstr(AGENT_DEFAULT_HOST);
+  if (name.len >= host_cap) {
+    return false;
+  }
+  mem_zero(host, host_cap);
+  mem_copy(host, name.data, name.len);
+  *port = (u16)port_value;
+  return true;
+}
+
 u32 agent_tokenize(char* line, char* tokens[], u32 capacity) {
   u32 count = 0;
   char* p = line;

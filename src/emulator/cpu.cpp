@@ -1412,17 +1412,29 @@ static SLOP_FORCEINLINE PendingLoad block_state_begin_op(BlockState* state) {
   return previous;
 }
 
-static SLOP_FORCEINLINE void
-block_complete_pending_load(Cpu* cpu, BlockState* state, CachedOp const* op) {
-  if (!state->pending_load.valid) {
-    return;
+// Applies the successor's load-delay mode to a pending load. Returns true when
+// the load commits immediately; in that case the caller writes it to the
+// destination register.
+static SLOP_FORCEINLINE bool finish_pending_load(PendingLoad* pending,
+                                                 CachedOp const* op) {
+  if (!pending->valid) {
+    return false;
   }
   if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
-    state_set_gpr(cpu, state, state->pending_load.reg,
-                  state->pending_load.value);
-    state->pending_load.valid = false;
-  } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
-    state->pending_load.valid = false;
+    pending->valid = false;
+    return true;
+  }
+  if (op->load_mode == BLOCK_LOAD_CANCEL) {
+    pending->valid = false;
+  }
+  return false;
+}
+
+static SLOP_FORCEINLINE void
+block_complete_pending_load(Cpu* cpu, BlockState* state, CachedOp const* op) {
+  PendingLoad* pending = &state->pending_load;
+  if (finish_pending_load(pending, op)) {
+    state_set_gpr(cpu, state, pending->reg, pending->value);
   }
 }
 
@@ -1554,14 +1566,9 @@ static SLOP_FORCEINLINE void block_execute_local(Cpu* cpu, CachedOp const* op,
 }
 
 static void complete_cpu_pending_load(Cpu* cpu, CachedOp const* op) {
-  if (!cpu->pending_load.valid) {
-    return;
-  }
-  if (op->load_mode == BLOCK_LOAD_IMMEDIATE) {
-    set_gpr(cpu, cpu->pending_load.reg, cpu->pending_load.value);
-    cpu->pending_load.valid = false;
-  } else if (op->load_mode == BLOCK_LOAD_CANCEL) {
-    cpu->pending_load.valid = false;
+  PendingLoad* pending = &cpu->pending_load;
+  if (finish_pending_load(pending, op)) {
+    set_gpr(cpu, pending->reg, pending->value);
   }
 }
 

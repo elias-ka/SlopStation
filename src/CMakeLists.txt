@@ -311,11 +311,19 @@ if(BUILD_TESTING)
         add_test(NAME slopstation_app_version COMMAND slopstation --version)
         add_test(NAME slopstation_app_vsync_flag COMMAND slopstation --no-vsync --version)
         set_tests_properties(slopstation_app_scale_range PROPERTIES WILL_FAIL TRUE)
+        set_tests_properties(slopstation_app_help PROPERTIES
+                             PASS_REGULAR_EXPRESSION "Usage:.*slopstation")
+        set_tests_properties(slopstation_app_version PROPERTIES
+                             PASS_REGULAR_EXPRESSION "slopstation [0-9]")
     endif()
     set_tests_properties(slopstation_cli_budget_trailing slopstation_cli_budget_negative
                          slopstation_cli_manifest_missing slopstation_cli_unknown
                          slopstation_cli_rejects_window_option slopstation_cli_rejects_vsync
                          PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(slopstation_cli_help PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Usage:.*slopstation_cli")
+    set_tests_properties(slopstation_cli_version PROPERTIES
+                         PASS_REGULAR_EXPRESSION "slopstation_cli [0-9]")
 endif()
 
 add_executable(slopstation_test_cpu
@@ -413,6 +421,10 @@ if(BUILD_TESTING)
             --host-clock)
     endif()
     add_test(NAME slopstation_test_spu_help COMMAND slopstation_test_spu --help)
+    set_tests_properties(slopstation_test_cpu_help PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Usage:.*slopstation_test_cpu")
+    set_tests_properties(slopstation_test_spu_help PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Usage:.*slopstation_test_spu")
 endif()
 
 # Every target except the windowed shell shares slopstation_set_compile_options, so the

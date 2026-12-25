@@ -122,108 +122,57 @@ void test_debug_state_mirrors() {
   machine->cpu.gte.flag = 0x40000000;
   debug_state_invalidate(state);
 
-  DebugFieldView view = {};
-
-  check(debug_state_get(state, "cpu.gpr[4]", &view), "cpu gpr path");
-  check(view.data && *(u32 const*)view.data == 0xDEADBEEF, "cpu gpr value");
-  check(debug_state_get(state, "cpu.pending_load.reg", &view),
-        "pending load path");
-  check(view.data && *(u32 const*)view.data == 7, "pending load value");
-
-  check(debug_state_get(state, "bus.ram_mirror_size", &view),
-        "bus mirror path");
-  check(view.data && *(u32 const*)view.data == 0x200000, "bus mirror value");
-  check(debug_state_get(state, "bus.bios_mirror_enabled", &view),
-        "bus bios mirror path");
-  check(view.data && *(bool const*)view.data, "bus bios mirror value");
-
-  check(debug_state_get(state, "cache.block_count", &view), "cache count path");
-  check(view.data && *(u32 const*)view.data == 77, "cache count value");
-  check(debug_state_get(state, "cache.enabled", &view), "cache enabled path");
-  check(view.data && *(bool const*)view.data, "cache enabled value");
-
-  check(debug_state_get(state, "machine.device_cycles", &view),
-        "machine cycles path");
-  check(view.data && *(u32 const*)view.data == 99, "machine cycles value");
-  check(debug_state_get(state, "machine.io_regs[96]", &view),
-        "machine io path");
-  check(view.data && *view.data == 0x5A, "machine io value");
-
-  check(debug_state_get(state, "gpu.status", &view), "gpu status path");
-  check(view.data && *(u32 const*)view.data == 0x14802000, "gpu status value");
-  check(debug_state_get(state, "gpu.draw_area_left", &view), "gpu draw path");
-  check(view.data && *(s32 const*)view.data == -5, "gpu draw value");
-  check(debug_state_get(state, "gpu.gp0_params[2]", &view), "gpu param path");
-  check(view.data && *(u32 const*)view.data == 0x12345678, "gpu param value");
-
-  check(debug_state_get(state, "timers.channel[0].counter", &view),
-        "timer counter path");
-  check(view.data && *(u16 const*)view.data == 0x1234, "timer counter value");
-  check(debug_state_get(state, "timers.channel[0].mode", &view),
-        "timer mode path");
-  check(view.data && *(u16 const*)view.data == 0x0045, "timer mode value");
-
-  check(debug_state_get(state, "dma.channel[2].madr", &view),
-        "dma channel path");
-  check(view.data && *(u32 const*)view.data == 0x1F801000, "dma channel value");
-  check(debug_state_get(state, "dma.control", &view), "dma control path");
-  check(view.data && *(u32 const*)view.data == 0x07654321, "dma control value");
-  check(debug_state_get(state, "interrupts.status", &view), "interrupt path");
-  check(view.data && *(u32 const*)view.data == 0x00000401, "interrupt value");
-
-  check(debug_state_get(state, "spu.regs[4]", &view), "spu regs path");
-  check(view.data && *(u16 const*)view.data == 0xABCD, "spu regs value");
-  check(debug_state_get(state, "spu.voice[3].pitch_reg", &view),
-        "spu voice path");
-  check(view.data && *(u16 const*)view.data == 0x1234, "spu voice value");
-  check(debug_state_get(state, "spu.voice[3].sweep_left.step", &view),
-        "spu sweep path");
-  check(view.data && *(s32 const*)view.data == -3, "spu sweep value");
-  check(debug_state_get(state, "spu.control", &view), "spu control path");
-  check(view.data && *(u16 const*)view.data == 0xC000, "spu control value");
-
-  check(debug_state_get(state, "cdrom.bank", &view), "cdrom bank path");
-  check(view.data && *view.data == 2, "cdrom bank value");
-  check(debug_state_get(state, "cdrom.pending[0].cause", &view),
-        "cdrom pending path");
-  check(view.data && *view.data == 5, "cdrom pending value");
-  check(debug_state_get(state, "cdrom.param[3]", &view), "cdrom param path");
-  check(view.data && *view.data == 0x77, "cdrom param value");
-
-  check(debug_state_get(state, "mdec.quant_y[5]", &view), "mdec quant path");
-  check(view.data && *(u16 const*)view.data == 0x4321, "mdec quant value");
-  check(debug_state_get(state, "mdec.depth", &view), "mdec depth path");
-  check(view.data && *view.data == 2, "mdec depth value");
-
-  check(debug_state_get(state, "sio0.mode", &view), "sio0 mode path");
-  check(view.data && *(u16 const*)view.data == 0x1234, "sio0 mode value");
-  check(debug_state_get(state, "sio0.port[0].pad.state.buttons", &view),
-        "pad path");
-  check(view.data && *(u16 const*)view.data == 0xFFFE, "pad value");
-  check(debug_state_get(state, "sio0.port[0].card.flag", &view),
-        "card flag path");
-  check(view.data && *view.data == 0x08, "card flag value");
-  check(debug_state_get(state, "sio0.port[0].card.buffer[3]", &view),
-        "card buffer path");
-  check(view.data && *view.data == 0x5A, "card buffer value");
-
-  check(debug_state_get(state, "disc.track_count", &view),
-        "disc track count path");
-  check(view.data && *(iz const*)view.data == 2, "disc track count value");
-  check(debug_state_get(state, "disc.tracks[1].start_lba", &view),
-        "disc track path");
-  check(view.data && *(u32 const*)view.data == 0x1234, "disc track value");
-  check(debug_state_get(state, "disc.tracks[1].mode", &view), "disc mode path");
-  check(view.data && *view.data == (u8)DiscTrackMode::Mode2, "disc mode value");
-  check(debug_state_get(state, "disc.title[0]", &view), "disc title path");
-  check(view.data && *(char const*)view.data == 'X', "disc title value");
-
-  check(debug_state_get(state, "gte.v[1].x", &view), "gte vertex path");
-  check(view.data && *(s16 const*)view.data == 0x1234, "gte vertex value");
-  check(debug_state_get(state, "gte.rgb[2].c[1]", &view), "gte rgb path");
-  check(view.data && *view.data == 0xAB, "gte rgb value");
-  check(debug_state_get(state, "gte.flag", &view), "gte flag path");
-  check(view.data && *(u32 const*)view.data == 0x40000000, "gte flag value");
+  struct MirrorCheck {
+    char const* path;
+    u32 expected;
+    u8 size;
+  };
+  static constexpr MirrorCheck MIRROR_CHECKS[] = {
+      {"cpu.gpr[4]", 0xDEADBEEFu, 4},
+      {"cpu.pending_load.reg", 7, 4},
+      {"bus.ram_mirror_size", 0x200000u, 4},
+      {"bus.bios_mirror_enabled", 1, 1},
+      {"cache.block_count", 77, 4},
+      {"cache.enabled", 1, 1},
+      {"machine.device_cycles", 99, 4},
+      {"machine.io_regs[96]", 0x5A, 1},
+      {"gpu.status", 0x14802000u, 4},
+      {"gpu.draw_area_left", (u32)-5, 4},
+      {"gpu.gp0_params[2]", 0x12345678u, 4},
+      {"timers.channel[0].counter", 0x1234, 2},
+      {"timers.channel[0].mode", 0x0045, 2},
+      {"dma.channel[2].madr", 0x1F801000u, 4},
+      {"dma.control", 0x07654321u, 4},
+      {"interrupts.status", 0x00000401u, 4},
+      {"spu.regs[4]", 0xABCD, 2},
+      {"spu.voice[3].pitch_reg", 0x1234, 2},
+      {"spu.voice[3].sweep_left.step", (u32)-3, 4},
+      {"spu.control", 0xC000, 2},
+      {"cdrom.bank", 2, 1},
+      {"cdrom.pending[0].cause", 5, 1},
+      {"cdrom.param[3]", 0x77, 1},
+      {"mdec.quant_y[5]", 0x4321, 2},
+      {"mdec.depth", 2, 1},
+      {"sio0.mode", 0x1234, 2},
+      {"sio0.port[0].pad.state.buttons", 0xFFFE, 2},
+      {"sio0.port[0].card.flag", 0x08, 1},
+      {"sio0.port[0].card.buffer[3]", 0x5A, 1},
+      {"disc.track_count", 2, 8},
+      {"disc.tracks[1].start_lba", 0x1234, 4},
+      {"disc.tracks[1].mode", (u8)DiscTrackMode::Mode2, 1},
+      {"disc.title[0]", 'X', 1},
+      {"gte.v[1].x", 0x1234, 2},
+      {"gte.rgb[2].c[1]", 0xAB, 1},
+      {"gte.flag", 0x40000000u, 4},
+  };
+  for (MirrorCheck const& item : MIRROR_CHECKS) {
+    DebugFieldView view = {};
+    check(debug_state_get(state, str_from_cstr(item.path), &view), item.path);
+    check(view.data != nullptr && view.size == item.size, item.path);
+    u32 actual = 0;
+    mem_copy(&actual, view.data, item.size < 4 ? item.size : 4);
+    check(actual == item.expected, item.path);
+  }
 
   u64 pointer_value = ~(u64)0;
   check(debug_state_read(state, DebugSubsystem::Bus, offsetof(Bus, ram),

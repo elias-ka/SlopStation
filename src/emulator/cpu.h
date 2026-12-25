@@ -213,6 +213,3 @@ u32 cpu_jit_step_op(Cpu* cpu, Bus* bus, CachedBlock const* block, u32 index);
 // Recomputes the cached block-entry interrupt predicate after a device handler
 // changes the live interrupt line outside the normal scheduler service pass.
 void cpu_refresh_irq_pending(Cpu* cpu);
-// Executes a COP2 command for the JIT. Returns false when CU2 is disabled and
-// an exception was taken.
-bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc);

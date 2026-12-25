@@ -1343,18 +1343,6 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
   return cpu_finish_step(cpu);
 }
 
-bool cpu_jit_gte(Cpu* cpu, u32 command, u32 pc) {
-  DCHECK(cpu);
-  if (!cop_enabled(cpu, 2)) {
-    cpu->current_pc = pc;
-    take_exception(cpu, EXC_CPU, 0, 2);
-    return false;
-  }
-  gte_execute(&cpu->gte, command);
-  cpu->cycles_total += gte_command_cycles(command);
-  return true;
-}
-
 // Hot architectural state for the specialized block runner. The general
 // registers stay in Cpu; these fields are the per-op bookkeeping that would
 // otherwise round-trip through memory for every instruction.

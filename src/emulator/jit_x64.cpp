@@ -69,9 +69,6 @@ inline constexpr u32 JIT_INITIAL_SITES = 1024;
 inline constexpr u32 JIT_INITIAL_SLOW_PCS = 64;
 inline constexpr u32 JIT_JMP_REL32_SIZE = 5;
 inline constexpr u8 JIT_JMP_REL32_OPCODE = 0xE9;
-inline constexpr u32 JIT_PATCH_SLOT_SIZE = JIT_JMP_REL32_SIZE;
-static_assert(JIT_PATCH_SLOT_SIZE == JIT_JMP_REL32_SIZE,
-              "patch slot must hold a rel32 jump");
 inline constexpr u32 JIT_GUEST_GPR_COUNT = 32;
 inline constexpr u32 JIT_MAX_SITE_COUNT = 0x1FFFu;
 inline constexpr u32 JIT_RAS_PC_SHIFT = 2;    // sizeof(u32) == 4
@@ -662,7 +659,6 @@ struct JitEmitState {
   u32 cold_count;
   u32 side_exit_count;
   u32 chain_offset;
-  u32 return_offset;
 };
 
 static bool op_is_control(BlockOp id) {
@@ -771,7 +767,7 @@ static void emit_slow_memory_stub(JitEncoder& a, JitStub const& stub,
 
 static u32 emit_patch_slot(JitEncoder& a) {
   u32 offset = (u32)a.offset();
-  for (u32 i = 0; i < JIT_PATCH_SLOT_SIZE; i++) {
+  for (u32 i = 0; i < JIT_JMP_REL32_SIZE; i++) {
     a.nop();
   }
   return offset;
@@ -1324,65 +1320,6 @@ static bool block_op_is_memory(BlockOp id) {
   }
 }
 
-static void emit_gte_call(JitEncoder& a, u32 command, u32 pc) {
-  a.mov(x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)), JIT_CYCLES_REG);
-#if defined(_WIN32)
-  a.mov(x86::r8d, asmjit::imm(pc));
-  a.mov(x86::edx, asmjit::imm(command));
-  a.mov(x86::rcx, x86::rbx);
-#else
-  a.mov(x86::edx, asmjit::imm(pc));
-  a.mov(x86::esi, asmjit::imm(command));
-  a.mov(x86::rdi, x86::rbx);
-#endif
-  a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)&cpu_jit_gte));
-  a.call(x86::rax);
-  a.mov(JIT_CYCLES_REG, x86::qword_ptr(x86::rbx, offsetof(Cpu, cycles_total)));
-}
-
-static bool block_op_uses_gpr_cache(BlockOp id) {
-  switch (id) {
-  case BlockOp::Nop:
-  case BlockOp::Sll:
-  case BlockOp::Srl:
-  case BlockOp::Sra:
-  case BlockOp::Sllv:
-  case BlockOp::Srlv:
-  case BlockOp::Srav:
-  case BlockOp::Addu:
-  case BlockOp::Subu:
-  case BlockOp::Add:
-  case BlockOp::Sub:
-  case BlockOp::Addi:
-  case BlockOp::Addiu:
-  case BlockOp::And:
-  case BlockOp::Or:
-  case BlockOp::Xor:
-  case BlockOp::Nor:
-  case BlockOp::Slt:
-  case BlockOp::Sltu:
-  case BlockOp::Mult:
-  case BlockOp::Multu:
-  case BlockOp::Div:
-  case BlockOp::Divu:
-  case BlockOp::Mfhi:
-  case BlockOp::Mthi:
-  case BlockOp::Mflo:
-  case BlockOp::Mtlo:
-  case BlockOp::Slti:
-  case BlockOp::Sltiu:
-  case BlockOp::Andi:
-  case BlockOp::Ori:
-  case BlockOp::Xori:
-  case BlockOp::Lui:
-  case BlockOp::Cop0:
-  case BlockOp::Cop2:
-    return true;
-  default:
-    return false;
-  }
-}
-
 static asmjit::Label emit_cold_exit(JitEncoder& a, CachedOp const* op, u32 pc,
                                     u32 index, JitEmitState* emit) {
   DCHECK(emit->cold_count < (u32)countof(emit->cold_exits));
@@ -1469,9 +1406,6 @@ static void emit_gte_write_irgb_component(JitEncoder& a, u32 ir_offset,
 
 static void emit_gte_write_data(JitEncoder& a, u32 reg) {
   GteRegAccess const* access = gte_data_access(reg);
-  if (access == nullptr) {
-    return;
-  }
   switch (access->write) {
   case GteRegWrite::None:
     break;
@@ -1526,16 +1460,11 @@ static void emit_gte_write_data(JitEncoder& a, u32 reg) {
     a.mov(gte_dword((u32)offsetof(Gte, lzcr)), x86::edx);
     break;
   }
-  case GteRegWrite::Flag:
-    break;
   }
 }
 
 static void emit_gte_write_control(JitEncoder& a, u32 reg) {
   GteRegAccess const* access = gte_control_access(32u + reg);
-  if (access == nullptr) {
-    return;
-  }
   if (access->write == GteRegWrite::Flag) {
     a.and_(x86::eax, asmjit::imm(GTE_FLAG_WRITABLE_MASK));
     a.mov(gte_dword(access->offset), x86::eax);
@@ -1562,7 +1491,7 @@ static void emit_gte_irgb_component(JitEncoder& a, u32 ir_offset) {
 
 static void emit_gte_read_data(JitEncoder& a, u32 reg) {
   GteRegAccess const* access = gte_data_access(reg);
-  if (access == nullptr || access->read == GteRegRead::None) {
+  if (access->read == GteRegRead::None) {
     a.xor_(x86::eax, x86::eax);
     return;
   }
@@ -1584,7 +1513,7 @@ static void emit_gte_read_data(JitEncoder& a, u32 reg) {
 
 static void emit_gte_read_control(JitEncoder& a, u32 reg) {
   GteRegAccess const* access = gte_control_access(32u + reg);
-  if (access == nullptr || access->read == GteRegRead::None) {
+  if (access->read == GteRegRead::None) {
     a.xor_(x86::eax, x86::eax);
     return;
   }
@@ -1671,9 +1600,6 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
   if (block_op_is_memory(id)) {
     emit_memory(a, bus, op, pc, epilogue, emit, patch, slow_pc, index);
     return;
-  }
-  if (!block_op_uses_gpr_cache(id) && !op_is_control(id)) {
-    cache_flush(a, &emit->cache);
   }
 
   bool const delay_slot = (op->flags & BLOCK_OP_DELAY_SLOT) != 0;
@@ -1793,7 +1719,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
         }
       }
     } else {
-      // RFE: current -> previous, previous -> old, old cleared.
+      // RFE: SR bits 4-5 move to 2-3 and bits 2-3 move to 0-1.
       a.mov(x86::eax, cop0_dword(COP0_SR));
       a.mov(x86::ecx, x86::eax);
       a.and_(x86::eax, asmjit::imm(~COP0_SR_MODE_MASK));
@@ -2079,10 +2005,6 @@ void emit_helper_call(JitEncoder& a, u32 index, JitRegCache* cache) {
 }
 
 static u32 block_call_return_pc(CachedBlock const* block) {
-  if (block == nullptr || (block->flags & BLOCK_FLAG_ENDS_CALL) == 0 ||
-      block->slot_index == BLOCK_NO_SLOT || block->slot_index == 0) {
-    return 0;
-  }
   return block->pc + 4u * (u32)(block->slot_index - 1u) + 8u;
 }
 
@@ -2449,7 +2371,6 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   emit->cold_count = 0;
   emit->side_exit_count = 0;
   emit->chain_offset = 0;
-  emit->return_offset = 0;
   emit->total_ops = block->count;
   emit->block_tail = a.new_label();
   u32 future = 0;
@@ -2531,16 +2452,9 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
         a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
               asmjit::imm(pc + 4));
       }
-      if ((BlockOp)op->id == BlockOp::Cop2 && op->rs >= COP2_RS_CMD) {
-        cache_flush(a, &emit->cache);
-        emit_gte_call(a, op->aux, pc);
-        a.test(x86::al, x86::al);
-        a.jz(return_block);
-      } else {
-        emit_helper_call(a, i, &emit->cache);
-        a.test(x86::al, x86::al);
-        a.jnz(return_block);
-      }
+      emit_helper_call(a, i, &emit->cache);
+      a.test(x86::al, x86::al);
+      a.jnz(return_block);
     }
 
     if ((op->flags & BLOCK_OP_SIDE_EXIT) != 0) {
@@ -2567,7 +2481,6 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   // dispatch publishes next_pc/current_pc/delay state on cold exits and the
   // successor chain entry initializes next_pc after a successful hot jump.
   bool const has_control = block->slot_index != BLOCK_NO_SLOT;
-  bool const last_is_slot = (u32)block->slot_index + 1u == (u32)block->count;
   bool const last_inlined = emit->inlined[block->count - 1];
   u32 const next_pc_value = block->pc + 4u * (u32)block->count;
   if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
@@ -2575,7 +2488,7 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
           asmjit::imm(0));
     a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, current_pc)),
           asmjit::imm(block->pc + 4 * (u32)(block->count - 1)));
-    if (has_control && last_is_slot && !last_inlined) {
+    if (has_control && !last_inlined) {
       // The helper advanced pc/next_pc itself.
     } else if (has_control) {
       a.mov(x86::eax, x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)));
@@ -2588,10 +2501,8 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
       a.mov(x86::dword_ptr(x86::rbx, offsetof(Cpu, next_pc)),
             asmjit::imm(next_pc_value + 4));
     }
-    if (!op_is_control((BlockOp)ops[block->count - 1].id)) {
-      a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
-    }
-  } else if (has_control && last_is_slot && !last_inlined) {
+    a.mov(x86::byte_ptr(x86::rbx, offsetof(Cpu, delay_next)), asmjit::imm(0));
+  } else if (has_control && !last_inlined) {
     // A helper delay slot already left the branch target in `pc`.
   } else if (has_control) {
     // The inlined branch left its target in `next_pc`.
@@ -2626,7 +2537,6 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   a.jmp(x86::rax);
 
   a.bind(return_block);
-  emit->return_offset = (u32)a.offset();
   a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)shared->return_entry));
   a.jmp(x86::rax);
 
@@ -2717,15 +2627,12 @@ static JitCallsite* find_callsite(JitContext* jit, u8* host_pc,
 static u8* patch_callsite(JitContext* jit, JitSpan* span, JitCallsite* site,
                           u32 stub_offset) {
   u8* slot = span->rw + site->slot_offset;
-  if (slot == nullptr) {
-    return nullptr;
-  }
   if (slot[0] == JIT_JMP_REL32_OPCODE) {
     return span->rx + site->slot_offset;
   }
   u8* stub = span->rx + stub_offset;
   int32_t rel =
-      (int32_t)(stub - (span->rx + site->slot_offset + JIT_PATCH_SLOT_SIZE));
+      (int32_t)(stub - (span->rx + site->slot_offset + JIT_JMP_REL32_SIZE));
   slot[0] = JIT_JMP_REL32_OPCODE;
   slot[1] = (u8)rel;
   slot[2] = (u8)((u32)rel >> 8);

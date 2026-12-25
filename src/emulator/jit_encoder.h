@@ -24,7 +24,6 @@ public:
   // x86 condition codes used by jcc/setcc/cmovcc.
   enum : u8 {
     CC_O = 0,
-    CC_NO = 1,
     CC_B = 2,
     CC_AE = 3,
     CC_E = 4,
@@ -89,7 +88,6 @@ public:
     }
   }
 
-  bool failed() const { return failed_; }
   u8 const* data() const { return buffer; }
   u32 code_size() const { return size_; }
   size_t offset() const { return size_; }
@@ -374,7 +372,6 @@ public:
     emit_mem_rm((u8)dst.id(), me);
   }
 
-  void movsx(Gp dst, Gp src) { shift_ext(dst, src, true); }
   void movsx(Gp dst, Mem src) { shift_ext(dst, src, true); }
   void movzx(Gp dst, Gp src) { shift_ext(dst, src, false); }
   void movzx(Gp dst, Mem src) { shift_ext(dst, src, false); }
@@ -577,17 +574,12 @@ public:
   void jne(asmjit::Label l) { jcc(CC_NE, l); }
   void jz(asmjit::Label l) { je(l); }
   void jnz(asmjit::Label l) { jne(l); }
-  void jb(asmjit::Label l) { jcc(CC_B, l); }
   void jae(asmjit::Label l) { jcc(CC_AE, l); }
   void jbe(asmjit::Label l) { jcc(CC_BE, l); }
   void jo(asmjit::Label l) { jcc(CC_O, l); }
-  void jno(asmjit::Label l) { jcc(CC_NO, l); }
   void js(asmjit::Label l) { jcc(CC_S, l); }
-  void jns(asmjit::Label l) { jcc(CC_NS, l); }
-  void jl(asmjit::Label l) { jcc(CC_L, l); }
   void jge(asmjit::Label l) { jcc(CC_GE, l); }
   void jle(asmjit::Label l) { jcc(CC_LE, l); }
-  void jg(asmjit::Label l) { jcc(CC_G, l); }
 
   void add_fixup(u32 disp, asmjit::Label label) {
     if (fixup_count_ >= MAX_FIXUPS) {
@@ -626,7 +618,6 @@ public:
   void cmova(Gp dst, Gp src) { cmovcc(CC_A, dst, src); }
   void cmovbe(Gp dst, Gp src) { cmovcc(CC_BE, dst, src); }
   void cmovz(Gp dst, Gp src) { cmove(dst, src); }
-  void cmovl(Gp dst, Gp src) { cmovcc(CC_L, dst, src); }
   void cmovle(Gp dst, Gp src) { cmovcc(CC_LE, dst, src); }
   void cmovg(Gp dst, Gp src) { cmovcc(CC_G, dst, src); }
 };

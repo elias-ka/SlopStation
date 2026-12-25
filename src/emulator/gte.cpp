@@ -1091,8 +1091,6 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
       gte->lzcr = (s32)std::countl_zero(value);
     }
     break;
-  case GteRegWrite::Flag:
-    break;
   }
 }
 

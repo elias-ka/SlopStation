@@ -12,8 +12,6 @@
 // ps1_docs/gpu/render-polygon-commands.md
 // ps1_docs/gpu/render-rectangle-commands.md
 // ps1_docs/gpu/render-line-commands.md
-static constexpr u8 GP0_LENGTH_STREAM = 0xFF;
-
 // Opcode flag bits shared by polygon, line, and rectangle commands.
 static constexpr u8 GP0_FLAG_RAW = 0x01;      // TGE
 static constexpr u8 GP0_FLAG_SEMI = 0x02;     // ABE
@@ -109,9 +107,6 @@ static constexpr u8 gp0_length_for_opcode(u8 opcode) {
     return (u8)(verts * (1 + textured + gouraud) - gouraud);
   }
   if (code == 2) {
-    if (opcode & GP0_FLAG_QUAD) {
-      return GP0_LENGTH_STREAM; // polyline
-    }
     return (opcode & GP0_FLAG_GOURAUD) ? 3 : 2;
   }
   if (code == 3) {
@@ -394,9 +389,6 @@ static inline u32 gpu_vblank_end_line(Gpu const* gpu) {
 // VBlank wraps across the field boundary.
 // ps1_docs/gpu/display-control-commands-gp1.md
 static bool gpu_in_vblank_at(Gpu const* gpu, u32 scanline) {
-  if (gpu->field_lines == 0) {
-    return false;
-  }
   u32 y1 = gpu->display_v_start;
   u32 y2 = gpu_vblank_end_line(gpu);
   if (y1 < y2) {
@@ -504,8 +496,7 @@ static void vram_put_transfer(Gpu* gpu, u32 x, u32 y, u16 color) {
   vram_put_index(gpu, index, color);
 }
 
-// Unmasked transfer writers. The command path selects one of these once per
-// word so the common upload loop does not test the tag pointer per halfword.
+// Unmasked transfer writers: plain skips tag bookkeeping, tagged records it.
 static inline void vram_put_transfer_plain(Gpu* gpu, u32 x, u32 y, u16 color) {
   gpu->vram[vram_index(x, y)] = color;
 }
@@ -713,9 +704,6 @@ static void copy_word(Gpu* gpu, u32 word) {
     copy_fast_word(gpu, word);
     return;
   }
-  if (!gpu->copy_active) {
-    return;
-  }
 
   bool const unmasked = !gpu->mask_check && !gpu->mask_set;
   if (copy_word_pair(gpu, word, unmasked)) {
@@ -917,7 +905,7 @@ static RasterState const* gpu_current_raster_state(Gpu* gpu) {
 // Logs one GP0 command and assigns it the ordinal that per-pixel tags store.
 // Called before the command is decoded, so the rasterizer tags its pixels with
 // the ordinal of the command they came from.
-// 5.1: trace format is "field ordinal opcode params...".
+// Trace format is "field ordinal opcode params...".
 static void trace_command(Gpu* gpu, u8 opcode, u32 const* params, iz count) {
   if (!gpu->trace_file || gpu->field_index != gpu->trace_field) {
     return;
@@ -1177,8 +1165,6 @@ static void gp0_finalize(Gpu* gpu) {
   case 7:
     apply_draw_state(gpu, opcode);
     break;
-  default:
-    break;
   }
 }
 
@@ -1406,8 +1392,6 @@ static void gp1_write_command(Gpu* gpu, u32 command, u32 param) {
     // The upper-VRAM bit is accepted; the 1 MB model does not change.
     gpu->vram_upper_enable = (param & 1) != 0;
     break;
-  default:
-    break;
   }
 }
 
@@ -1521,9 +1505,6 @@ static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
   }
   if (run > remaining_words) {
     run = remaining_words;
-  }
-  if (run == 0) {
-    return false;
   }
 
   iz const index = vram_index(px, py);
@@ -1639,9 +1620,6 @@ static u32 gpu_cycles_to_scanlines(Gpu const* gpu, u32 crossings) {
     return 0;
   }
   u64 const total = (u64)crossings * half_cycles;
-  if (gpu->line_accumulator >= total) {
-    return 0;
-  }
   u64 const remaining = total - gpu->line_accumulator;
   u64 const cycles = (remaining + 1u) / 2u;
   return cycles > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)cycles;
@@ -1652,30 +1630,15 @@ u32 gpu_next_scanline_cycles(Gpu const* gpu) {
   return gpu_cycles_to_scanlines(gpu, 1);
 }
 
-// Current scanline reduced into the active field. Callers guard field_lines.
-static inline u32 gpu_scanline_in_field(Gpu const* gpu) {
-  u32 scanline = gpu->scanline;
-  if (scanline >= gpu->field_lines) {
-    scanline %= gpu->field_lines;
-  }
-  return scanline;
-}
-
 u32 gpu_next_field_cycles(Gpu const* gpu) {
   DCHECK(gpu);
-  if (gpu->field_lines == 0) {
-    return 0;
-  }
-  u32 const scanline = gpu_scanline_in_field(gpu);
+  u32 const scanline = gpu->scanline;
   return gpu_cycles_to_scanlines(gpu, gpu->field_lines - scanline);
 }
 
 static u32 gpu_next_vblank_cycles(Gpu const* gpu) {
   DCHECK(gpu);
-  if (gpu->field_lines == 0) {
-    return 0;
-  }
-  u32 const scanline = gpu_scanline_in_field(gpu);
+  u32 const scanline = gpu->scanline;
   u32 const crossings_to_wrap = gpu->field_lines - scanline;
 
   // VBlank is outside the active display range, so a false->true VBlank edge

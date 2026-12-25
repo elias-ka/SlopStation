@@ -45,9 +45,7 @@ constexpr u32 GTE_FLAG_MAC0_POS = 0x00010000u;
 constexpr u32 GTE_FLAG_MAC0_NEG = 0x00008000u;
 constexpr u32 GTE_FLAG_SXY1 = 0x00004000u;
 constexpr u32 GTE_FLAG_IR0 = 0x00001000u;
-constexpr u32 GTE_FLAG_ERROR = 0x80000000u;
-constexpr u32 GTE_FLAG_WRITABLE = 0x7FFFF000u;
-constexpr u32 GTE_FLAG_ERROR_SOURCES = 0x7F87E000u;
+
 constexpr s64 GTE_MAC_MAX = 0x7FFFFFFFFFFll;
 constexpr s64 GTE_MAC_MIN = -0x80000000000ll;
 constexpr s64 GTE_MAC0_MAX = 0x7FFFFFFFll;
@@ -1100,8 +1098,8 @@ u32 gte_read_control(Gte* gte, u32 reg) {
     return 0;
   }
   if (access->read == GteRegRead::Flag) {
-    u32 flag = gte->flag & GTE_FLAG_WRITABLE;
-    if ((gte->flag & GTE_FLAG_ERROR_SOURCES) != 0) {
+    u32 flag = gte->flag & GTE_FLAG_WRITABLE_MASK;
+    if ((gte->flag & GTE_FLAG_ERROR_SOURCES_MASK) != 0) {
       flag |= GTE_FLAG_ERROR;
     }
     return flag;
@@ -1115,7 +1113,7 @@ void gte_write_control(Gte* gte, u32 reg, u32 value) {
     return;
   }
   if (access->write == GteRegWrite::Flag) {
-    gte->flag = value & GTE_FLAG_WRITABLE;
+    gte->flag = value & GTE_FLAG_WRITABLE_MASK;
     return;
   }
   gte_write_stored(gte, access, value);

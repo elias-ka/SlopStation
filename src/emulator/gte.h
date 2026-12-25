@@ -5,6 +5,12 @@
 
 // Geometry Transformation Engine (COP2). Register layout and command
 // semantics: ps1_docs/cpu/gte/geometrytransformationenginegte.md.
+
+// FLAG register masks shared by the interpreter and JIT register accessors.
+// ps1_docs/cpu/gte/geometrytransformationenginegte.md, GTE Saturation.
+inline constexpr u32 GTE_FLAG_WRITABLE_MASK = 0x7FFFF000u;
+inline constexpr u32 GTE_FLAG_ERROR_SOURCES_MASK = 0x7F87E000u;
+inline constexpr u32 GTE_FLAG_ERROR = 0x80000000u;
 struct GteVertex {
   s16 x;
   s16 y;

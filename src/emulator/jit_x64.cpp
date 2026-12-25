@@ -1342,9 +1342,6 @@ constexpr u32 GTE_IR_COMPONENT_MAX = 0x1Fu;
 constexpr u32 GTE_IR_FRACTION_BITS = 7;
 constexpr u32 GTE_IRGB_GREEN_SHIFT = 5;
 constexpr u32 GTE_IRGB_BLUE_SHIFT = 10;
-constexpr u32 GTE_FLAG_WRITABLE_MASK = 0x7FFFF000u;
-constexpr u32 GTE_FLAG_STICKY_MASK = 0x7F87E000u;
-constexpr u32 GTE_FLAG_ERROR_BIT = 0x80000000u;
 constexpr u32 GTE_LZCR_BITS = 32;
 constexpr u32 GTE_LZCR_BIT_INDEX = 31;
 
@@ -1521,11 +1518,11 @@ static void emit_gte_read_control(JitEncoder& a, u32 reg) {
     a.mov(x86::eax, gte_dword(access->offset));
     a.mov(x86::ecx, x86::eax);
     a.and_(x86::eax, asmjit::imm(GTE_FLAG_WRITABLE_MASK));
-    a.and_(x86::ecx, asmjit::imm(GTE_FLAG_STICKY_MASK));
+    a.and_(x86::ecx, asmjit::imm(GTE_FLAG_ERROR_SOURCES_MASK));
     asmjit::Label done = a.new_label();
     a.test(x86::ecx, x86::ecx);
     a.jz(done);
-    a.or_(x86::eax, asmjit::imm(GTE_FLAG_ERROR_BIT));
+    a.or_(x86::eax, asmjit::imm(GTE_FLAG_ERROR));
     a.bind(done);
     return;
   }

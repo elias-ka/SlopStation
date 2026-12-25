@@ -21,6 +21,22 @@ static u32 jit_executed_op_count(CachedBlock const* block, Cpu const* cpu) {
   return block->count;
 }
 
+// Compares a compiled block's architectural result and cycles with the block
+// interpreter over the op prefix the JIT actually executed (slow/faulting
+// accesses end a compiled block early).
+static void check_jit_matches_block_prefix(Machine* machine, CachedBlock* block,
+                                           Cpu const* jit_cpu, u32 jit_cycles,
+                                           u32 pc, char const* label) {
+  CachedBlock partial = *block;
+  partial.count = (u8)jit_executed_op_count(block, jit_cpu);
+  reset_cpu_for_program(machine, pc);
+  machine->bus.fault = false;
+  machine->bus.immediate = false;
+  u32 ref_cycles = cpu_run_block(&machine->cpu, &machine->bus, &partial);
+  check_cpu_same(jit_cpu, &machine->cpu, label);
+  check(jit_cycles == ref_cycles, label);
+}
+
 static void check_jit_block(Machine* machine, CachedBlock* block, u32 pc,
                             char const* label) {
   CodeCache* cache = &machine->cache;
@@ -29,7 +45,10 @@ static void check_jit_block(Machine* machine, CachedBlock* block, u32 pc,
   }
   check(cache->jit != nullptr, label);
 
-  void* entry = cache->jit->compile(cache->jit->ctx, &machine->bus, block);
+  if (block->jit_entry == nullptr) {
+    check(code_cache_compile_jit(cache, &machine->bus, block), label);
+  }
+  void* entry = block->jit_entry;
   check(entry != nullptr, label);
 
   reset_cpu_for_program(machine, pc);
@@ -42,16 +61,8 @@ static void check_jit_block(Machine* machine, CachedBlock* block, u32 pc,
     cache->jit->unbind(cache->jit->ctx);
   }
   Cpu jit_cpu = machine->cpu;
-
-  // A slow or faulting access ends the compiled block. Compare against the
-  // interpreter over the same op prefix.
-  CachedBlock partial = *block;
-  partial.count = (u8)jit_executed_op_count(block, &jit_cpu);
-
-  reset_cpu_for_program(machine, pc);
-  u32 block_cycles = cpu_run_block(&machine->cpu, &machine->bus, &partial);
-  check_cpu_same(&jit_cpu, &machine->cpu, label);
-  check(jit_cycles == block_cycles, label);
+  check_jit_matches_block_prefix(machine, block, &jit_cpu, jit_cycles, pc,
+                                 label);
 }
 
 void test_jit_branch_differential() {
@@ -522,19 +533,6 @@ static void run_jit_entry_once(Machine* machine, void* entry, u32 pc,
   }
 }
 
-static void check_jit_matches_block_prefix(Machine* machine, CachedBlock* block,
-                                           Cpu const* jit_cpu, u32 jit_cycles,
-                                           u32 pc, char const* label) {
-  CachedBlock partial = *block;
-  partial.count = (u8)jit_executed_op_count(block, jit_cpu);
-  reset_cpu_for_program(machine, pc);
-  machine->bus.fault = false;
-  machine->bus.immediate = false;
-  u32 ref_cycles = cpu_run_block(&machine->cpu, &machine->bus, &partial);
-  check_cpu_same(jit_cpu, &machine->cpu, label);
-  check(jit_cycles == ref_cycles, label);
-}
-
 void test_jit_fastmem_faults() {
   Arena* arena = arena_create(64 << 20);
   u32 bios_word = 0xDEADBEEFu;
@@ -912,15 +910,8 @@ void test_jit_fastmem_single_step(bool fastmem) {
 
   // The JIT stops at the first access that cannot take the direct path. Run
   // the block interpreter over the same op prefix and compare.
-  CachedBlock partial = *block;
-  partial.count = (u8)jit_executed_op_count(block, &jit_cpu);
-  reset_cpu_for_program(machine, pc);
-  bus->fault = false;
-  u32 block_cycles = cpu_run_block(&machine->cpu, bus, &partial);
-  check_cpu_same(&jit_cpu, &machine->cpu,
-                 "fastmem JIT matches the block runner");
-  check_mode(jit_cycles == block_cycles, fastmem,
-             "fastmem JIT cycles match the block runner");
+  check_jit_matches_block_prefix(machine, block, &jit_cpu, jit_cycles, pc,
+                                 "fastmem JIT matches the block runner");
 
   machine_destroy(machine);
   arena_destroy(arena);

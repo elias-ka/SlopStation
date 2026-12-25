@@ -12,9 +12,12 @@ struct SessionConfig {
   HostFrontend host{};
 
   // Empty when no PS-EXE is sideloaded. `sideload_pending` means the BIOS
-  // must boot to the hook before the image is loaded.
+  // must boot to the hook before the image is loaded. When non-null,
+  // `sideload_pending_out` receives false as soon as the hook applies the
+  // sideload so a later resume does not arm it again.
   Str exe_data;
   bool sideload_pending = false;
+  bool* sideload_pending_out = nullptr;
 
   bool precise = false;
   bool break_at_entry = false;

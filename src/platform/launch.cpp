@@ -240,6 +240,7 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
     // A supplied BIOS boots first so the program starts with a kernel; the
     // EXE is loaded when the boot reaches the sideload hook.
     launch->sideload_pending = bios_data.len > 0;
+    launch->sideload_boot = launch->sideload_pending;
     if (launch->sideload_pending) {
       LOG_INFO(Host, "EXE {} sideloads after BIOS boot", options.exe);
     } else {

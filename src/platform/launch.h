@@ -31,6 +31,9 @@ struct Launch {
   Str exe_data;
   Str title;
   bool sideload_pending = false;
+  // True when this launch boots the BIOS before sideloading the EXE, so a
+  // reset can re-arm the sideload while a resume must not.
+  bool sideload_boot = false;
 
   // First failure message, owned by `persistent`. Empty on success. The
   // windowed shell shows it; the CLI has already printed it to stderr.

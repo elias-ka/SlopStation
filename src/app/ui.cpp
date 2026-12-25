@@ -115,7 +115,11 @@ void ui_load_fonts(Arena* arena, f32 scale) {
   }
 }
 
-Ui* ui_create(Arena* arena) { return push_struct(arena, Ui); }
+Ui* ui_create(Arena* arena) {
+  Ui* ui = push_struct(arena, Ui);
+  ui->window_size_current = -1;
+  return ui;
+}
 
 void ui_destroy(Ui*) {}
 

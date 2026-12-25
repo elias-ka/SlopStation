@@ -53,6 +53,7 @@ struct App {
   Ui* ui = nullptr;
   Options options{};
   Options saved_options{}; // what slopstation.ini holds, without argv overrides
+  Options options_before{}; // options snapshot before the last UI frame
   int exit_code{};
 
   Launch launch{};
@@ -76,6 +77,7 @@ struct App {
   bool quit{};
   bool audio_stats{};
   u64 emulation_start{};
+  u64 emulation_wall_ns{};
 };
 
 static void app_status(App* app, Str message) {
@@ -107,7 +109,15 @@ static u64 app_now_ns(void*) { return frontend_now_ns(); }
 static void app_pace(void*, u64 deadline_ns) { frontend_pace(deadline_ns); }
 
 static u32 app_audio_wanted(void* ctx) {
-  return frontend_audio_wanted(((App*)ctx)->frontend);
+  App* app = (App*)ctx;
+  // A machine booted without an audio device stays on the cycle clock even if
+  // a device is opened later; host-clock advancement is only used when the
+  // machine was started on it.
+  if (app->launch.machine &&
+      app->launch.machine->spu_clock != SpuClock::Host) {
+    return 0;
+  }
+  return frontend_audio_wanted(app->frontend);
 }
 
 static void app_after_field(void* ctx) {
@@ -124,10 +134,22 @@ static int app_worker(void* data) {
   return 0;
 }
 
+static void app_emulation_begin(App* app) {
+  app->emulation_start = frontend_now_ns();
+}
+
+static void app_emulation_pause(App* app) {
+  if (app->emulation_start != 0) {
+    app->emulation_wall_ns += frontend_now_ns() - app->emulation_start;
+    app->emulation_start = 0;
+  }
+}
+
 // Stops the worker and pauses the audio device. Used by every transition out
 // of a running session.
 static void app_stop_session(App* app) {
   frontend_stop_worker(app->frontend);
+  app_emulation_pause(app);
   frontend_audio_pause(app->frontend);
 }
 
@@ -137,6 +159,7 @@ static bool app_start_session(App* app) {
   app->session.debug = app->launch.debug;
   app->session.exe_data = app->launch.exe_data;
   app->session.sideload_pending = app->launch.sideload_pending;
+  app->session.sideload_pending_out = &app->launch.sideload_pending;
   app->session.precise = app->options.precise;
   app->session.break_at_entry = app->options.break_at_entry;
   app->session.tag_dump_path = app->options.tag_dump;
@@ -148,6 +171,7 @@ static bool app_start_session(App* app) {
     app_status(app, "could not start the emulation worker");
     return false;
   }
+  app_emulation_begin(app);
   app->state = AppState::Running;
   return true;
 }
@@ -189,13 +213,18 @@ static bool app_boot(App* app) {
   }
 
   if (!launch_prepare(options, app->launch_host, &app->launch)) {
-    return app_boot_fail(app, app->launch.error);
+    Str error = str_clone(app->arena, app->launch.error);
+    app_release_launch(app);
+    return app_boot_fail(app, error);
   }
 
   frontend_set_gpu(app->frontend, &app->launch.machine->gpu);
   frontend_set_title(app->frontend, app->launch.title);
-  machine_set_spu_clock(app->launch.machine,
-                        app->sink.queued ? SpuClock::Host : SpuClock::Cycle);
+  machine_set_spu_clock(
+      app->launch.machine,
+      frontend_audio_active(app->frontend) ? SpuClock::Host : SpuClock::Cycle);
+  app->emulation_wall_ns = 0;
+  app->emulation_start = 0;
 
   // Remember what actually booted, newest first.
   Str started = options.exe.len > 0 ? options.exe : options.cd;
@@ -232,8 +261,11 @@ static void app_reset(App* app) {
     return;
   }
   frontend_stop_worker(app->frontend);
+  app_emulation_pause(app);
   frontend_reset_pad_feedback(app->frontend);
   machine_reset(app->launch.machine);
+  app->launch.sideload_pending = app->launch.sideload_boot;
+  app->emulation_wall_ns = 0;
   if (!app_start_session(app)) {
     app->state = AppState::Paused;
   }
@@ -400,6 +432,7 @@ static void app_open_dialog(App* app, MediaKind kind) {
 static void app_apply_live_settings(App* app) {
   frontend_set_fullscreen(app->frontend, app->options.fullscreen);
   frontend_set_vsync(app->frontend, app->options.vsync);
+  frontend_set_audio_enabled(app->frontend, !app->options.no_audio);
   frontend_set_volume(app->frontend,
                       app->options.no_audio ? 0 : app->options.volume);
   frontend_set_rumble_enabled(app->frontend, app->options.rumble_enabled);
@@ -472,34 +505,43 @@ static void app_fill_controllers(App* app, UiControllers* out) {
   }
 }
 
-// Copies the settings the menus can edit into the snapshot that slopstation.ini
+// Copies the settings the menus changed into the snapshot that slopstation.ini
 // stores, so a one-off command-line flag is not written back as the new
-// default.
-static void app_sync_saved_options(App* app) {
+// default. `before` is the option snapshot taken before the UI frame.
+static void app_sync_saved_options(App* app, Options const* before) {
   Options& to = app->saved_options;
   Options const& from = app->options;
-  // `scale` is not synced: it only sizes a window on request and is not
-  // written to slopstation.ini any more. The geometry below is what persists.
-  to.window_x = from.window_x;
-  to.window_y = from.window_y;
-  to.window_width = from.window_width;
-  to.window_height = from.window_height;
-  to.window_geometry_set = from.window_geometry_set;
-  to.fullscreen = from.fullscreen;
-  to.vsync = from.vsync;
-  to.no_audio = from.no_audio;
-  to.volume = from.volume;
-  to.region = from.region;
-  to.region_set = from.region_set;
-  to.jit = from.jit;
-  to.fastmem = from.fastmem;
-  to.fast_boot = from.fast_boot;
-  to.no_cache = from.no_cache;
-  to.card0 = from.card0;
-  to.card1 = from.card1;
-  to.controller[0] = from.controller[0];
-  to.controller[1] = from.controller[1];
-  to.rumble_enabled = from.rumble_enabled;
+  if (from.fullscreen != before->fullscreen) {
+    to.fullscreen = from.fullscreen;
+  }
+  if (from.vsync != before->vsync) {
+    to.vsync = from.vsync;
+  }
+  if (from.no_audio != before->no_audio) {
+    to.no_audio = from.no_audio;
+  }
+  if (from.volume != before->volume) {
+    to.volume = from.volume;
+  }
+  if (from.region != before->region || from.region_set != before->region_set) {
+    to.region = from.region;
+    to.region_set = from.region_set;
+  }
+  if (from.jit != before->jit) {
+    to.jit = from.jit;
+  }
+  if (from.fastmem != before->fastmem) {
+    to.fastmem = from.fastmem;
+  }
+  if (from.fast_boot != before->fast_boot) {
+    to.fast_boot = from.fast_boot;
+  }
+  if (from.no_cache != before->no_cache) {
+    to.no_cache = from.no_cache;
+  }
+  if (from.rumble_enabled != before->rumble_enabled) {
+    to.rumble_enabled = from.rumble_enabled;
+  }
 }
 
 // Copies the frontend's remembered windowed placement into Options. Returns
@@ -534,8 +576,23 @@ static void app_persist_window_geometry(App* app) {
   if (!app_sync_window_geometry(app)) {
     return;
   }
-  app_sync_saved_options(app);
+  app->saved_options.window_x = app->options.window_x;
+  app->saved_options.window_y = app->options.window_y;
+  app->saved_options.window_width = app->options.window_width;
+  app->saved_options.window_height = app->options.window_height;
+  app->saved_options.window_geometry_set = app->options.window_geometry_set;
   app->settings_dirty = true;
+}
+
+static bool app_command_present(UiCommand const& command) {
+  return command.quit || command.boot || command.pause || command.resume ||
+         command.reset || command.return_to_launcher || command.open_bios ||
+         command.open_disc || command.open_exe || command.remove_bios ||
+         command.remove_disc || command.remove_exe || command.open_card0 ||
+         command.open_card1 || command.open_recent >= 0 ||
+         command.choose_local_bios >= 0 || command.settings_changed ||
+         command.window_scale_request >= 0 || command.controller_assign ||
+         command.controller_analog_request;
 }
 
 static void app_save_settings(App* app) {
@@ -555,8 +612,7 @@ static void app_save_settings(App* app) {
 static void app_apply_commands(App* app) {
   UiCommand command = app->commands;
   app->commands = {};
-  UiCommand empty = {};
-  bool any_command = memcmp(&command, &empty, sizeof(command)) != 0;
+  bool any_command = app_command_present(command);
 
   if (command.open_bios) {
     app_open_dialog(app, MediaKind::Bios);
@@ -608,7 +664,7 @@ static void app_apply_commands(App* app) {
   }
   if (command.settings_changed) {
     app_apply_live_settings(app);
-    app_sync_saved_options(app);
+    app_sync_saved_options(app, &app->options_before);
     app->settings_dirty = true;
   }
   if (command.window_scale_request >= 0) {
@@ -659,6 +715,7 @@ static void window_draw_ui(void* ctx) {
       .window_scale_current = scale_range.current,
       .window_scale_limit = scale_range.limit,
   };
+  app->options_before = app->options;
   ui_frame(app->ui, model, &app->commands);
 }
 
@@ -756,7 +813,7 @@ int main(int argc, char** argv) {
   // The callbacks point back at the app, so wire them after it exists.
   app.launch_host.pad_input_ctx = &app;
   app.launch_host.pad_output_ctx = &app;
-  app.launch_host.audio_sink = options.no_audio ? nullptr : &app.sink;
+  app.launch_host.audio_sink = &app.sink;
   app.host.ctx = &app;
 
   // A command-line medium is exclusive: `--cd` drops a remembered executable
@@ -778,9 +835,9 @@ int main(int argc, char** argv) {
       .saved_identity = {options.controller[0], options.controller[1]},
       .rumble_enabled = options.rumble_enabled,
   };
-  app.frontend =
-      frontend_create(arena, options.scale, options.scale_set, &saved_placement,
-                      Str{}, app.launch_host.audio_sink, controller_config);
+  app.frontend = frontend_create(arena, options.scale, options.scale_set,
+                                 &saved_placement, Str{}, &app.sink,
+                                 controller_config);
   if (!app.frontend) {
     return 1;
   }
@@ -791,7 +848,6 @@ int main(int argc, char** argv) {
   frontend_set_drop_handler(app.frontend, app_dropped_file, &app);
   frontend_audio_stats_enable(app.frontend, options.audio_stats);
   app_apply_live_settings(&app);
-  app.emulation_start = frontend_now_ns();
 
   // Only an argument boot; a remembered path waits in the launcher.
   if (args_disc || args_exe) {
@@ -822,12 +878,11 @@ int main(int argc, char** argv) {
   }
 
   app_stop_session(&app);
-  u64 emulation_end = frontend_now_ns();
 
   // The machine gates these numbers, so report before the launch is released.
   if (app.audio_stats && app.launch.machine) {
     Machine* machine = app.launch.machine;
-    f64 wall = (f64)(emulation_end - app.emulation_start) / 1'000'000'000.0;
+    f64 wall = (f64)app.emulation_wall_ns / 1'000'000'000.0;
     f64 emulated = (f64)machine->cpu.cycles_total / (f64)GPU_CPU_CLOCK_HZ;
     f64 field_ms = (f64)gpu_field_duration_ns(&machine->gpu) / 1'000'000.0;
     bool pal = machine->gpu.status_pal != 0;

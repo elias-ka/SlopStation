@@ -206,6 +206,7 @@ SessionResult session_run(SessionConfig const& config) {
   HostFrontend const& host = config.host;
 
   Tty tty{};
+  bool const sideload_started_pending = config.sideload_pending;
   SideloadState sideload{config.exe_data, config.sideload_pending};
   u64 boot_budget = SIDELOAD_BOOT_BUDGET;
   TagDump dump{config.tag_dump_path, config.tag_dump_field};
@@ -257,6 +258,10 @@ SessionResult session_run(SessionConfig const& config) {
       if (sideload_step(machine, &sideload, cycles, &boot_budget, debug,
                         config.break_at_entry) == SideloadStep::Failed) {
         return {false, fields};
+      }
+      if (sideload_started_pending && !sideload.pending &&
+          config.sideload_pending_out) {
+        *config.sideload_pending_out = false;
       }
       if (!use_precise) {
         ack_watch(machine, &sideload);

@@ -88,6 +88,19 @@ static bool is_conditional_branch(BlockOp id) {
          id == BlockOp::Bgtz;
 }
 
+// Trace blocks follow the fall-through of a conditional branch whose delay
+// slot is a nop; the branch's taken path becomes a side exit. The builder and
+// the JIT op decoder reconstruct the same policy from this predicate.
+static bool trace_side_exit_eligible(bool trace, CachedOp const* branch,
+                                     u32 branch_pc, u32 slot_inst,
+                                     u32 slot_index, u32 side_exit_count) {
+  return trace && slot_inst == BLOCK_INSTRUCTION_NOP &&
+         slot_index + 1 < BLOCK_MAX_OPS &&
+         side_exit_count < BLOCK_MAX_TRACE_SIDE_EXITS &&
+         is_conditional_branch((BlockOp)branch->id) &&
+         branch->aux != branch_pc + 2 * BLOCK_INSTRUCTION_BYTES;
+}
+
 static bool op_writes_sr(CachedOp const* op) {
   if ((BlockOp)op->id != BlockOp::Cop0) {
     return false;
@@ -863,11 +876,8 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     slot.flags |= BLOCK_OP_DELAY_SLOT;
 
     bool const trace_branch =
-        cache->trace && slot_inst == BLOCK_INSTRUCTION_NOP &&
-        n + 1 < BLOCK_MAX_OPS &&
-        block->side_exit_count < BLOCK_MAX_TRACE_SIDE_EXITS &&
-        is_conditional_branch((BlockOp)op.id) &&
-        op.aux != slot_addr + BLOCK_INSTRUCTION_BYTES;
+        trace_side_exit_eligible(cache->trace, &op, addr, slot_inst, (u32)n,
+                                 block->side_exit_count);
     if (trace_branch) {
       slot.flags |= BLOCK_OP_SIDE_EXIT;
     }
@@ -1098,15 +1108,9 @@ void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
   bool const trace = (block->flags & BLOCK_FLAG_TRACE) != 0;
   u32 side_exits = 0;
   for (u32 i = 0; i + 1 < block->count; i++) {
-    if (!trace || side_exits >= BLOCK_MAX_TRACE_SIDE_EXITS ||
-        block->words[i + 1] != BLOCK_INSTRUCTION_NOP ||
-        i + 2 >= BLOCK_MAX_OPS) {
-      continue;
-    }
-    BlockOp id = (BlockOp)out_ops[i].id;
-    if (!is_conditional_branch(id) ||
-        out_ops[i].aux == block->pc + i * BLOCK_INSTRUCTION_BYTES +
-                              2 * BLOCK_INSTRUCTION_BYTES) {
+    u32 const branch_pc = block->pc + i * BLOCK_INSTRUCTION_BYTES;
+    if (!trace_side_exit_eligible(trace, &out_ops[i], branch_pc,
+                                  block->words[i + 1], i + 1, side_exits)) {
       continue;
     }
     out_ops[i + 1].flags |= BLOCK_OP_DELAY_SLOT | BLOCK_OP_SIDE_EXIT;

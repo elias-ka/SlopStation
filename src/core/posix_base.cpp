@@ -101,7 +101,8 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   window->base = (u8*)base;
   window->size = reserve_size;
   window->backing_size = backing_size;
-  window->backing = (void*)(intptr_t)fd;
+  // Store fd + 1 so a valid descriptor 0 is not mistaken for the null sentinel.
+  window->backing = (void*)(intptr_t)(fd + 1);
   g_guest_window_count++;
   return window;
 }
@@ -118,7 +119,7 @@ void guest_window_destroy(GuestWindow* window) {
     window->base = nullptr;
   }
   if (window->backing) {
-    close((int)(intptr_t)window->backing);
+    close((int)(intptr_t)window->backing - 1);
     window->backing = nullptr;
   }
   window->map_count = 0;
@@ -141,7 +142,7 @@ bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
     return false;
   }
 
-  int fd = (int)(intptr_t)window->backing;
+  int fd = (int)(intptr_t)window->backing - 1;
   int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
   void* result = mmap(window->base + guest_offset, (uz)size, prot,
                       MAP_SHARED | MAP_FIXED, fd, (off_t)backing_offset);
@@ -206,7 +207,7 @@ bool file_map(Str path, FileMap* out) {
       munmap(data, (uz)st.st_size);
   });
 
-  out->mapping = (void*)(intptr_t)fd;
+  out->mapping = (void*)(intptr_t)(fd + 1);
   out->data = (u8 const*)data;
   out->size = (uz)st.st_size;
   keep = true;
@@ -221,7 +222,7 @@ void file_unmap(FileMap* map) {
     munmap((void*)map->data, map->size);
   }
   if (map->mapping) {
-    close((int)(intptr_t)map->mapping);
+    close((int)(intptr_t)map->mapping - 1);
   }
   *map = {};
 }

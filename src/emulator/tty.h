@@ -6,6 +6,11 @@ struct Cpu;
 
 inline constexpr iz TTY_CAPACITY = 64 << 10;
 
+// Low-RAM BIOS A/B function vectors that carry the TTY putchar calls.
+// ps1_docs/kernelbios/memory-map.md
+inline constexpr u32 BIOS_TTY_ENTRY_A = 0xA0u;
+inline constexpr u32 BIOS_TTY_ENTRY_B = 0xB0u;
+
 struct Tty {
   char data[TTY_CAPACITY];
   iz len;

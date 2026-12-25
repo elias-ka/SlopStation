@@ -65,7 +65,10 @@ void test_machine_watch() {
 
   check(machine_watch_contains(machine, MACHINE_SIDELOAD_HOOK),
         "sideload watch present");
-  check(machine_watch_contains(machine, 0xBFC000A0), "tty watch present");
+  check(machine_watch_contains(machine, 0x000000A0), "tty watch present");
+  check(machine_watch_contains(machine, 0xA00000B0), "tty KSEG1 alias watch");
+  check(!machine_watch_contains(machine, 0xBFC000A0),
+        "bios rom alias not watched as tty");
   check(!machine_watch_contains(machine, 0x00100000), "unwatched address");
 
   iz count = machine->watch_count;

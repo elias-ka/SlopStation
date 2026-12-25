@@ -533,8 +533,10 @@ static void store_value(u8* p, u32 value) {
 
 template <u32 Width>
 static u32 bus_read_slow(Bus* bus, u32 addr) {
-  if (addr == BUS_CACHE_CONTROL_ADDRESS) {
-    return bus->cache_control;
+  if (addr >= BUS_CACHE_CONTROL_ADDRESS &&
+      addr < BUS_CACHE_CONTROL_ADDRESS + 4u) {
+    u32 const shift = (addr & 3u) * 8u;
+    return (bus->cache_control >> shift) & width_mask(Width);
   }
   if (addr >= BUS_KSEG2_BASE) {
     bus->fault = true;
@@ -614,11 +616,12 @@ static void dispatch_write(Region* region, u32 paddr, u32 value, u32 width) {
 
 template <u32 Width>
 static void bus_write_slow(Bus* bus, u32 addr, u32 value) {
-  if (addr == BUS_CACHE_CONTROL_ADDRESS) {
+  if (addr >= BUS_CACHE_CONTROL_ADDRESS &&
+      addr < BUS_CACHE_CONTROL_ADDRESS + 4u) {
     // FlushCache writes the cache-control register; treat the write as the
     // guest's code-coherency point.
     // ps1_docs/kernelbios/file-execute-and-flush-cache.md
-    bus->cache_control = value;
+    bus->cache_control = value << ((addr & 3u) * 8u);
     bus->code_generation++;
     bus->immediate = true;
     return;

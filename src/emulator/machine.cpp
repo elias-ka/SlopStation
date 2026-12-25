@@ -3,6 +3,7 @@
 #include "guest_window.h"
 #include "log.h"
 #include "str_format.h"
+#include "tty.h"
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -40,13 +41,13 @@ enum : u32 {
 
   // Watch aliases for the two low-RAM BIOS TTY call sites.
   MACHINE_TTY_SITE_COUNT = 2,
-  MACHINE_TTY_ALIAS_COUNT = 5,
+  MACHINE_TTY_ALIAS_COUNT = 3,
 };
 
-static constexpr u32 MACHINE_TTY_OFFSETS[MACHINE_TTY_SITE_COUNT] = {0xA0u,
-                                                                    0xB0u};
+static constexpr u32 MACHINE_TTY_OFFSETS[MACHINE_TTY_SITE_COUNT] = {
+    BIOS_TTY_ENTRY_A, BIOS_TTY_ENTRY_B};
 static constexpr u32 MACHINE_TTY_ALIASES[MACHINE_TTY_ALIAS_COUNT] = {
-    0x00000000u, 0x80000000u, 0xA0000000u, 0xBFC00000u, 0x9FC00000u};
+    0x00000000u, 0x80000000u, 0xA0000000u};
 
 static constexpr u64 MACHINE_NS_PER_SECOND = 1'000'000'000ull;
 static constexpr u64 MACHINE_TSC_CALIBRATION_NS = 5'000'000ull;
@@ -357,7 +358,8 @@ static void machine_gpu_write(void* ctx, u32 offset, u32 value, u32 width) {
   // A new IRQ status edge keeps the scheduler boundary timing; trace hooks and
   // debug tracers retain the old stop-after-write behavior.
   if (machine->interrupts.status != status_before ||
-      machine->debug_trace != nullptr || machine->trace_dev != nullptr) {
+      machine->debug_trace != nullptr ||
+      (machine->trace_dev != nullptr && !machine->trace_dev->finished)) {
     machine->bus.immediate = true;
   }
 }
@@ -370,7 +372,7 @@ static u32 machine_interrupts_read(void* ctx, u32 offset, u32 width) {
 }
 
 static bool machine_i_stat_acknowledges(u32 offset, u32 value, u32 irq) {
-  return offset == 0 && (value & (1u << irq)) == 0;
+  return offset < 4 && (value & (1u << irq)) == 0;
 }
 
 static void machine_interrupts_write(void* ctx, u32 offset, u32 value,
@@ -1355,7 +1357,7 @@ static u64 machine_raw_deadline_mdec(Machine const* machine) {
 }
 
 static u64 machine_raw_deadline_trace(Machine const* machine) {
-  return machine->trace_dev
+  return machine->trace_dev && !machine->trace_dev->finished
              ? machine->trace_last_cycle + MACHINE_DEVICE_BATCH_CYCLES
              : MACHINE_NO_DEADLINE;
 }
@@ -1642,7 +1644,7 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
     // fine-grained enough to expose a polling loop without touching the CPU's
     // inner block loop.
     TraceDev* trace = machine->trace_dev;
-    if (trace) {
+    if (trace && !trace->finished) {
       u32 field = machine->gpu.field_index;
       if (field > trace->field) {
         trace_dev_field_end(trace);

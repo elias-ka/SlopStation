@@ -1347,7 +1347,8 @@ static void write_span_textured_t(SpanParams const& p) {
 #if defined(_M_X64) || defined(__SSE2__)
       if (!p.scalar_reference && Plain && !Window && du == TEXTURE_ONE &&
           dv == 0 && (p.u & TEXTURE_FRACTION_MASK) == 0 &&
-          (p.v & TEXTURE_FRACTION_MASK) == 0) {
+          (p.v & TEXTURE_FRACTION_MASK) == 0 &&
+          !span_feedback_possible<Depth>(tex, p.y, p.x, count)) {
         s32 uu0 = (s32)(p.u >> 16) & 0xFF;
         s32 vv = (s32)(p.v >> 16) & 0xFF;
         bool const no_wrap =
@@ -2028,7 +2029,9 @@ static void draw_rect_textured_plain_t(u16* vram, RasterState const* state,
                           2 * RASTER_WIDTH)
                        : (2 * tex.page_x + (s32)uu0 + (right - left) <=
                           2 * RASTER_WIDTH);
-        if (step > 0 && uu0 + (u32)(right - left) <= 256u && no_wrap) {
+        if (step > 0 && uu0 + (u32)(right - left) <= 256u && no_wrap &&
+            !rect_feedback_possible<Depth>(tex, left, right - 1, top,
+                                           bottom - 1)) {
           for (s32 y = top; y < bottom; y++) {
             if (!row_enabled(rows, y)) {
               continue;

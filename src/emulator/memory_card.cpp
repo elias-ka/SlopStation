@@ -16,7 +16,6 @@ enum : u8 {
   CARD_PHASE_READ_CONFIRM_LSB,
   CARD_PHASE_READ_DATA,
   CARD_PHASE_READ_CHECKSUM,
-  CARD_PHASE_READ_END,
 
   CARD_PHASE_WRITE_ID1,
   CARD_PHASE_WRITE_ID2,
@@ -26,7 +25,6 @@ enum : u8 {
   CARD_PHASE_WRITE_CHECKSUM,
   CARD_PHASE_WRITE_ACK1,
   CARD_PHASE_WRITE_ACK2,
-  CARD_PHASE_WRITE_END,
 
   CARD_PHASE_ID,
 };
@@ -323,14 +321,10 @@ bool memory_card_receive(MemoryCard* card, u8 byte) {
     break;
 
   case CARD_PHASE_ID:
-    if (card->index < (u16)countof(CARD_ID_REPLIES)) {
-      card_reply(card, CARD_ID_REPLIES[card->index]);
-      card->index++;
-      if (card->index >= countof(CARD_ID_REPLIES)) {
-        card->phase = CARD_PHASE_IDLE;
-      }
-    } else {
-      card_abort(card);
+    card_reply(card, CARD_ID_REPLIES[card->index]);
+    card->index++;
+    if (card->index >= (u16)countof(CARD_ID_REPLIES)) {
+      card->phase = CARD_PHASE_IDLE;
     }
     break;
 

@@ -119,9 +119,3 @@ void sio1_write(Sio1* sio1, u32 offset, u32 value, u32 width) {
     break;
   }
 }
-
-bool sio1_step(Sio1* sio1, u32 cycles) {
-  DCHECK(sio1);
-  (void)cycles;
-  return sio1->irq;
-}

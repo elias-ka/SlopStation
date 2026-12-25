@@ -35,7 +35,7 @@ void memory_card_format(u8* data);
 void memory_card_reset_protocol(MemoryCard* card);
 
 // Handles one received byte and prepares `tx`/`ack` for the next transfer.
-// Returns true when this byte selected the card (address match).
+// Returns false only when an idle port receives a non-matching address byte.
 // ps1_docs/sio/controllersandmemorycards/memory-card-read-write-commands.md
 bool memory_card_receive(MemoryCard* card, u8 byte);
 

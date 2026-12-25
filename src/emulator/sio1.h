@@ -23,7 +23,6 @@ enum : u32 {
 
 enum : u32 {
   SIO1_SR_TX_READY = 1u << 0,
-  SIO1_SR_RX_READY = 1u << 1,
   SIO1_SR_TX_IDLE = 1u << 2,
   SIO1_SR_CTS = 1u << 8,
   SIO1_SR_IRQ = 1u << 9,
@@ -55,6 +54,3 @@ void sio1_reset(Sio1* sio1);
 // Offsets are relative to SIO1_BASE.
 u32 sio1_read(Sio1* sio1, u32 offset, u32 width);
 void sio1_write(Sio1* sio1, u32 offset, u32 value, u32 width);
-
-// Returns true while interrupt source 8 is requested.
-bool sio1_step(Sio1* sio1, u32 cycles);

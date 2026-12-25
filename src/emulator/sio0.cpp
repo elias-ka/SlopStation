@@ -40,7 +40,6 @@ enum : u8 {
   PAD_CMD_QUERY_ACT = 0x46,
   PAD_CMD_QUERY_COMB = 0x47,
   PAD_CMD_QUERY_MODEL_ALT = 0x48,
-  PAD_CMD_QUERY_COMB_CONT = 0x4B,
   PAD_CMD_QUERY_MODE = 0x4C,
   PAD_CMD_SET_ACT_ALIGN = 0x4D,
   PAD_ID_DIGITAL = 0x41,
@@ -63,7 +62,6 @@ static void pad_finish(Pad* pad) {
   pad->tx = SIO0_REPLY_NONE;
   pad->ack = false;
   pad->command = 0;
-  pad->pending_mode_valid = false;
   pad->config_exit_pending = false;
 }
 
@@ -246,7 +244,6 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     switch (command) {
     case PAD_CMD_SET_MAIN_MODE:
       pad->pending_mode = byte;
-      pad->pending_mode_valid = true;
       break;
     case PAD_CMD_SET_ACT_ALIGN:
       pad->align_pending[0] = byte;
@@ -275,9 +272,7 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     case PAD_CMD_SET_MAIN_MODE:
       pad->pending_lock = byte;
       pad->reply_data[2] =
-          (pad->pending_mode_valid && pad->pending_mode <= 0x01)
-              ? 0x00
-              : SIO0_REPLY_NONE;
+          pad->pending_mode <= 0x01 ? 0x00 : SIO0_REPLY_NONE;
       break;
     case PAD_CMD_SET_ACT_ALIGN:
       pad->align_pending[1] = byte;
@@ -313,7 +308,7 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     pad->motor_bytes[5] = byte;
     pad_decode_motors(sio0, port, pad, countof(pad->motor_bytes));
   } else if (command == PAD_CMD_SET_MAIN_MODE) {
-    if (pad->pending_mode_valid && pad->pending_mode <= 0x01) {
+    if (pad->pending_mode <= 0x01) {
       pad->mode =
           pad->pending_mode == 0x01 ? PadMode::Analog : PadMode::Digital;
       pad->config_lock = pad->pending_lock;
@@ -345,7 +340,6 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
 
   if (pad->phase == PAD_PHASE_WAIT_COMMAND) {
     pad->config_packet = pad->config_mode;
-    pad->pending_mode_valid = false;
     pad->config_exit_pending = false;
     mem_zero(pad->motor_bytes, (iz)sizeof(pad->motor_bytes));
     if (pad->config_packet) {

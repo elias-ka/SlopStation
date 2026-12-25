@@ -67,7 +67,6 @@ struct Pad {
   u8 reply_data[6];  // configuration replies after 5A
   u8 pending_mode;
   u8 pending_lock;
-  bool pending_mode_valid;
   bool config_exit_pending;
   bool config_packet;
   bool config_mode;

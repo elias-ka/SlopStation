@@ -48,8 +48,6 @@ enum : u8 {
   CDROM_CMD_NOP = 0x01,
   CDROM_CMD_SETLOC = 0x02,
   CDROM_CMD_PLAY = 0x03,
-  CDROM_CMD_FORWARD = 0x04,
-  CDROM_CMD_BACKWARD = 0x05,
   CDROM_CMD_READN = 0x06,
   CDROM_CMD_MOTORON = 0x07,
   CDROM_CMD_STOP = 0x08,
@@ -62,7 +60,6 @@ enum : u8 {
   CDROM_CMD_GETPARAM = 0x0F,
   CDROM_CMD_GETLOCL = 0x10,
   CDROM_CMD_GETLOCP = 0x11,
-  CDROM_CMD_SETSESSION = 0x12,
   CDROM_CMD_GETTN = 0x13,
   CDROM_CMD_GETTD = 0x14,
   CDROM_CMD_SEEKL = 0x15,
@@ -90,8 +87,6 @@ enum : u8 {
   CDROM_STAT_ERROR = 1u << 0,
   CDROM_STAT_MOTOR = 1u << 1,
   CDROM_STAT_SEEK_ERROR = 1u << 2,
-  CDROM_STAT_ID_ERROR = 1u << 3,
-  CDROM_STAT_SHELL_OPEN = 1u << 4,
   CDROM_STAT_READING = 1u << 5,
   CDROM_STAT_SEEKING = 1u << 6,
   CDROM_STAT_PLAYING = 1u << 7,
@@ -144,7 +139,6 @@ struct Cdrom {
     BitField<1, 1, u8> mode_autopause;
     BitField<2, 1, u8> mode_report;
     BitField<3, 1, u8> mode_xa_filter;
-    BitField<4, 1, u8> mode_ignore;
     BitField<5, 1, u8> mode_sector_size;
     BitField<6, 1, u8> mode_xa_adpcm;
     BitField<7, 1, u8> mode_double_speed;
@@ -154,11 +148,7 @@ struct Cdrom {
   // Status byte mirrored to the host. ps1_docs/cdr/cdromdrive.md.
   union {
     u8 stat;
-    BitField<0, 1, u8> stat_error;
     BitField<1, 1, u8> stat_motor;
-    BitField<2, 1, u8> stat_seek_error;
-    BitField<3, 1, u8> stat_id_error;
-    BitField<4, 1, u8> stat_shell_open;
     BitField<5, 1, u8> stat_reading;
     BitField<6, 1, u8> stat_seeking;
     BitField<7, 1, u8> stat_playing;

@@ -133,13 +133,13 @@ static constexpr CdromCommandInfo CDROM_COMMANDS[0x1F] = {
     {"Getparam", 0, 0, CDROM_PICKUP_NORMAL},  // 0Fh
     {"GetlocL", 0, 0, CDROM_PICKUP_NORMAL},   // 10h
     {"GetlocP", 0, 0, CDROM_PICKUP_NORMAL},   // 11h
-    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 12h ReadT
+    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 12h SetSession
     {"GetTN", 0, 0, CDROM_PICKUP_NORMAL},     // 13h
     {"GetTD", 1, 1, CDROM_PICKUP_NORMAL},     // 14h
     {"SeekL", 0, 0, CDROM_PICKUP_NORMAL},     // 15h
     {"SeekP", 0, 0, CDROM_PICKUP_NORMAL},     // 16h
-    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 17h SetClock
-    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 18h GetClock
+    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 17h Unused
+    {nullptr, 0, 0, CDROM_PICKUP_NORMAL},     // 18h Unused
     {"Test", 1, 16, CDROM_PICKUP_NORMAL},     // 19h
     {"GetID", 0, 0, CDROM_PICKUP_NORMAL},     // 1Ah
     {"ReadS", 0, 0, CDROM_PICKUP_NORMAL},     // 1Bh
@@ -265,9 +265,6 @@ u32 cdrom_read(Cdrom* cdrom, u32 offset, u32 width) {
 
 static void cdrom_store_response(CdromResponse* response, u8 cause,
                                  u8 const* bytes, u8 count) {
-  if (count > CDROM_RESULT_SIZE) {
-    count = CDROM_RESULT_SIZE;
-  }
   response->cause = cause;
   response->count = count;
   mem_copy(response->bytes, bytes, count);
@@ -548,7 +545,6 @@ void cdrom_reset(Cdrom* cdrom) {
   iz const state_offset = (iz)((u8*)&cdrom->bank - (u8*)cdrom);
   mem_zero(&cdrom->bank, (iz)sizeof(*cdrom) - state_offset);
   cdrom->trace = trace;
-  cdrom->stat = 0;
   cdrom->last_data_lba = CDROM_INVALID_LBA;
   cdrom->atv[CDROM_ATV_L_TO_L] = CDROM_ATV_UNITY;
   cdrom->atv[CDROM_ATV_R_TO_R] = CDROM_ATV_UNITY;
@@ -589,7 +585,6 @@ u32 cdrom_read_word(Cdrom* cdrom) {
   return value;
 }
 
-// Command execution and sector delivery are added by the following tasks.
 static Str cdrom_region_string(Cdrom const* cdrom) {
   switch (cdrom->region) {
   case DiscRegion::Europe:
@@ -1233,9 +1228,6 @@ static void cdrom_xa_decode(Cdrom* cdrom, DiscSector const* sector) {
     }
   }
 
-  if (count == 0 || count > CDROM_XA_FRAME_CAPACITY) {
-    return;
-  }
   // Advance input samples per 44.1 kHz output frame: 37800/18900 Hz input
   // resampled to 44100 Hz. Rounded so a sector ends exactly on its frame
   // count (2016 samples -> 2352 frames) instead of drifting one frame long.

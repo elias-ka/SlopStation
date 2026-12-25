@@ -249,7 +249,7 @@ static Str trim_padded_text(Str text) {
 // Copy a display title into the disc's fixed buffer, trimming the padding that
 // CUE sheets and the ISO9660 volume identifier carry.
 static void disc_set_title(Disc* disc, Str title) {
-  if (!disc || title.len <= 0) {
+  if (title.len <= 0) {
     return;
   }
   title = trim_padded_text(title);
@@ -519,9 +519,6 @@ static bool disc_title_is_serial(Str title) {
 
 // Reads the ISO9660 primary volume identifier into `buffer`.
 static Str disc_volume_title(Disc const* disc, char* buffer, iz capacity) {
-  if (!buffer || capacity <= 1) {
-    return {};
-  }
   buffer[0] = 0;
   DiscSector sector;
   if (!disc_read_sector(disc, ISO9660_PVD_LBA, &sector)) {
@@ -547,7 +544,7 @@ static Str disc_volume_title(Disc const* disc, char* buffer, iz capacity) {
 // loses to the image file stem. This keeps "Crash Bandicoot (USA)" instead of
 // "SCUS-94900".
 static void disc_resolve_title(Disc* disc, Str path) {
-  if (!disc || disc->title_len > 0) {
+  if (disc->title_len > 0) {
     return;
   }
   char volume_buffer[DISC_TITLE_SIZE];
@@ -763,9 +760,6 @@ bool disc_position(Disc const* disc, u32 lba, DiscPosition* out) {
   DiscTrack const* track = &disc->tracks[index];
   bool pregap = lba < track->start_lba;
   u32 base = pregap ? track->index0_lba : track->start_lba;
-  if (lba < base) {
-    return false;
-  }
 
   out->track = disc_to_bcd(track->number);
   out->index = disc_to_bcd(pregap ? CUE_INDEX_PREGAP : CUE_INDEX_TRACK_START);
@@ -784,11 +778,6 @@ DiscRegion disc_detect_region(Disc const* disc, DiscRegion fallback) {
   }
 
   iz offset = (iz)sector.data_offset + DISC_LICENSE_TEXT_OFFSET;
-  if (offset + DISC_LICENSE_PREFIX_LEN + DISC_LICENSE_REGION_LEN >
-      (iz)DISC_SECTOR_SIZE) {
-    return fallback;
-  }
-
   u8 const* line = sector.raw + offset;
   if (memcmp(line, "Sony Computer Entertainment ", DISC_LICENSE_PREFIX_LEN) !=
       0) {

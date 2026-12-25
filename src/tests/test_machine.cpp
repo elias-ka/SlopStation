@@ -7,9 +7,6 @@
 #include <cstring>
 #include <print>
 
-// SPUSTAT bit 6 latches the SPU IRQ. ps1_docs/spu/soundprocessingunitspu.md
-inline constexpr u32 SPU_STATUS_IRQ = 1u << 6;
-
 void test_cpu_cycles() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
@@ -240,7 +237,7 @@ void test_spu_idle_observable_events() {
   machine->spu.irq = true;
   check(!spu_sample_idle(&machine->spu),
         "observable latched SPU IRQ disables batching");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STATUS_IRQ) != 0,
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_IRQ) != 0,
         "SPUSTAT reports the latched SPU IRQ");
   machine->spu.irq = false;
   machine->spu.control = 0;
@@ -259,8 +256,8 @@ void test_spu_idle_observable_events() {
   spu_write(&machine->spu, SPU_VOICE_SSA * 2u, 0x100 / 8, 2);
   spu_write(&machine->spu, SPU_VOICE_ADSR1 * 2u, 0x000F, 2);
   spu_write(&machine->spu, SPU_VOICE_ADSR2 * 2u, 0x001F, 2);
-  spu_write(&machine->spu, 0x180, 0x3FFF, 2); // MVOLL
-  spu_write(&machine->spu, 0x182, 0x3FFF, 2); // MVOLR
+  spu_write(&machine->spu, SPU_OFFSET_MVOLL, 0x3FFF, 2);
+  spu_write(&machine->spu, SPU_OFFSET_MVOLR, 0x3FFF, 2);
   spu_write(&machine->spu, SPU_OFFSET_IRQA, 0x100 / 8, 2);
   spu_write(&machine->spu, SPU_OFFSET_SPUCNT, 0xC040, 2); // enable/unmute/IRQ
   spu_write(&machine->spu, SPU_OFFSET_KON0, 1, 2);
@@ -276,7 +273,7 @@ void test_spu_idle_observable_events() {
             (machine->spu.active_mask & 1u) != 0,
         "key-on activates the voice");
   check(machine->spu.irq, "IRQA reach latches the SPU IRQ");
-  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STATUS_IRQ) != 0,
+  check((spu_read(&machine->spu, SPU_OFFSET_SPUSTAT, 2) & SPU_STAT_IRQ) != 0,
         "SPUSTAT shows the IRQA-reached IRQ");
   check(spu_read(&machine->spu, 12, 2) == machine->spu.voice[0].env_level,
         "ENVX reads the current voice envelope");

@@ -369,6 +369,7 @@ void spu_reset(Spu* spu) {
   mem_zero(spu->regs, (iz)sizeof(spu->regs));
   mem_zero(spu->voice, (iz)sizeof(spu->voice));
   mem_zero(spu->voice_hot, (iz)sizeof(spu->voice_hot));
+  mem_zero(spu->fifo, (iz)sizeof(spu->fifo));
 
   spu->cycle_accum = 0;
   spu->control = 0;
@@ -679,20 +680,30 @@ static SLOP_FORCEINLINE void voice_sweep_tick(SpuSweep* sweep, s16* level) {
   if (!sweep->active) {
     return;
   }
-  sweep->counter += sweep->inc;
-  if ((sweep->counter & SPU_ENV_COUNTER_BIT) == 0) {
-    return;
-  }
-  sweep->counter &= SPU_ENV_COUNTER_MASK;
-
   s32 step = sweep->step;
+  u32 inc = sweep->inc;
   if (sweep->exponential) {
     if (step > 0 && *level > (s32)SPU_ENV_EXP_THRESHOLD) {
-      step = sweep->shift < 10u ? step / 4 : step / 2;
+      if (sweep->shift < 10u) {
+        step /= 4;
+      } else if (sweep->shift >= 11u) {
+        inc /= 4;
+      } else {
+        step /= 2;
+        inc /= 2;
+      }
+      if (sweep->inc != 0u && inc < 1u) {
+        inc = 1u;
+      }
     } else if (step < 0) {
       step = (step * (s32)*level) / 0x8000;
     }
   }
+  sweep->counter += inc;
+  if ((sweep->counter & SPU_ENV_COUNTER_BIT) == 0) {
+    return;
+  }
+  sweep->counter &= SPU_ENV_COUNTER_MASK;
 
   s32 value = (s32)*level + step;
   if (step > 0) {
@@ -738,6 +749,9 @@ static SLOP_FORCEINLINE s16 voice_output(Spu* spu, SpuVoice* voice, u32 step) {
       h1 = h2;
       h2 = h3;
       h3 = voice_next_sample(spu, voice);
+      if (!voice->playing) {
+        break;
+      }
     }
   }
   if (advance != 0) {
@@ -1201,7 +1215,8 @@ static u32 spu_read_halfword(Spu* spu, u32 offset) {
     if (spu->irq) {
       value |= SPU_STAT_IRQ;
     }
-    if (spu->fifo_count != 0 || mode == SpuTransferMode::DmaWrite) {
+    if (spu->fifo_count != 0 || mode == SpuTransferMode::DmaWrite ||
+        mode == SpuTransferMode::DmaRead) {
       value |= SPU_STAT_TRANSFER_REQUEST;
     }
     if (mode == SpuTransferMode::DmaRead) {

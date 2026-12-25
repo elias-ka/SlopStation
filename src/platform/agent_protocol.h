@@ -21,6 +21,13 @@ iz agent_error_json(char* out, iz cap, char const* code, char const* message,
 // control bytes. Returns the number of bytes written, excluding the null.
 iz agent_json_string(char* out, iz cap, char const* value);
 
+// Shared protocol limits used by both the debug server and the schema table.
+inline constexpr u32 AGENT_INLINE_READ_MAX = 4096;
+inline constexpr u32 AGENT_FILE_READ_MAX = 1u << 20;
+inline constexpr u32 AGENT_DISAS_MAX = 64;
+inline constexpr u32 AGENT_VRAM_RECT_MAX_PIXELS = 4096;
+inline constexpr u32 AGENT_TRACE_RING = 256;
+
 // Command metadata shared by help, dispatch, and the CLI command list. The
 // server's handler table is ordered to match this list.
 struct AgentCommandHelp {

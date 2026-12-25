@@ -48,10 +48,10 @@ inline constexpr iz DEBUG_AGENT_LINE_MAX = AGENT_REQUEST_LINE_MAX;
 inline constexpr u32 DEBUG_AGENT_MAX_TOKENS = 16;
 inline constexpr u32 DEBUG_RSP_MEMORY_BLOCK_MAX = 0x1000;
 inline constexpr u32 DEBUG_DISAS_DEFAULT_COUNT = 8;
-inline constexpr u32 DEBUG_DISAS_MAX_COUNT = 64;
-inline constexpr u32 DEBUG_FILE_READ_MAX = 1u << 20;
+inline constexpr u32 DEBUG_DISAS_MAX_COUNT = AGENT_DISAS_MAX;
+inline constexpr u32 DEBUG_FILE_READ_MAX = AGENT_FILE_READ_MAX;
 inline constexpr u32 DEBUG_FILE_CHUNK_BYTES = 4096;
-inline constexpr u32 DEBUG_INLINE_READ_MAX = 4096;
+inline constexpr u32 DEBUG_INLINE_READ_MAX = AGENT_INLINE_READ_MAX;
 inline constexpr u32 DEBUG_WRITE_MAX_BYTES = 4096;
 inline constexpr u32 DEBUG_READ_DEFAULT_LENGTH = 64;
 inline constexpr u32 DEBUG_FIELD_DEFAULT_LIMIT = 32;
@@ -72,7 +72,6 @@ inline constexpr u32 AGENT_DEFAULT_TIMEOUT_MS = 2000;
 inline constexpr u64 AGENT_NS_PER_MS = 1'000'000ull;
 inline constexpr u32 AGENT_DIFF_HEX_MAX_BYTES = 8;
 inline constexpr u32 AGENT_TRACE_DEFAULT_PCS = 16;
-inline constexpr u32 AGENT_VRAM_RECT_MAX_PIXELS = 4096;
 inline constexpr u32 AGENT_SCREENSHOT_BYTES_PER_PIXEL = 4;
 
 inline constexpr u32 RSP_CONSOLE_CHUNK_BYTES = 512;
@@ -114,7 +113,7 @@ struct DebugTraceAccess {
   bool write;
 };
 
-inline constexpr u32 DEBUG_TRACE_RING = 256;
+inline constexpr u32 DEBUG_TRACE_RING = AGENT_TRACE_RING;
 inline constexpr u32 DEBUG_HIT_COUNT = 8;
 inline constexpr u32 DEBUG_RSP_CONSOLE_PAYLOAD_MAX =
     1 + RSP_CONSOLE_CHUNK_BYTES * 2 + 1;

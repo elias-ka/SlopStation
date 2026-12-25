@@ -165,9 +165,11 @@ iz agent_schema_json(char* out, iz cap) {
       "\"rect_too_large\",\"file_error\",\"unknown_command\",\"path_not_"
       "found\","
       "\"response_too_large\"],"
-      "\"limits\":{\"inline_read\":4096,\"file_read\":1048576,"
-      "\"disas\":64,\"vram_rect\":4096,\"trace\":256}"
-      "}}");
+      "\"limits\":{\"inline_read\":%u,\"file_read\":%u,"
+      "\"disas\":%u,\"vram_rect\":%u,\"trace\":%u}"
+      "}}",
+      AGENT_INLINE_READ_MAX, AGENT_FILE_READ_MAX, AGENT_DISAS_MAX,
+      AGENT_VRAM_RECT_MAX_PIXELS, AGENT_TRACE_RING);
 }
 
 // Returns the replacement byte for a single-character JSON escape, or 0 when

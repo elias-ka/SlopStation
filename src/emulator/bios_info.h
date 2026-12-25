@@ -4,7 +4,6 @@
 #include "region.h"
 
 enum class BiosFastBootType : u8 {
-  None = 0,
   Type1 = 1,
 };
 

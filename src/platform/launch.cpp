@@ -61,11 +61,6 @@ static u8 const* apply_fast_boot_patch(Arena* persistent,
     LOG_WARNING(Host, "fast boot unavailable: unknown BIOS; using full boot");
     return original;
   }
-  if (known->fast_boot == BiosFastBootType::None) {
-    LOG_WARNING(Host, "fast boot unavailable for {}; using full boot",
-                known->description);
-    return original;
-  }
 
   iz patch_offset = 0;
   char const* patch_kind = "shell routine";

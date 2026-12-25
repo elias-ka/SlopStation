@@ -25,9 +25,6 @@
 // PadOutput::small in this translation unit.
 #undef small
 
-// One-writer/one-reader snapshot slots. A writer marks the sequence odd while
-// copying the payload and advances it again when the copy is complete; a
-// reader retries if the sequence changed or was odd.
 struct PadSnapshotSlot {
   SDL_AtomicInt seq;
   PadState state;
@@ -52,7 +49,6 @@ struct GamepadDevice {
 static constexpr u32 FRONTEND_RUMBLE_REFRESH_MS = 250;
 static constexpr u64 FRONTEND_RUMBLE_REFRESH_NS = 100'000'000ull;
 static constexpr u32 FRONTEND_PORT_COUNT = 2;
-static constexpr u32 FRONTEND_DEFAULT_SCALE = 2;
 static constexpr u32 FRONTEND_BASE_WIDTH = 320;
 static constexpr u32 FRONTEND_BASE_HEIGHT = 240;
 static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_FRAMES = 256;
@@ -169,7 +165,6 @@ struct Frontend {
 
   // Shell frame meter. The emulation thread counts published frames; the
   // presenting thread turns the count into a rate for the status bar.
-  Str base_title;
   SDL_AtomicInt stats_frames;
   u64 stats_last_ns;
   u32 stats_last_frames;
@@ -279,9 +274,6 @@ static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
     u32 got_frames = (u32)got / FRONTEND_AUDIO_FRAME_BYTES;
     if (got_frames == 0) {
       return discarded;
-    }
-    if (got_frames > discard - discarded) {
-      got_frames = discard - discarded;
     }
     discarded += got_frames;
     frontend->audio_trimmed_frames += got_frames;
@@ -1075,7 +1067,6 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
 
   Frontend* frontend = push_struct(arena, Frontend);
   frontend->arena = arena;
-  frontend->base_title = window_title;
   SDL_SetAtomicInt(&frontend->stats_frames, 0);
   frontend->frame = push_array_no_zero(arena, u32, GPU_VRAM_PIXELS);
   for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
@@ -1113,8 +1104,8 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   // Resolve the opening placement. Saved geometry wins unless this run
   // asked for a scale explicitly; the scale path sizes against the 320x240
   // placeholder base image, reduced to fit the usable desktop.
-  u32 initial_width = frontend->output_width * FRONTEND_DEFAULT_SCALE;
-  u32 initial_height = frontend->output_height * FRONTEND_DEFAULT_SCALE;
+  u32 initial_width;
+  u32 initial_height;
   s32 initial_x = (s32)SDL_WINDOWPOS_CENTERED;
   s32 initial_y = (s32)SDL_WINDOWPOS_CENTERED;
   bool const use_saved = saved && saved->has_geometry && saved->width > 0 &&
@@ -1400,16 +1391,12 @@ void frontend_set_title(Frontend* frontend, Str title) {
     return;
   }
   Str window_title = compose_title(frontend->arena, title);
-  frontend->base_title = window_title;
   char* text = str_to_cstr(frontend->arena, window_title);
   SDL_SetWindowTitle(frontend->window, text);
 }
 
 void frontend_capture(Frontend* frontend) {
   CHECK(frontend);
-  if (!frontend->frame_mutex) {
-    return;
-  }
 
   // Convert only the active rectangle so horizontally wrapping displays form
   // a contiguous image. PS1 display pixels are either RGB555 or three-byte
@@ -1510,9 +1497,6 @@ bool frontend_present(Frontend* frontend) {
   CHECK(frontend);
 
   if ((SDL_GetWindowFlags(frontend->window) & SDL_WINDOW_MINIMIZED) != 0) {
-    return false;
-  }
-  if (!frontend->frame_mutex) {
     return false;
   }
   // Nothing new to draw: skip the vsync-blocked present so the main thread
@@ -1842,7 +1826,7 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
     GamepadDevice* occupant = frontend_port_device(frontend, (u32)port);
     if (occupant) {
       frontend_device_stop_rumble(occupant);
-      occupant->port = old_port >= 0 ? old_port : -1;
+      occupant->port = old_port;
     }
     frontend_device_stop_rumble(device);
     device->port = port;

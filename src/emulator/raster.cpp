@@ -171,7 +171,7 @@ static inline s64 exact_div_trunc(ExactDiv const& div, s64 num) {
     defined(__SIZEOF_INT128__)
   // Reachable triangle gradient/plane numerators are well below 2^62.
   constexpr s64 SAFE_LIMIT = (s64)1 << 62;
-  if (num > -SAFE_LIMIT && num < SAFE_LIMIT && div.abs_denom != 0) {
+  if (num > -SAFE_LIMIT && num < SAFE_LIMIT) {
     bool neg = (num < 0) != div.negative;
     u64 mag = num < 0 ? (u64)(-(num + 1)) + 1u : (u64)num;
     u64 q;
@@ -380,7 +380,7 @@ static TextureInfo make_texture(u16 const* vram, u32 tpage, u16 clut,
   tex.mask_v = ~(mask_y * 8u);
   tex.or_u = (offset_x & mask_x) * 8u;
   tex.or_v = (offset_y & mask_y) * 8u;
-  tex.window = mask_x != 0 || mask_y != 0 || offset_x != 0 || offset_y != 0;
+  tex.window = mask_x != 0 || mask_y != 0;
   return tex;
 }
 
@@ -564,9 +564,6 @@ template <u32 Depth>
 static inline bool rect_feedback_possible(TextureInfo const& tex, s32 x_begin,
                                           s32 x_end, s32 y_begin, s32 y_end) {
   s32 const count = x_end - x_begin + 1;
-  if (count <= 0 || y_begin > y_end) {
-    return false;
-  }
   bool const texture_rows = y_begin < tex.page_y + 256 && y_end >= tex.page_y;
   if (texture_rows && page_x_overlaps(x_begin, count, tex.page_x,
                                       texture_page_halfwords<Depth>())) {
@@ -1360,7 +1357,7 @@ static void write_span_textured_t(SpanParams const& p) {
           s32 i = 0;
           if constexpr (Depth == 0) {
             u8 const* bytes = (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
-            if ((uu0 & 1) != 0 && count > 0) {
+            if ((uu0 & 1) != 0) {
               u32 entry = palette[(*bytes++) >> 4];
               dst[0] = (entry & PALETTE_TRANSPARENT) ? dst[0] : (u16)entry;
               i = 1;
@@ -1537,9 +1534,7 @@ static void write_span_textured_t(SpanParams const& p) {
             for (s32 k = 0; k < 8; k++) {
               u16 const texel = sample_span_texel<Depth, Window>(
                   tex, clut, (s32)(su >> 16), (s32)(sv >> 16));
-              if constexpr (Plain) {
-                dst[i + k] = texel != 0 ? texel : dst[i + k];
-              } else if (texel != 0) {
+              if (texel != 0) {
                 write_texel_semi(dst + i + k, texel, semi_flag, semi_mode,
                                  false, false);
               }
@@ -1555,17 +1550,13 @@ static void write_span_textured_t(SpanParams const& p) {
           if (any) {
             __m128i back = _mm_loadu_si128((__m128i const*)(dst + i));
             __m128i out_active = t;
-            if constexpr (!Plain) {
-              if (semi_flag) {
-                __m128i alpha_bits = _mm_and_si128(t, alpha_mask);
-                __m128i semi_lane = _mm_cmpeq_epi16(alpha_bits, alpha_mask);
-                semi_lane = _mm_and_si128(semi_lane, active_mask);
-                __m128i blended = blend_semi_vec_mode(back, t, semi_mode);
-                blended = _mm_or_si128(blended, _mm_and_si128(t, alpha_mask));
-                out_active = _mm_or_si128(_mm_andnot_si128(semi_lane, t),
-                                          _mm_and_si128(semi_lane, blended));
-              }
-            }
+            __m128i alpha_bits = _mm_and_si128(t, alpha_mask);
+            __m128i semi_lane = _mm_cmpeq_epi16(alpha_bits, alpha_mask);
+            semi_lane = _mm_and_si128(semi_lane, active_mask);
+            __m128i blended = blend_semi_vec_mode(back, t, semi_mode);
+            blended = _mm_or_si128(blended, _mm_and_si128(t, alpha_mask));
+            out_active = _mm_or_si128(_mm_andnot_si128(semi_lane, t),
+                                      _mm_and_si128(semi_lane, blended));
             __m128i out = _mm_or_si128(_mm_andnot_si128(active_mask, back),
                                        _mm_and_si128(active_mask, out_active));
             _mm_storeu_si128((__m128i*)(dst + i), out);
@@ -2042,7 +2033,7 @@ static void draw_rect_textured_plain_t(u16* vram, RasterState const* state,
             if constexpr (Depth == 0) {
               u8 const* bytes = (u8 const*)row + 2 * tex.page_x + (uu0 >> 1);
               s32 i = 0;
-              if ((uu0 & 1u) != 0 && count > 0) {
+              if ((uu0 & 1u) != 0) {
                 u32 entry = palette[(*bytes++) >> 4];
                 dst[0] = (entry & PALETTE_TRANSPARENT) ? dst[0] : (u16)entry;
                 i = 1;

@@ -102,7 +102,8 @@ manifest.
 Raw values are always available. Status-heavy fields also carry a decoder id:
 
 - GPUSTAT: DMA direction, DMA/VRAM ready, display enable, IRQ.
-- Timer mode: sync mode, reset/IRQ sources, repeat, level, toggle, edge flags.
+- Timer mode: GATF/GATM sync, reset/IRQ sources, repeat, level, external clock,
+  and prescaler.
 - DMA CHCR/DPCR/DICR: direction, step, sync mode, start/trigger, channel enables
   and flags.
 - SPU control/status/ADSR: transfer mode, IRQ/reverb/noise, envelope fields.

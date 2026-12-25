@@ -329,17 +329,20 @@ struct DebugResolved {
 static bool parse_bracket_index(Str* path, u32* out_index) {
   DCHECK(path->len > 0 && path->data[0] == '[');
   Str rest = str_cut_head(*path, 1);
-  u32 index = 0;
+  u64 index = 0;
   iz digits = 0;
   while (digits < rest.len && rest.data[digits] >= '0' &&
          rest.data[digits] <= '9') {
-    index = index * 10u + (u32)(rest.data[digits] - '0');
+    index = index * 10u + (u64)(rest.data[digits] - '0');
+    if (index > 0xFFFFFFFFu) {
+      return false;
+    }
     digits++;
   }
   if (digits == 0 || digits >= rest.len || rest.data[digits] != ']') {
     return false;
   }
-  *out_index = index;
+  *out_index = (u32)index;
   *path = str_cut_head(rest, digits + 1);
   return true;
 }
@@ -462,7 +465,7 @@ static bool resolve_path(Str path, DebugResolved* out) {
       resolved.desc = desc;
       resolved.base = 0;
       resolved.field = field;
-      resolved.field_offset = field_offset;
+      resolved.field_offset = i + 1 == segment_count ? 0 : field_offset;
       resolved.element_index = DEBUG_FIELD_NO_INDEX;
       resolved.array_element = false;
       continue;
@@ -845,11 +848,11 @@ static constexpr char const* GPU_DMA_DIRECTION_NAMES[] = {
     "cpu_to_vram",
     "vram_to_cpu",
 };
-static constexpr char const* TIMER_SYNC_NAMES[] = {
-    "free_run",
-    "reset_on_hblank",
+static constexpr char const* TIMER_GATM_NAMES[] = {
+    "pause",
+    "reset",
     "reset_and_pause",
-    "pause_then_free",
+    "start_on_event",
 };
 static constexpr char const* DMA_SYNC_NAMES[] = {
     "manual",
@@ -896,8 +899,9 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "irq", (value & (1u << 24)) != 0);
     return true;
   case DebugDecoder::TimerMode:
-    decode_masked(visitor, ctx, "sync_mode", value, 0, 2, TIMER_SYNC_NAMES,
-                  (u32)countof(TIMER_SYNC_NAMES));
+    decode_bit(visitor, ctx, "gatf", (value & 1u) != 0);
+    decode_masked(visitor, ctx, "gatm", value, 1, 2, TIMER_GATM_NAMES,
+                  (u32)countof(TIMER_GATM_NAMES));
     decode_bit(visitor, ctx, "reset_on_target", (value & (1u << 3)) != 0);
     decode_bit(visitor, ctx, "irq_on_target", (value & (1u << 4)) != 0);
     decode_bit(visitor, ctx, "irq_on_overflow", (value & (1u << 5)) != 0);
@@ -905,16 +909,13 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "level", (value & (1u << 7)) != 0);
     decode_bit(visitor, ctx, "external_clock", (value & (1u << 8)) != 0);
     decode_bit(visitor, ctx, "prescale", (value & (1u << 9)) != 0);
-    decode_bit(visitor, ctx, "toggle", (value & (1u << 10)) != 0);
-    decode_bit(visitor, ctx, "reached_target", (value & (1u << 11)) != 0);
-    decode_bit(visitor, ctx, "overflow", (value & (1u << 12)) != 0);
     return true;
   case DebugDecoder::DmaChcr:
     decode_bit(visitor, ctx, "from_ram", (value & 1u) != 0);
     decode_bit(visitor, ctx, "decrement", (value & (1u << 1)) != 0);
-    decode_masked(visitor, ctx, "sync_mode", value, 8, 2, DMA_SYNC_NAMES,
+    decode_bit(visitor, ctx, "chopping", (value & (1u << 8)) != 0);
+    decode_masked(visitor, ctx, "sync_mode", value, 9, 2, DMA_SYNC_NAMES,
                   (u32)countof(DMA_SYNC_NAMES));
-    decode_bit(visitor, ctx, "chopping", (value & (1u << 10)) != 0);
     decode_bit(visitor, ctx, "start", (value & (1u << 24)) != 0);
     decode_bit(visitor, ctx, "trigger", (value & (1u << 28)) != 0);
     return true;
@@ -936,10 +937,10 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "master_flag", (value & (1u << 31)) != 0);
     return true;
   case DebugDecoder::SpuControl:
-    decode_bit(visitor, ctx, "cd_audio_left", (value & 1u) != 0);
-    decode_bit(visitor, ctx, "cd_audio_right", (value & (1u << 1)) != 0);
-    decode_bit(visitor, ctx, "external_left", (value & (1u << 2)) != 0);
-    decode_bit(visitor, ctx, "external_right", (value & (1u << 3)) != 0);
+    decode_bit(visitor, ctx, "i2sa_input", (value & 1u) != 0);
+    decode_bit(visitor, ctx, "i2sb_input", (value & (1u << 1)) != 0);
+    decode_bit(visitor, ctx, "i2sa_reverb", (value & (1u << 2)) != 0);
+    decode_bit(visitor, ctx, "i2sb_reverb", (value & (1u << 3)) != 0);
     decode_masked(visitor, ctx, "transfer_mode", value, 4, 2,
                   SPU_TRANSFER_NAMES, (u32)countof(SPU_TRANSFER_NAMES));
     decode_bit(visitor, ctx, "irq_enable", (value & (1u << 6)) != 0);
@@ -950,10 +951,12 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "enable", (value & (1u << 15)) != 0);
     return true;
   case DebugDecoder::SpuStatus:
-    decode_masked(visitor, ctx, "transfer_mode", value, 0, 2,
+    decode_bit(visitor, ctx, "i2sa_input", (value & 1u) != 0);
+    decode_bit(visitor, ctx, "i2sb_input", (value & (1u << 1)) != 0);
+    decode_bit(visitor, ctx, "i2sa_reverb", (value & (1u << 2)) != 0);
+    decode_bit(visitor, ctx, "i2sb_reverb", (value & (1u << 3)) != 0);
+    decode_masked(visitor, ctx, "transfer_mode", value, 4, 2,
                   SPU_TRANSFER_NAMES, (u32)countof(SPU_TRANSFER_NAMES));
-    decode_bit(visitor, ctx, "dma_read_request", (value & (1u << 9)) != 0);
-    decode_bit(visitor, ctx, "busy", (value & (1u << 10)) != 0);
     return true;
   case DebugDecoder::SpuAdsr1:
     decode_bit(visitor, ctx, "attack_exponential", (value & (1u << 15)) != 0);
@@ -963,12 +966,12 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_hex(visitor, ctx, "sustain_level", value & 0xFu);
     return true;
   case DebugDecoder::SpuAdsr2:
-    decode_bit(visitor, ctx, "sustain_exponential", (value & (1u << 31)) != 0);
-    decode_bit(visitor, ctx, "sustain_decrease", (value & (1u << 30)) != 0);
-    decode_hex(visitor, ctx, "sustain_shift", (value >> 24) & 0x1Fu);
-    decode_hex(visitor, ctx, "sustain_step", (value >> 22) & 0x3u);
-    decode_bit(visitor, ctx, "release_exponential", (value & (1u << 21)) != 0);
-    decode_hex(visitor, ctx, "release_shift", (value >> 16) & 0x1Fu);
+    decode_bit(visitor, ctx, "sustain_exponential", (value & (1u << 15)) != 0);
+    decode_bit(visitor, ctx, "sustain_decrease", (value & (1u << 14)) != 0);
+    decode_hex(visitor, ctx, "sustain_shift", (value >> 8) & 0x1Fu);
+    decode_hex(visitor, ctx, "sustain_step", (value >> 6) & 0x3u);
+    decode_bit(visitor, ctx, "release_exponential", (value & (1u << 5)) != 0);
+    decode_hex(visitor, ctx, "release_shift", value & 0x1Fu);
     return true;
   case DebugDecoder::CdromStat:
     decode_bit(visitor, ctx, "error", (value & 1u) != 0);
@@ -989,13 +992,13 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     return true;
   case DebugDecoder::CdromMode:
     decode_bit(visitor, ctx, "cdda", (value & 1u) != 0);
-    decode_bit(visitor, ctx, "auto_disc_change", (value & (1u << 1)) != 0);
+    decode_bit(visitor, ctx, "auto_pause", (value & (1u << 1)) != 0);
     decode_bit(visitor, ctx, "report", (value & (1u << 2)) != 0);
     decode_bit(visitor, ctx, "xa_filter", (value & (1u << 3)) != 0);
     decode_bit(visitor, ctx, "ignore_bit", (value & (1u << 4)) != 0);
-    decode_bit(visitor, ctx, "read_sectors", (value & (1u << 5)) != 0);
-    decode_bit(visitor, ctx, "sector_size_924", (value & (1u << 6)) != 0);
-    decode_bit(visitor, ctx, "speed_1x", (value & (1u << 7)) != 0);
+    decode_bit(visitor, ctx, "sector_size_924", (value & (1u << 5)) != 0);
+    decode_bit(visitor, ctx, "xa_adpcm", (value & (1u << 6)) != 0);
+    decode_bit(visitor, ctx, "double_speed", (value & (1u << 7)) != 0);
     decode_hex(visitor, ctx, "raw", value & 0xFFu);
     return true;
   case DebugDecoder::Sio0Stat:

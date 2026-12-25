@@ -182,6 +182,10 @@ bool dma_write(Dma* dma, u32 offset, u32 value, u32 width) {
         ch->chcr = value;
         if (dma_channel_has_start_bit(channel)) {
           dma_set_pending(dma, channel, ch->chcr_start != 0);
+          if (channel == DMA_CHANNEL_MDEC_OUT && ch->chcr_start == 0) {
+            dma->mdec_wait_active = false;
+            dma->mdec_wait_cycles = 0;
+          }
         }
       }
       break;
@@ -293,7 +297,8 @@ static void dma_ram_write_word(Machine* machine, u32 address, u32 value) {
 }
 
 static bool dma_trace_active(Machine const* machine) {
-  return machine->debug_trace != nullptr || machine->trace_dev != nullptr;
+  return machine->debug_trace != nullptr ||
+         (machine->trace_dev != nullptr && !machine->trace_dev->finished);
 }
 
 static bool dma_gpu_write_word(Machine* machine, u32 word) {
@@ -311,7 +316,7 @@ static void dma_run_gpu_list(Machine* machine, bool to_device) {
   Dma* dma = &machine->dma;
   DmaChannel* ch = &dma->channel[DMA_CHANNEL_GPU];
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 nodes = 0;
   u32 words = 0;
   bool bus_error = false;
@@ -328,7 +333,7 @@ static void dma_run_gpu_list(Machine* machine, bool to_device) {
 
     u32 header = dma_ram_read_word(machine, addr);
 
-    u32 next = header & DMA_ADDRESS_MASK;
+    u32 next = (header & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
     u32 count = header >> DMA_NODE_COUNT_SHIFT;
 
     if (to_device) {
@@ -372,7 +377,7 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
   Dma* dma = &machine->dma;
   DmaChannel* ch = &dma->channel[DMA_CHANNEL_GPU];
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 step = ch->chcr_step ? DMA_STEP_BACKWARD : DMA_STEP_FORWARD;
   u64 words = 0;
   bool bus_error = false;
@@ -408,6 +413,8 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
       } else {
         gpu_gp0_read_words(&machine->gpu, (u32*)dma_ram_byte(machine, addr),
                            (iz)run);
+        code_cache_note_dma_ram_range(&machine->cache, &machine->bus, addr,
+                                      (u32)run);
       }
       words += run;
       i += run;
@@ -483,7 +490,7 @@ static void dma_run_otc(Machine* machine) {
   Dma* dma = &machine->dma;
   DmaChannel* ch = &dma->channel[DMA_CHANNEL_OTC];
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 count = ch->bcr & DMA_BCR_BLOCK_SIZE_MASK;
   if (count == 0) {
     count = DMA_BCR_FIELD_WRAP;
@@ -523,7 +530,7 @@ static void dma_run_cdrom(Machine* machine) {
     dma->cdrom_underflow_reported = true;
   }
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 words = 0;
   bool bus_error = false;
   for (u64 i = 0; i < word_count; i++) {
@@ -571,7 +578,7 @@ static void dma_run_spu(Machine* machine) {
   // direction; the channel still completes so software cannot hang.
   bool const mode_ok = dma_spu_mode_matches(machine, to_device);
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 words = 0;
   bool bus_error = false;
   u64 i = 0;
@@ -618,12 +625,12 @@ static void dma_run_spu(Machine* machine) {
     }
 
     if (to_device) {
-      u32 word = dma_ram_read_word(machine, addr);
       if (mode_ok) {
+        u32 word = dma_ram_read_word(machine, addr);
         spu_transfer_write_word(&machine->spu, word);
       }
-    } else {
-      u32 word = mode_ok ? spu_transfer_read_word(&machine->spu) : 0u;
+    } else if (mode_ok) {
+      u32 word = spu_transfer_read_word(&machine->spu);
       dma_ram_write_word(machine, addr, word);
     }
 
@@ -665,11 +672,14 @@ static void dma_run_mdec(Machine* machine, bool to_device) {
     if (available < word_count) {
       machine->dma.mdec_wait_active = true;
       machine->dma.mdec_wait_cycles = DMA_MDEC_RECHECK_CYCLES;
+      dma_set_pending(&machine->dma, channel, false);
       return;
     }
   }
+  machine->dma.mdec_wait_active = false;
+  machine->dma.mdec_wait_cycles = 0;
 
-  u32 addr = ch->madr & DMA_ADDRESS_MASK;
+  u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 words = 0;
   bool bus_error = false;
   for (u64 i = 0; i < word_count; i++) {
@@ -755,11 +765,14 @@ u32 dma_next_event_cycles(Dma const* dma) {
 void dma_tick(Machine* machine, u32 cycles) {
   DCHECK(machine);
   Dma* dma = &machine->dma;
+  u32 remaining = cycles;
 
   // An SPU transfer keeps its channel busy for the transfer duration even
   // though the data has already moved.
   if (dma->delay_active) {
-    if (dma->delay_cycles <= cycles) {
+    if (dma->delay_cycles <= remaining) {
+      u32 const elapsed = dma->delay_cycles;
+      remaining -= elapsed;
       dma->delay_active = false;
       dma->delay_cycles = 0;
       if (dma->delay_channel == DMA_CHANNEL_SPU) {
@@ -768,25 +781,29 @@ void dma_tick(Machine* machine, u32 cycles) {
       dma_finish_channel(machine, dma->delay_channel, dma->delay_bus_error,
                          dma->delay_words);
     } else {
-      dma->delay_cycles -= cycles;
+      dma->delay_cycles -= remaining;
+      remaining = 0;
     }
   }
 
   // A waiting MDEC-out transfer retries as decoded output appears.
   if (dma->mdec_wait_active) {
-    if (dma->mdec_wait_cycles <= cycles) {
+    if (dma->mdec_wait_cycles <= remaining) {
+      u32 const elapsed = dma->mdec_wait_cycles;
+      remaining -= elapsed;
       dma->mdec_wait_active = false;
       dma->mdec_wait_cycles = 0;
       dma_run_mdec(machine, false);
     } else {
-      dma->mdec_wait_cycles -= cycles;
+      dma->mdec_wait_cycles -= remaining;
+      remaining = 0;
     }
   }
 
   if (!dma->irq_pending) {
     return;
   }
-  if (dma->irq_delay <= cycles) {
+  if (dma->irq_delay <= remaining) {
     dma->irq_pending = false;
     dma->irq_delay = 0;
     // DICR.bit31 is the level the CPU sees; if software acknowledged the
@@ -795,6 +812,6 @@ void dma_tick(Machine* machine, u32 cycles) {
       interrupts_raise(&machine->interrupts, INTERRUPTS_IRQ_DMA);
     }
   } else {
-    dma->irq_delay -= cycles;
+    dma->irq_delay -= remaining;
   }
 }

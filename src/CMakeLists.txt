@@ -46,10 +46,13 @@ function(slopstation_set_compile_options target)
     )
 endfunction()
 
-function(slopstation_enable_jit target)
+function(slopstation_enable_jit target visibility)
+    if(NOT visibility STREQUAL "PUBLIC" AND NOT visibility STREQUAL "PRIVATE")
+        message(FATAL_ERROR "slopstation_enable_jit: visibility must be PUBLIC or PRIVATE")
+    endif()
     if(SLOPSTATION_BUILD_JIT)
-        target_link_libraries(${target} PRIVATE slopstation_jit)
-        target_compile_definitions(${target} PRIVATE SLOP_ENABLE_JIT=1)
+        target_link_libraries(${target} ${visibility} slopstation_jit)
+        target_compile_definitions(${target} ${visibility} SLOP_ENABLE_JIT=1)
     endif()
 endfunction()
 
@@ -189,10 +192,7 @@ target_include_directories(slopstation_host PUBLIC
 )
 target_link_libraries(slopstation_host PUBLIC slopstation_core PRIVATE stb)
 slopstation_set_compile_options(slopstation_host)
-if(SLOPSTATION_BUILD_JIT)
-    target_link_libraries(slopstation_host PUBLIC slopstation_jit)
-    target_compile_definitions(slopstation_host PUBLIC SLOP_ENABLE_JIT=1)
-endif()
+slopstation_enable_jit(slopstation_host PUBLIC)
 
 # Manifest parsing and the PS-EXE test boot loop used by the ROM runners.
 add_library(slopstation_testing STATIC
@@ -325,7 +325,7 @@ add_executable(slopstation_test_cpu
 
 target_link_libraries(slopstation_test_cpu PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_cpu)
-slopstation_enable_jit(slopstation_test_cpu)
+slopstation_enable_jit(slopstation_test_cpu PRIVATE)
 
 add_executable(slopstation_test_peterlemon
     "tests/peterlemon_runner.cpp"
@@ -334,7 +334,7 @@ add_executable(slopstation_test_peterlemon
 
 target_link_libraries(slopstation_test_peterlemon PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_peterlemon)
-slopstation_enable_jit(slopstation_test_peterlemon)
+slopstation_enable_jit(slopstation_test_peterlemon PRIVATE)
 
 add_executable(slopstation_bench
     "tools/benchmark.cpp"
@@ -342,7 +342,7 @@ add_executable(slopstation_bench
 
 target_link_libraries(slopstation_bench PRIVATE slopstation_core)
 slopstation_set_compile_options(slopstation_bench)
-slopstation_enable_jit(slopstation_bench)
+slopstation_enable_jit(slopstation_bench PRIVATE)
 
 add_executable(slopstation_test_gpu
     "tests/gpu_test_runner.cpp"
@@ -352,7 +352,7 @@ add_executable(slopstation_test_gpu
 
 target_link_libraries(slopstation_test_gpu PRIVATE slopstation_testing stb)
 slopstation_set_compile_options(slopstation_test_gpu)
-slopstation_enable_jit(slopstation_test_gpu)
+slopstation_enable_jit(slopstation_test_gpu PRIVATE)
 
 add_executable(slopstation_test_spu
     "tests/spu_test_runner.cpp"
@@ -361,7 +361,7 @@ add_executable(slopstation_test_spu
 
 target_link_libraries(slopstation_test_spu PRIVATE slopstation_testing)
 slopstation_set_compile_options(slopstation_test_spu)
-slopstation_enable_jit(slopstation_test_spu)
+slopstation_enable_jit(slopstation_test_spu PRIVATE)
 
 if(BUILD_TESTING)
     add_test(NAME slopstation_test_cpu_help COMMAND slopstation_test_cpu --help)

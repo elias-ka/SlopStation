@@ -2496,48 +2496,26 @@ static void agent_cmd_detach(DebugServer* server, char const*, char**, u32) {
   server->halted = server->wait;
 }
 
-struct AgentCommand {
-  char const* name;
-  void (*handler)(DebugServer*, char const*, char**, u32);
+using AgentHandler = void (*)(DebugServer*, char const*, char**, u32);
+
+// Ordered to match AGENT_COMMAND_HELP so command names live in one table.
+static constexpr AgentHandler AGENT_COMMAND_HANDLERS[] = {
+    agent_cmd_state,     agent_cmd_regs,      agent_cmd_read,
+    agent_cmd_write,     agent_cmd_fields,    agent_cmd_step,
+    agent_cmd_run,       agent_cmd_run,       agent_cmd_bp,
+    agent_cmd_snapshot,  agent_cmd_diff,      agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
+    agent_cmd_subsystem, agent_cmd_disas,     agent_cmd_vram,
+    agent_cmd_screenshot, agent_cmd_trace,    agent_cmd_help,
+    agent_cmd_schema,    agent_cmd_detach,
 };
 
-static constexpr AgentCommand AGENT_COMMANDS[] = {
-    {"help", agent_cmd_help},
-    {"schema", agent_cmd_schema},
-    {"detach", agent_cmd_detach},
-    {"state", agent_cmd_state},
-    {"regs", agent_cmd_regs},
-    {"read", agent_cmd_read},
-    {"write", agent_cmd_write},
-    {"fields", agent_cmd_fields},
-    {"bp", agent_cmd_bp},
-    {"step", agent_cmd_step},
-    {"run", agent_cmd_run},
-    {"run-to", agent_cmd_run},
-    {"snapshot", agent_cmd_snapshot},
-    {"diff", agent_cmd_diff},
-    {"disas", agent_cmd_disas},
-    {"trace", agent_cmd_trace},
-    {"screenshot", agent_cmd_screenshot},
-    {"vram", agent_cmd_vram},
-    {"gpu", agent_cmd_subsystem},
-    {"timers", agent_cmd_subsystem},
-    {"dma", agent_cmd_subsystem},
-    {"irq", agent_cmd_subsystem},
-    {"spu", agent_cmd_subsystem},
-    {"cd", agent_cmd_subsystem},
-    {"cdrom", agent_cmd_subsystem},
-    {"mdec", agent_cmd_subsystem},
-    {"sio0", agent_cmd_subsystem},
-    {"pad", agent_cmd_subsystem},
-    {"memcard", agent_cmd_subsystem},
-    {"disc", agent_cmd_subsystem},
-    {"bus", agent_cmd_subsystem},
-    {"cache", agent_cmd_subsystem},
-    {"cpu", agent_cmd_subsystem},
-    {"gte", agent_cmd_subsystem},
-    {"machine", agent_cmd_subsystem},
-};
+static_assert(countof(AGENT_COMMAND_HANDLERS) == countof(AGENT_COMMAND_HELP),
+              "agent handler table must match AGENT_COMMAND_HELP");
 
 static void agent_handle_line(DebugServer* server, char* line) {
   char* tokens[DEBUG_AGENT_MAX_TOKENS] = {};
@@ -2547,9 +2525,9 @@ static void agent_handle_line(DebugServer* server, char* line) {
     return;
   }
   char const* command = tokens[0];
-  for (AgentCommand const& entry : AGENT_COMMANDS) {
-    if (strcmp(command, entry.name) == 0) {
-      entry.handler(server, command, tokens, count);
+  for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
+    if (strcmp(command, AGENT_COMMAND_HELP[i].name) == 0) {
+      AGENT_COMMAND_HANDLERS[i](server, command, tokens, count);
       return;
     }
   }

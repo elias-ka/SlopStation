@@ -60,66 +60,16 @@ iz agent_error_json(char* out, iz cap, char const* code, char const* message,
 }
 
 iz agent_help_json(char* out, iz cap) {
-  struct CommandHelp {
-    char const* name;
-    char const* usage;
-    char const* example;
-  };
-  static constexpr CommandHelp COMMANDS[] = {
-      {"state", "state [--subsystem PATH]", "state --subsystem gpu"},
-      {"regs", "regs [--full]", "regs --full"},
-      {"read", "read ADDR [LEN] [--file PATH]", "read 0x80010000 64"},
-      {"write", "write ADDR HEXBYTES", "write 0x80010000 00000000"},
-      {"fields", "fields PATH [--depth N] [--limit N] [--category C]",
-       "fields spu.voice[3] --depth 2"},
-      {"step", "step [COUNT]", "step 1"},
-      {"run", "run [--max-cycles N] [--max-frames N] [--timeout-ms N]",
-       "run --max-cycles 1000000 --timeout-ms 2000"},
-      {"run-to",
-       "run-to ADDR [--max-cycles N] [--max-frames N] [--timeout-ms N]",
-       "run-to 0x80011C18 --max-cycles 1000000"},
-      {"bp", "bp add ADDR | bp del ID | bp list", "bp add 0x80011C18"},
-      {"snapshot", "snapshot save NAME | snapshot list | snapshot drop NAME",
-       "snapshot save before"},
-      {"diff", "diff BEFORE AFTER", "diff before after"},
-      {"gpu", "gpu", "gpu"},
-      {"timers", "timers", "timers"},
-      {"dma", "dma", "dma"},
-      {"irq", "irq", "irq"},
-      {"spu", "spu", "spu"},
-      {"cd", "cd", "cd"},
-      {"cdrom", "cdrom", "cdrom"},
-      {"mdec", "mdec", "mdec"},
-      {"sio0", "sio0", "sio0"},
-      {"pad", "pad", "pad"},
-      {"memcard", "memcard", "memcard"},
-      {"disc", "disc", "disc"},
-      {"bus", "bus", "bus"},
-      {"cache", "cache", "cache"},
-      {"cpu", "cpu", "cpu"},
-      {"gte", "gte", "gte"},
-      {"machine", "machine", "machine"},
-      {"disas", "disas [ADDR] [COUNT]", "disas 0x80011BF8 8"},
-      {"vram", "vram hash | vram rect X Y W H | vram dump PATH",
-       "vram rect 0 0 16 16"},
-      {"screenshot", "screenshot --file PATH", "screenshot --file shot.png"},
-      {"trace",
-       "trace last-pcs N | trace hits [ADDR...] | trace device [--region NAME] "
-       "[--limit N]",
-       "trace device --region gpu"},
-      {"help", "help", "help"},
-      {"schema", "schema", "schema"},
-      {"detach", "detach", "detach"},
-  };
   iz at = (iz)std::snprintf(out, (size_t)cap,
                             "{\"ok\":true,\"proto\":1,\"commands\":[");
-  u32 command_count = (u32)countof(COMMANDS);
+  u32 command_count = (u32)countof(AGENT_COMMAND_HELP);
   for (u32 i = 0; i < command_count && at > 0 && (size_t)at < (size_t)cap;
        i++) {
     at += (iz)std::snprintf(
         out + at, (size_t)(cap - at),
         "%s{\"name\":\"%s\",\"usage\":\"%s\",\"example\":\"%s\"}", i ? "," : "",
-        COMMANDS[i].name, COMMANDS[i].usage, COMMANDS[i].example);
+        AGENT_COMMAND_HELP[i].name, AGENT_COMMAND_HELP[i].usage,
+        AGENT_COMMAND_HELP[i].example);
   }
   if (at > 0 && (size_t)at < (size_t)cap) {
     at += (iz)std::snprintf(out + at, (size_t)(cap - at), "]}");

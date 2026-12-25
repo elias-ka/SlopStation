@@ -19,14 +19,19 @@ static void usage(char const* name) {
                name);
   std::println("       {} help --json", name);
   std::println("       {} schema", name);
-  std::println(
-      "Commands: state, regs, read, write, fields, step, run, run-to, bp,");
-  std::println(
-      "          snapshot, diff, gpu, timers, dma, irq, spu, cdrom, mdec,");
-  std::println(
-      "          sio0, pad, memcard, disc, bus, cache, cpu, gte, machine,");
-  std::println(
-      "          disas, vram, screenshot, trace, help, schema, detach");
+  std::print("Commands:");
+  iz line_len = 10;
+  for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
+    char const* command = AGENT_COMMAND_HELP[i].name;
+    iz len = (iz)std::strlen(command);
+    if (line_len + 2 + len > 78) {
+      std::print("\n          ");
+      line_len = 10;
+    }
+    std::print("{}{}", i ? ", " : " ", command);
+    line_len += (i ? 2 : 1) + len;
+  }
+  std::println("");
   std::println(
       "Exit codes: 0 success, 1 server error, 2 usage or connection failure");
 }

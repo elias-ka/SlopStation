@@ -900,19 +900,8 @@ static inline void write_palette_semi_pixel(u16* dst, u32 entry, bool semi_flag,
   if ((entry & PALETTE_TRANSPARENT) != 0) {
     return;
   }
-  bool apply_semi = semi_flag && (entry & VRAM_MASK_BIT) != 0;
-  u16 front = (u16)(entry & (VRAM_MASK_BIT - 1u));
-  u16 back = dst[0];
-  u16 out = apply_semi ? blend_semi(back, front, semi_mode) : front;
-  if (mask_check) {
-    out = (back & VRAM_MASK_BIT) ? back : out;
-  }
-  if (mask_set) {
-    out |= VRAM_MASK_BIT;
-  } else {
-    out |= (u16)(entry & VRAM_MASK_BIT);
-  }
-  dst[0] = out;
+  write_texel_semi(dst, (u16)entry, semi_flag, semi_mode, mask_check,
+                   mask_set);
 }
 
 #if defined(_M_X64) || defined(__SSE2__)

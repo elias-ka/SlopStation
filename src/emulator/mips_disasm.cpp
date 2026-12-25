@@ -38,6 +38,7 @@ enum : u32 {
   OP_XORI = 0x0E,
   OP_LUI = 0x0F,
   OP_COP0 = 0x10,
+  OP_COP1 = 0x11,
   OP_COP2 = 0x12,
   OP_LB = 0x20,
   OP_LH = 0x21,
@@ -96,7 +97,13 @@ enum : u32 {
 enum : u32 {
   COP0_MFC0 = 0x00,
   COP0_MTC0 = 0x04,
+  COP0_BC0 = 0x08,
   COP0_RFE = 0x10,
+  COP0_FUNCT_RFE = 0x10,
+};
+
+enum : u32 {
+  COP1_MFC1 = 0x00,
 };
 
 enum : u32 {
@@ -104,6 +111,7 @@ enum : u32 {
   COP2_CFC2 = 0x02,
   COP2_MTC2 = 0x04,
   COP2_CTC2 = 0x06,
+  COP2_BC2 = 0x08,
 };
 
 static char const* reg_name(u32 reg) { return REGS[reg & REG_FIELD_MASK]; }
@@ -356,12 +364,22 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
       fmt(out, cap, "mfc0 %s, $%u", reg_name(rt(word)), rd(word));
     } else if (rs(word) == COP0_MTC0) {
       fmt(out, cap, "mtc0 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP0_RFE) {
+    } else if (rs(word) == COP0_BC0) {
+      fmt_target(out, cap, (rt(word) & 1u) == 0 ? "bc0f" : "bc0t",
+                 branch_addr(pc, word));
+    } else if (rs(word) == COP0_RFE &&
+               funct(word) == COP0_FUNCT_RFE) {
       fmt(out, cap, "rfe");
     } else {
       break;
     }
     return;
+  case OP_COP1:
+    if (rs(word) == COP1_MFC1) {
+      fmt(out, cap, "mfc1 %s, $%u", reg_name(rt(word)), rd(word));
+      return;
+    }
+    break;
   case OP_COP2:
     if (rs(word) == COP2_MFC2) {
       fmt(out, cap, "mfc2 %s, $%u", reg_name(rt(word)), rd(word));
@@ -371,6 +389,9 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
       fmt(out, cap, "mtc2 %s, $%u", reg_name(rt(word)), rd(word));
     } else if (rs(word) == COP2_CTC2) {
       fmt(out, cap, "ctc2 %s, $%u", reg_name(rt(word)), rd(word));
+    } else if (rs(word) == COP2_BC2) {
+      fmt_target(out, cap, (rt(word) & 1u) == 0 ? "bc2f" : "bc2t",
+                 branch_addr(pc, word));
     } else {
       fmt(out, cap, "gte 0x%08X", word);
     }

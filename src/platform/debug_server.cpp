@@ -763,27 +763,6 @@ static void send_console(DebugServer* server, Str text) {
   }
 }
 
-static iz monitor_tokenize(char* command, char* tokens[], iz capacity) {
-  iz token_count = 0;
-  char* cursor = command;
-  while (*cursor && token_count < capacity) {
-    while (*cursor == ' ') {
-      cursor++;
-    }
-    if (!*cursor) {
-      break;
-    }
-    tokens[token_count++] = cursor;
-    while (*cursor && *cursor != ' ') {
-      cursor++;
-    }
-    if (*cursor) {
-      *cursor++ = 0;
-    }
-  }
-  return token_count;
-}
-
 static bool guest_disassemble(DebugServer* server, u32 pc, char* instruction,
                               iz cap, u32* word_out) {
   u8 bytes[4] = {};
@@ -843,43 +822,49 @@ static void monitor_disas(DebugServer* server, TextBuffer* text, char** tokens,
   send_ok(server);
 }
 
-static void monitor_fields(DebugServer* server, TextBuffer* text, char** tokens,
-                           iz token_count) {
+struct FieldQuery {
   char const* path = nullptr;
   u32 depth = 1;
   u32 limit = 0;
   DebugFieldCategory category = DebugFieldCategory::Count;
-  bool explicit_fields =
-      token_count > 0 && str_compare(str_from_cstr(tokens[0]), "fields") == 0;
-  u32 start = explicit_fields ? 1 : 0;
-  if (start < (u32)token_count) {
-    path = tokens[start++];
-    if (str_find(str_from_cstr(path), ".") >= 0) {
-      depth = 2;
-    }
-  }
-  for (u32 i = start; i < (u32)token_count; i++) {
-    if (str_compare(str_from_cstr(tokens[i]), "--depth") == 0 &&
-        i + 1 < (u32)token_count) {
-      ++i;
-      depth = parse_dec_u32(tokens[i], (iz)strlen(tokens[i]));
-    } else if (str_compare(str_from_cstr(tokens[i]), "--limit") == 0 &&
-               i + 1 < (u32)token_count) {
-      ++i;
-      limit = parse_dec_u32(tokens[i], (iz)strlen(tokens[i]));
-    } else if (str_compare(str_from_cstr(tokens[i]), "--category") == 0 &&
-               i + 1 < (u32)token_count) {
-      debug_category_from_name(str_from_cstr(tokens[++i]), &category);
-    }
-  }
+};
 
-  if (!path) {
+// Shared by the RSP monitor and agent `fields` command. `path_index` is the
+// token position of the path when present; options follow it.
+static FieldQuery parse_field_query(char** tokens, u32 token_count,
+                                    u32 path_index) {
+  FieldQuery query{};
+  u32 start = path_index;
+  if (start < token_count) {
+    query.path = tokens[start++];
+    if (str_find(str_from_cstr(query.path), ".") >= 0) {
+      query.depth = 2;
+    }
+  }
+  for (u32 i = start; i < token_count; i++) {
+    if (strcmp(tokens[i], "--depth") == 0 && i + 1 < token_count) {
+      query.depth = parse_dec_u32(tokens[++i], (iz)strlen(tokens[i]));
+    } else if (strcmp(tokens[i], "--limit") == 0 && i + 1 < token_count) {
+      query.limit = parse_dec_u32(tokens[++i], (iz)strlen(tokens[i]));
+    } else if (strcmp(tokens[i], "--category") == 0 && i + 1 < token_count) {
+      debug_category_from_name(str_from_cstr(tokens[++i]), &query.category);
+    }
+  }
+  return query;
+}
+
+static void monitor_fields(DebugServer* server, TextBuffer* text, char** tokens,
+                           iz token_count) {
+  u32 path_index =
+      token_count > 0 && strcmp(tokens[0], "fields") == 0 ? 1u : 0u;
+  FieldQuery query = parse_field_query(tokens, (u32)token_count, path_index);
+  if (!query.path) {
     send_console(server, "missing subsystem or path\n");
     send_ok(server);
     return;
   }
-  debug_state_list(server->state, str_from_cstr(path), depth, category, limit,
-                   field_visitor, text);
+  debug_state_list(server->state, str_from_cstr(query.path), query.depth,
+                   query.category, query.limit, field_visitor, text);
   send_console(server, {text->data, text->len});
   send_ok(server);
 }
@@ -912,7 +897,8 @@ static void monitor_command(DebugServer* server, char* command,
   }
 
   char* tokens[DEBUG_AGENT_MAX_TOKENS] = {};
-  iz token_count = monitor_tokenize(command, tokens, DEBUG_AGENT_MAX_TOKENS);
+  iz token_count =
+      (iz)agent_tokenize(command, tokens, DEBUG_AGENT_MAX_TOKENS);
   if (token_count > 0 && str_compare(str_from_cstr(tokens[0]), "disas") == 0) {
     monitor_disas(server, &text, tokens, token_count);
     return;
@@ -2024,19 +2010,8 @@ static void agent_cmd_fields(DebugServer* server, char const*, char** tokens,
     agent_error(server, "bad_request", "fields needs a path", "");
     return;
   }
-  u32 depth = strchr(tokens[1], '.') ? 2 : 1;
-  u32 limit = 0;
-  DebugFieldCategory category = DebugFieldCategory::Count;
-  for (u32 i = 2; i + 1 < count; i++) {
-    if (strcmp(tokens[i], "--depth") == 0) {
-      depth = parse_u32_auto(tokens[++i]);
-    } else if (strcmp(tokens[i], "--limit") == 0) {
-      limit = parse_u32_auto(tokens[++i]);
-    } else if (strcmp(tokens[i], "--category") == 0) {
-      debug_category_from_name(str_from_cstr(tokens[++i]), &category);
-    }
-  }
-  agent_fields(server, tokens[1], depth, category, limit);
+  FieldQuery query = parse_field_query(tokens, count, 1);
+  agent_fields(server, query.path, query.depth, query.category, query.limit);
   return;
 }
 

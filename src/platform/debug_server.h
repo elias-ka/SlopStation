@@ -9,7 +9,6 @@ struct DebugServer;
 struct DebugServerConfig {
   Str address; // "[host:]port", empty means 127.0.0.1:1234
   bool wait = false;
-  bool break_at_entry = false;
   bool json = false;
 };
 

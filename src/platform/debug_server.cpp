@@ -75,7 +75,6 @@ inline constexpr u32 AGENT_DIFF_HEX_MAX_BYTES = 8;
 inline constexpr u32 AGENT_TRACE_DEFAULT_PCS = 16;
 inline constexpr u32 AGENT_VRAM_RECT_MAX_PIXELS = 4096;
 inline constexpr u32 AGENT_SCREENSHOT_BYTES_PER_PIXEL = 4;
-inline constexpr iz AGENT_SCREENSHOT_SCRATCH_HEADROOM = 1 << 20;
 
 inline constexpr u32 RSP_CONSOLE_CHUNK_BYTES = 512;
 inline constexpr char QXFER_FEATURES_PREFIX[] = "qXfer:features:read:";
@@ -122,7 +121,6 @@ inline constexpr u32 DEBUG_RSP_CONSOLE_PAYLOAD_MAX =
     1 + RSP_CONSOLE_CHUNK_BYTES * 2 + 1;
 
 struct DebugServer {
-  Arena* arena;
   Machine* machine;
   DebugState* state;
   char host[64];
@@ -225,22 +223,6 @@ static void text_append_json_string(TextBuffer* text, char const* value) {
   iz const len = agent_json_string(escaped, (iz)sizeof(escaped), value);
   if (len > 0) {
     text_append(text, {escaped, len});
-  }
-}
-
-static void appendf(char* out, iz cap, u32* len, char const* format, ...) {
-  if (*len >= (u32)cap) {
-    return;
-  }
-  va_list args;
-  va_start(args, format);
-  int written = std::vsnprintf(out + *len, (size_t)(cap - *len), format, args);
-  va_end(args);
-  if (written > 0) {
-    *len += (u32)written;
-    if (*len >= (u32)cap) {
-      *len = (u32)cap - 1;
-    }
   }
 }
 
@@ -355,31 +337,31 @@ static void init_registers(DebugServer* server) {
 }
 
 static void build_xml(DebugServer* server) {
-  u32 len = 0;
-  appendf(server->xml, (iz)sizeof(server->xml), &len,
-          "<?xml version=\"1.0\"?>\n<target version=\"1.0\">\n"
-          "<architecture>mips</architecture>\n"
-          "<feature name=\"org.gnu.gdb.mips.cpu\">\n");
+  TextBuffer text = {server->xml, (iz)sizeof(server->xml), 0};
+  text_appendf(&text,
+               "<?xml version=\"1.0\"?>\n<target version=\"1.0\">\n"
+               "<architecture>mips</architecture>\n"
+               "<feature name=\"org.gnu.gdb.mips.cpu\">\n");
   for (u32 i = 0; i < server->reg_count; i++) {
     if (i == DEBUG_REG_COP0_START) {
-      appendf(server->xml, (iz)sizeof(server->xml), &len,
-              "</feature>\n<feature name=\"slopstation.cop0\">\n");
+      text_appendf(&text,
+                   "</feature>\n<feature name=\"slopstation.cop0\">\n");
     } else if (i == DEBUG_REG_GTE_START) {
-      appendf(server->xml, (iz)sizeof(server->xml), &len,
-              "</feature>\n<feature name=\"slopstation.gte\">\n");
+      text_appendf(&text,
+                   "</feature>\n<feature name=\"slopstation.gte\">\n");
     }
     RegDef const& reg = server->regs[i];
     char const* generic = i == DEBUG_REG_PC   ? " generic=\"pc\""
                           : i == DEBUG_REG_SP ? " generic=\"sp\""
                                               : "";
     char const* type = i == DEBUG_REG_PC ? "code_ptr" : "uint32";
-    appendf(server->xml, (iz)sizeof(server->xml), &len,
-            "<reg name=\"%s\" bitsize=\"32\" type=\"%s\" regnum=\"%u\"%s/>\n",
-            reg.name, type, i, generic);
+    text_appendf(&text,
+                 "<reg name=\"%s\" bitsize=\"32\" type=\"%s\" "
+                 "regnum=\"%u\"%s/>\n",
+                 reg.name, type, i, generic);
   }
-  appendf(server->xml, (iz)sizeof(server->xml), &len,
-          "</feature>\n</target>\n");
-  server->xml_len = len;
+  text_appendf(&text, "</feature>\n</target>\n");
+  server->xml_len = (u32)text.len;
 }
 
 static u32 read_reg(DebugServer* server, RegDef const& reg) {
@@ -1301,7 +1283,6 @@ DebugServer* debug_server_create(Arena* arena, Machine* machine,
   CHECK(arena);
   CHECK(machine);
   DebugServer* server = push_struct(arena, DebugServer);
-  server->arena = arena;
   server->machine = machine;
   server->state = debug_state_create(arena, machine);
   machine->debug_trace = debug_trace_callback;
@@ -1865,7 +1846,7 @@ static void agent_cmd_regs(DebugServer* server, char const*, char** tokens,
                            u32 count) {
   bool full = false;
   for (u32 i = 1; i < count; i++) {
-    if (strcmp(tokens[i], "--full") == 0 || strcmp(tokens[i], "--gte") == 0) {
+    if (strcmp(tokens[i], "--full") == 0) {
       full = true;
     }
   }
@@ -2364,14 +2345,8 @@ static void agent_cmd_screenshot(DebugServer* server, char const*,
     return;
   }
   GpuDisplayArea area = gpu_display_area(&server->machine->gpu);
-  if (area.width == 0 || area.height == 0 || area.width > GPU_VRAM_WIDTH ||
-      area.height > GPU_VRAM_HEIGHT) {
-    agent_error(server, "screenshot_failed", "no valid display area", "");
-    return;
-  }
   iz scratch_bytes =
-      (iz)area.width * area.height * AGENT_SCREENSHOT_BYTES_PER_PIXEL +
-      AGENT_SCREENSHOT_SCRATCH_HEADROOM;
+      (iz)area.width * area.height * AGENT_SCREENSHOT_BYTES_PER_PIXEL;
   Arena* scratch = arena_create(scratch_bytes);
   DEFER({ arena_destroy(scratch); });
   u32* pixels = push_array(scratch, u32, (iz)area.width * area.height);
@@ -2396,10 +2371,6 @@ static void agent_cmd_screenshot(DebugServer* server, char const*,
 static void agent_vram_hash(DebugServer* server) {
   u64 hash = FNV1A_64_OFFSET_BASIS;
   u8 const* vram = (u8 const*)server->machine->gpu.vram;
-  if (!vram) {
-    agent_error(server, "vram_failed", "could not read VRAM", "");
-    return;
-  }
   for (u32 offset = 0; offset < DEBUG_VRAM_BYTES; offset++) {
     hash ^= vram[offset];
     hash *= FNV1A_64_PRIME;
@@ -2435,9 +2406,7 @@ static void agent_vram_rect(DebugServer* server, char** tokens) {
       u32 offset = (((y + row) & (GPU_VRAM_HEIGHT - 1u)) * GPU_VRAM_WIDTH +
                     ((x + col) & (GPU_VRAM_WIDTH - 1u))) *
                    DEBUG_VRAM_BYTES_PER_PIXEL;
-      if (vram) {
-        mem_copy(&pixel, vram + offset, 2);
-      }
+      mem_copy(&pixel, vram + offset, 2);
       text_appendf(&text, "%s%u", (row || col) ? "," : "", pixel);
     }
   }
@@ -2456,8 +2425,7 @@ static void agent_vram_dump(DebugServer* server, char** tokens) {
   {
     DEFER({ std::fclose(file); });
     u8 const* vram = (u8 const*)server->machine->gpu.vram;
-    ok = vram &&
-         std::fwrite(vram, 1, DEBUG_VRAM_BYTES, file) == DEBUG_VRAM_BYTES;
+    ok = std::fwrite(vram, 1, DEBUG_VRAM_BYTES, file) == DEBUG_VRAM_BYTES;
   }
   if (!ok) {
     agent_error(server, "file_error", "could not write VRAM dump", "");

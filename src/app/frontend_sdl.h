@@ -33,8 +33,8 @@ struct FrontendControllerConfig {
 // geometry and `scale_requested` is false it is reused (validated against the
 // connected displays); otherwise the window opens at `scale` whole multiples
 // of the base image (0 = the largest multiple that fits, reduced to fit).
-// `title` is the game title shown after the `SlopStation | ` prefix (or no
-// suffix when empty). When `sink` is supplied its push target is installed; the
+// `title` is the game title shown after the `SlopStation <version> | ` prefix
+// (or no suffix when empty). When `sink` is supplied its push target is installed; the
 // audio device itself opens on the first frontend_set_audio_enabled(true) so
 // `--no-audio` runs never create a device. Everything the frontend owns is
 // allocated from `arena`, which must outlive the frontend value.
@@ -152,7 +152,8 @@ void frontend_reset_pad_feedback(Frontend* frontend);
 // next call; the frontend only reads it, from the worker thread.
 void frontend_set_gpu(Frontend* frontend, Gpu const* gpu);
 
-// Sets the window title to `SlopStation` or `SlopStation | <title>`.
+// Sets the window title to `SlopStation <version>` or
+// `SlopStation <version> | <title>`.
 void frontend_set_title(Frontend* frontend, Str title);
 
 // Stops or resumes the audio device without closing it. Pausing keeps the

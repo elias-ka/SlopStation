@@ -71,7 +71,6 @@ enum class DebugDecoder : u8 {
   SpuStatus,
   SpuAdsr1,
   SpuAdsr2,
-  CdromStat,
   CdromCause,
   CdromCommand,
   CdromMode,

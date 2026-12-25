@@ -145,14 +145,6 @@ struct Cdrom {
   };
   u8 filter_file;
   u8 filter_channel;
-  // Status byte mirrored to the host. ps1_docs/cdr/cdromdrive.md.
-  union {
-    u8 stat;
-    BitField<1, 1, u8> stat_motor;
-    BitField<5, 1, u8> stat_reading;
-    BitField<6, 1, u8> stat_seeking;
-    BitField<7, 1, u8> stat_playing;
-  };
   u8 atv[4]; // CD-DA mix matrix, 80h = unity
   bool cdda_muted;
 
@@ -201,6 +193,25 @@ struct Cdrom {
   // sector boundaries.
   RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS> xa_queue;
 };
+
+// Status byte reported to the host, derived from the transport flags so the
+// mirrors cannot drift. ps1_docs/cdr/cdromdrive.md.
+inline u8 cdrom_status(Cdrom const* cdrom) {
+  u8 status = 0;
+  if (cdrom->motor_on) {
+    status |= CDROM_STAT_MOTOR;
+  }
+  if (cdrom->reading) {
+    status |= CDROM_STAT_READING;
+  }
+  if (cdrom->seeking) {
+    status |= CDROM_STAT_SEEKING;
+  }
+  if (cdrom->playing) {
+    status |= CDROM_STAT_PLAYING;
+  }
+  return status;
+}
 
 // True when `cdrom_step` has timed state or a deliverable response to advance.
 // The per-instruction machine step uses it to skip the call while idle.

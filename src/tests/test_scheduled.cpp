@@ -483,9 +483,7 @@ void test_machine_scheduled_cdrom() {
   machine_set_spu_clock(seek, SpuClock::Host);
   Cdrom* sc = &seek->cdrom;
   sc->motor_on = true;
-  sc->stat_motor = 1;
   sc->seeking = true;
-  sc->stat_seeking = 1;
   sc->target_lba = 5;
   sc->seek_timer = CDROM_SEEK_CYCLES;
   seek->bus.immediate = false;
@@ -494,7 +492,7 @@ void test_machine_scheduled_cdrom() {
             seek->cpu.cycles_total <=
                 (u64)CDROM_SEEK_CYCLES + (u64)BLOCK_MAX_OPS,
         "scheduled run stops at seek completion");
-  check(!sc->seeking && sc->stat_seeking == 0 && sc->position_lba == 5 &&
+  check(!sc->seeking && (cdrom_status(sc) & CDROM_STAT_SEEKING) == 0 && sc->position_lba == 5 &&
             sc->position_valid,
         "seek completes at its timer deadline");
   check(sc->cause == CDROM_CAUSE_COMPLETE, "seek completion becomes visible");
@@ -508,11 +506,9 @@ void test_machine_scheduled_cdrom() {
   machine_set_spu_clock(read, SpuClock::Host);
   Cdrom* rc = &read->cdrom;
   rc->motor_on = true;
-  rc->stat_motor = 1;
   rc->position_lba = 0;
   rc->position_valid = true;
   rc->reading = true;
-  rc->stat_reading = 1;
   rc->sector_timer = CDROM_SECTOR_CYCLES;
   read->bus.immediate = false;
   machine_run(read, CDROM_SECTOR_CYCLES, false);

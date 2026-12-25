@@ -94,7 +94,7 @@ void test_cdda_playback() {
   cdrom_clear_cause(machine);
   cdrom_step(&machine->cdrom, CDROM_SEEK_CYCLES);
   check(machine->cdrom.playing, "cdda playback starts");
-  check((machine->cdrom.stat & CDROM_STAT_PLAYING) != 0,
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_PLAYING) != 0,
         "cdda reports playing");
 
   s16 left = 0;

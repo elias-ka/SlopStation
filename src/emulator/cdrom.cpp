@@ -312,7 +312,7 @@ static void cdrom_push_response(Cdrom* cdrom, u8 cause, u8 const* bytes,
 }
 
 static void cdrom_push_status_response(Cdrom* cdrom, u8 cause) {
-  u8 stat = cdrom->stat;
+  u8 stat = cdrom_status(cdrom);
   cdrom_push_response(cdrom, cause, &stat, 1);
 }
 
@@ -336,7 +336,7 @@ static void cdrom_push_drive_cause(Cdrom* cdrom, u8 cause, u8 const* bytes,
 }
 
 static void cdrom_push_drive_status(Cdrom* cdrom, u8 cause) {
-  u8 stat = cdrom->stat;
+  u8 stat = cdrom_status(cdrom);
   cdrom_push_drive_cause(cdrom, cause, &stat, 1);
 }
 
@@ -624,10 +624,6 @@ static void cdrom_start_seek(Cdrom* cdrom, bool read_after, bool play_after) {
   cdrom->play_after_seek = play_after;
   cdrom->motor_on = true;
   cdrom->seek_timer = CDROM_SEEK_CYCLES;
-  cdrom->stat_reading = 0;
-  cdrom->stat_playing = 0;
-  cdrom->stat_seeking = 1;
-  cdrom->stat_motor = 1;
 }
 
 static void cdrom_cancel_transport(Cdrom* cdrom) {
@@ -642,8 +638,6 @@ static void cdrom_cancel_transport(Cdrom* cdrom) {
 
 static void cdrom_seek_complete(Cdrom* cdrom) {
   cdrom->seeking = false;
-  cdrom->stat_seeking = 0;
-  cdrom->stat_motor = 1;
   cdrom->position_lba = cdrom->target_lba;
   cdrom->position_valid = true;
 
@@ -659,10 +653,6 @@ static void cdrom_seek_complete(Cdrom* cdrom) {
     cdrom->cdda_frame = 0;
     cdrom->sector_timer = 0;
     cdrom_xa_clear(cdrom);
-    cdrom->stat_seeking = 0;
-    cdrom->stat_reading = 0;
-    cdrom->stat_playing = 1;
-    cdrom->stat_motor = 1;
     return;
   }
 
@@ -673,7 +663,6 @@ static void cdrom_seek_complete(Cdrom* cdrom) {
     cdrom->reading = true;
     cdrom->sector_timer = cdrom_sector_cycles(cdrom);
     cdrom_xa_clear(cdrom);
-    cdrom->stat_reading = 1;
     return;
   }
 
@@ -688,7 +677,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
       count > info.max_params) {
     // Unimplemented commands report 40h; a known command with the wrong
     // parameter count reports 20h.
-    cdrom_error(cdrom, cdrom->stat,
+    cdrom_error(cdrom, cdrom_status(cdrom),
                 info.name == nullptr ? CDROM_ERROR_INVALID_COMMAND
                                      : CDROM_ERROR_WRONG_PARAMETER_COUNT);
     return;
@@ -703,7 +692,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     DiscMsf msf{params[0], params[1], params[2]};
     u32 lba = 0;
     if (!disc_msf_to_lba(msf, &lba)) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
       break;
     }
     cdrom->target_lba = lba;
@@ -715,7 +704,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     u8 track_number = 0;
     if (count >= 1) {
       if (!disc_bcd_valid(params[0])) {
-        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+        cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
         break;
       }
       track_number = disc_from_bcd(params[0]);
@@ -749,7 +738,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
 
     if (!have_start || start_track < 0 ||
         cdrom->disc.tracks[start_track].mode != DiscTrackMode::Audio) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
       break;
     }
 
@@ -764,7 +753,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
   case CDROM_CMD_SEEKL:
   case CDROM_CMD_SEEKP: {
     if (cdrom->target_lba >= cdrom->disc.lead_out_lba) {
-      cdrom_error(cdrom, (u8)(cdrom->stat | CDROM_STAT_SEEK_ERROR),
+      cdrom_error(cdrom, (u8)(cdrom_status(cdrom) | CDROM_STAT_SEEK_ERROR),
                   CDROM_ERROR_SEEK);
       break;
     }
@@ -776,7 +765,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
   case CDROM_CMD_GETLOCL: {
     bool explicit_seek = cdrom->seeking && !cdrom->read_after_seek;
     if (!cdrom->motor_on || !cdrom->position_valid || explicit_seek) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     u32 lba = (cdrom->reading && cdrom->last_data_lba != CDROM_INVALID_LBA)
@@ -785,7 +774,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     DiscSector sector;
     if (!disc_read_sector(&cdrom->disc, lba, &sector) ||
         sector.mode == (u8)DiscTrackMode::Audio) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     u8 response[CDROM_GETLOC_RESPONSE_SIZE];
@@ -801,13 +790,13 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     // It only fails while the drive is spun down.
     // ps1_docs/cdr/cdromdrive.md, GetlocP.
     if (!cdrom->motor_on) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     u32 lba = cdrom->position_lba;
     DiscPosition position{};
     if (!disc_position(&cdrom->disc, lba, &position)) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     u8 response[CDROM_GETLOC_RESPONSE_SIZE] = {
@@ -821,11 +810,11 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
   }
   case CDROM_CMD_GETTN: {
     if (cdrom->disc.track_count == 0) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
       break;
     }
     u8 response[3] = {
-        cdrom->stat,
+        cdrom_status(cdrom),
         disc_to_bcd(cdrom->disc.tracks[0].number),
         disc_to_bcd(cdrom->disc.tracks[cdrom->disc.track_count - 1].number),
     };
@@ -834,7 +823,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
   }
   case CDROM_CMD_GETTD: {
     if (!disc_bcd_valid(params[0])) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
       break;
     }
     u32 track_number = disc_from_bcd(params[0]);
@@ -842,13 +831,13 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     if (track_number != 0) {
       iz index = cdrom_find_track(cdrom, track_number);
       if (index < 0) {
-        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+        cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
         break;
       }
       lba = cdrom->disc.tracks[index].start_lba;
     }
     DiscMsf msf = disc_lba_to_msf(lba);
-    u8 response[3] = {cdrom->stat, msf.minute, msf.second};
+    u8 response[3] = {cdrom_status(cdrom), msf.minute, msf.second};
     cdrom_push_response(cdrom, CDROM_CAUSE_ACK, response, 3);
     break;
   }
@@ -862,7 +851,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
       iz track = disc_track_at(&cdrom->disc, check_lba);
       if (track >= 0 &&
           cdrom->disc.tracks[track].mode == DiscTrackMode::Audio) {
-        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_COMMAND);
+        cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_COMMAND);
         break;
       }
     }
@@ -885,15 +874,14 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     // ps1_docs/cdr/cdromdrive.md, MotorOn: works only while the motor is
     // off, and does not pause reading or playback.
     if (!cdrom->disc.present) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     if (cdrom->motor_on) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_WRONG_PARAMETER_COUNT);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_WRONG_PARAMETER_COUNT);
       break;
     }
     cdrom->motor_on = true;
-    cdrom->stat_motor = 1;
     cdrom_push_status_response(cdrom, CDROM_CAUSE_ACK);
     cdrom_push_status_response(cdrom, CDROM_CAUSE_COMPLETE);
     break;
@@ -903,36 +891,29 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     // and the implicit seek of ReadN/ReadS/Play.
     // ps1_docs/cdr/cdromdrive.md, Pause.
     if (cdrom->seeking) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
-    u8 ack_stat = cdrom->stat;
+    u8 ack_stat = cdrom_status(cdrom);
     cdrom->reading = false;
     cdrom->playing = false;
     cdrom->read_after_seek = false;
     cdrom_xa_clear(cdrom);
     cdrom->sector_timer = 0;
-    cdrom->stat_reading = 0;
-    cdrom->stat_playing = 0;
-    cdrom->stat_seeking = 0;
-    cdrom->stat_motor = 1;
-    u8 complete_stat = cdrom->stat;
+    cdrom->motor_on = true;
+    u8 complete_stat = cdrom_status(cdrom);
     cdrom_push_response(cdrom, CDROM_CAUSE_ACK, &ack_stat, 1);
     cdrom_push_response(cdrom, CDROM_CAUSE_COMPLETE, &complete_stat, 1);
     break;
   }
   case CDROM_CMD_STOP: {
-    u8 ack_stat = cdrom->stat;
+    u8 ack_stat = cdrom_status(cdrom);
     cdrom_cancel_transport(cdrom);
     cdrom->position_valid = false;
     cdrom->motor_on = false;
     cdrom->sector_timer = 0;
-    cdrom->stat_reading = 0;
-    cdrom->stat_playing = 0;
-    cdrom->stat_seeking = 0;
-    cdrom->stat_motor = 0;
     cdrom->position_lba = 0;
-    u8 complete_stat = cdrom->stat;
+    u8 complete_stat = cdrom_status(cdrom);
     cdrom_push_response(cdrom, CDROM_CAUSE_ACK, &ack_stat, 1);
     cdrom_push_response(cdrom, CDROM_CAUSE_COMPLETE, &complete_stat, 1);
     break;
@@ -947,7 +928,6 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     cdrom_cancel_transport(cdrom);
     cdrom->position_valid = false;
     cdrom->motor_on = false;
-    cdrom->stat = 0;
     cdrom->position_lba = 0;
     cdrom->sector_timer = 0;
     cdrom_push_status_response(cdrom, CDROM_CAUSE_ACK);
@@ -959,11 +939,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     // ps1_docs/cdr/cdromdrive.md, ReadTOC.
     cdrom_cancel_transport(cdrom);
     cdrom->sector_timer = 0;
-    cdrom->stat_reading = 0;
-    cdrom->stat_playing = 0;
-    cdrom->stat_seeking = 0;
     cdrom->motor_on = true;
-    cdrom->stat_motor = 1;
     cdrom_push_status_response(cdrom, CDROM_CAUSE_ACK);
     cdrom_push_status_response(cdrom, CDROM_CAUSE_COMPLETE);
     break;
@@ -983,7 +959,6 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     if (cdrom->disc.present) {
       // GetID spins the drive up before it reports.
       cdrom->motor_on = true;
-      cdrom->stat_motor = 1;
     }
     u8 region = CDROM_ID_REGION_AMERICA;
     if (cdrom->region == ConsoleRegion::Europe) {
@@ -991,7 +966,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     } else if (cdrom->region == ConsoleRegion::Japan) {
       region = CDROM_ID_REGION_JAPAN;
     }
-    u8 response[CDROM_GETID_RESPONSE_SIZE] = {cdrom->stat, 0x00, 0x20, 0x00,
+    u8 response[CDROM_GETID_RESPONSE_SIZE] = {cdrom_status(cdrom), 0x00, 0x20, 0x00,
                                               'S',         'C',  'E',  region};
     cdrom_push_status_response(cdrom, CDROM_CAUSE_ACK);
     cdrom_push_response(cdrom, CDROM_CAUSE_COMPLETE, response,
@@ -999,7 +974,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     break;
   }
   case CDROM_CMD_GETPARAM: {
-    u8 response[CDROM_GETPARAM_RESPONSE_SIZE] = {cdrom->stat, cdrom->mode, 0x00,
+    u8 response[CDROM_GETPARAM_RESPONSE_SIZE] = {cdrom_status(cdrom), cdrom->mode, 0x00,
                                                  cdrom->filter_file,
                                                  cdrom->filter_channel};
     cdrom_push_response(cdrom, CDROM_CAUSE_ACK, response,
@@ -1019,7 +994,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
       cdrom_push_response(cdrom, CDROM_CAUSE_ACK, (u8 const*)text.data,
                           (u8)text.len);
     } else {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
     }
     break;
   }
@@ -1029,17 +1004,13 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     if (cdrom->init_pending) {
       break;
     }
-    u8 ack_stat = cdrom->stat;
+    u8 ack_stat = cdrom_status(cdrom);
     cdrom_cancel_transport(cdrom);
     cdrom->position_valid = false;
     cdrom->motor_on = true;
     cdrom->mode = CDROM_INIT_MODE;
-    cdrom->stat_reading = 0;
-    cdrom->stat_playing = 0;
-    cdrom->stat_seeking = 0;
-    cdrom->stat_motor = 1;
     cdrom->init_pending = true;
-    u8 complete_stat = cdrom->stat;
+    u8 complete_stat = cdrom_status(cdrom);
     cdrom_push_response(cdrom, CDROM_CAUSE_ACK, &ack_stat, 1);
     cdrom_push_response(cdrom, CDROM_CAUSE_COMPLETE, &complete_stat, 1);
     break;
@@ -1048,11 +1019,11 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     u8 adr = (u8)(params[0] & 0x0Fu);
     u8 point = params[1];
     if (!cdrom->motor_on) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_CANNOT_EXECUTE);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
     if (adr != CDROM_Q_ADR_POSITION) {
-      cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
       break;
     }
 
@@ -1062,13 +1033,13 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
       lba = cdrom->disc.lead_out_lba;
     } else {
       if (!disc_bcd_valid(point)) {
-        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+        cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
         break;
       }
       u8 number = disc_from_bcd(point);
       iz track = cdrom_find_track(cdrom, number);
       if (track < 0) {
-        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+        cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
         break;
       }
       lba = cdrom->disc.tracks[track].start_lba;
@@ -1094,7 +1065,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     break;
   }
   default: {
-    cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_COMMAND);
+    cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_COMMAND);
     break;
   }
   }
@@ -1281,7 +1252,6 @@ static SLOP_FORCEINLINE void cdrom_xa_frame(Cdrom* cdrom, s16* left,
 
 static void cdrom_finish_reading(Cdrom* cdrom) {
   cdrom->reading = false;
-  cdrom->stat_reading = 0;
   cdrom_push_drive_status(cdrom, CDROM_CAUSE_END);
 }
 
@@ -1361,7 +1331,6 @@ static void cdrom_deliver_sector(Cdrom* cdrom) {
 static void cdrom_end_playback(Cdrom* cdrom) {
   cdrom->playing = false;
   cdrom->cdda_frame = 0;
-  cdrom->stat_playing = 0;
   if (cdrom->mode_autopause) {
     cdrom_push_drive_status(cdrom, CDROM_CAUSE_END);
   }
@@ -1379,7 +1348,7 @@ static void cdrom_push_play_report(Cdrom* cdrom) {
     return;
   }
   u8 report[CDROM_PLAY_REPORT_SIZE] = {
-      cdrom->stat,
+      cdrom_status(cdrom),
       position.track,
       position.index,
       position.absolute.minute,

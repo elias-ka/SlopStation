@@ -172,7 +172,6 @@ DECODERS = {
     ("Spu", "status"): "SpuStatus",
     ("SpuVoice", "adsr1_reg"): "SpuAdsr1",
     ("SpuVoice", "adsr2_reg"): "SpuAdsr2",
-    ("Cdrom", "stat"): "CdromStat",
     ("Cdrom", "cause"): "CdromCause",
     ("Cdrom", "command"): "CdromCommand",
     ("Cdrom", "mode"): "CdromMode",

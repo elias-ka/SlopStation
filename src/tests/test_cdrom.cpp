@@ -73,7 +73,6 @@ void test_cdrom_registers() {
   bus_write8(&machine->bus, CDROM_REG_INDEX, 1);
   bus_write8(&machine->bus, CDROM_REG_PARAMETER, 0x1F);
   machine->cdrom.motor_on = true;
-  machine->cdrom.stat = CDROM_STAT_MOTOR;
   machine->cdrom.position_lba = 7;
   bus_write8(&machine->bus, CDROM_REG_REQUEST, 0x80);
   check((bus_read8(&machine->bus, CDROM_REG_INDEX) & 3) == 0,
@@ -114,7 +113,7 @@ void test_cdrom_causes() {
 
   bus_write8(&machine->bus, CDROM_REG_RESPONSE, CDROM_CMD_INIT);
   machine->cdrom.command_timer = 0;
-  u8 const before_status = machine->cdrom.stat;
+  u8 const before_status = cdrom_status(&machine->cdrom);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "init acknowledges first");
   check(machine->cdrom.pending_count == 1, "completion waits in the queue");
@@ -130,7 +129,7 @@ void test_cdrom_causes() {
   bus_write8(&machine->bus, CDROM_REG_REQUEST, 0x07);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "completion is promoted");
-  check((u8)bus_read8(&machine->bus, CDROM_REG_RESPONSE) == machine->cdrom.stat,
+  check((u8)bus_read8(&machine->bus, CDROM_REG_RESPONSE) == cdrom_status(&machine->cdrom),
         "init completion reports the status after the transition");
   machine_step(machine);
   check((bus_read16(&machine->bus, INTERRUPTS_BASE) & irq2) != 0,
@@ -203,7 +202,7 @@ void test_cdrom_commands() {
   cdrom_send_command(machine, CDROM_CMD_NOP);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "nop acknowledges");
-  check(cdrom_result(machine) == machine->cdrom.stat, "nop returns the status");
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom), "nop returns the status");
   cdrom_clear_cause(machine);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_NONE, "nop cause cleared");
@@ -215,7 +214,7 @@ void test_cdrom_commands() {
   for (u32 i = 0; i < 5; i++) {
     param[i] = cdrom_result(machine);
   }
-  check(param[0] == machine->cdrom.stat && param[1] == machine->cdrom.mode,
+  check(param[0] == cdrom_status(&machine->cdrom) && param[1] == machine->cdrom.mode,
         "getparam status and mode");
   check(param[2] == 0 && param[3] == 0 && param[4] == 0,
         "getparam filter and null byte");
@@ -280,7 +279,7 @@ void test_cdrom_commands() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "unknown test subfunction errors");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "test error status");
   check(cdrom_result(machine) == 0x10, "test error byte");
   cdrom_clear_cause(machine);
@@ -290,7 +289,7 @@ void test_cdrom_commands() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "unsupported command errors");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "command error status");
   check(cdrom_result(machine) == 0x40, "command error byte");
 
@@ -316,12 +315,12 @@ void test_cdrom_seek_location() {
   cdrom_send_command(machine, CDROM_CMD_SEEKL);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "seek acknowledges");
-  check((machine->cdrom.stat & CDROM_STAT_SEEKING) != 0, "seeking status");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_SEEKING) != 0, "seeking status");
   cdrom_clear_cause(machine);
   cdrom_step(&machine->cdrom, CDROM_SEEK_CYCLES);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "seek completes");
-  check((machine->cdrom.stat & CDROM_STAT_SEEKING) == 0, "seek bit cleared");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_SEEKING) == 0, "seek bit cleared");
   check(machine->cdrom.position_lba == 16, "seek position");
   cdrom_clear_cause(machine);
   machine_step(machine);
@@ -431,7 +430,7 @@ void test_cdrom_toc() {
   cdrom_send_command(machine, CDROM_CMD_GETTN);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "gettn acknowledges");
-  check(cdrom_result(machine) == machine->cdrom.stat, "gettn status");
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom), "gettn status");
   check(cdrom_result(machine) == 0x01, "gettn first track");
   check(cdrom_result(machine) == 0x14, "gettn last track");
   cdrom_clear_cause(machine);
@@ -441,7 +440,7 @@ void test_cdrom_toc() {
   cdrom_send_command(machine, CDROM_CMD_GETTD);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "gettd acknowledges");
-  check(cdrom_result(machine) == machine->cdrom.stat, "gettd status");
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom), "gettd status");
   check(cdrom_result(machine) == 0x00, "gettd track minute");
   check(cdrom_result(machine) == 0x02, "gettd track second");
   cdrom_clear_cause(machine);
@@ -450,7 +449,7 @@ void test_cdrom_toc() {
   cdrom_send_param(machine, 0x00);
   cdrom_send_command(machine, CDROM_CMD_GETTD);
   machine_step(machine);
-  check(cdrom_result(machine) == machine->cdrom.stat, "gettd lead-out status");
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom), "gettd lead-out status");
   check(cdrom_result(machine) == 0x00, "gettd lead-out minute");
   check(cdrom_result(machine) == 0x04, "gettd lead-out second");
   cdrom_clear_cause(machine);
@@ -460,7 +459,7 @@ void test_cdrom_toc() {
   cdrom_send_command(machine, CDROM_CMD_GETTD);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR, "missing track errors");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "missing track status");
   check(cdrom_result(machine) == 0x10, "missing track error byte");
   cdrom_clear_cause(machine);
@@ -492,11 +491,11 @@ void test_cdrom_drive_state() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_NONE, "init cause cleared");
   check(machine->cdrom.mode == 0x20, "init selects whole-sector mode");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) != 0, "init starts the motor");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) != 0, "init starts the motor");
 
   cdrom_send_command(machine, CDROM_CMD_GETPARAM);
   machine_step(machine);
-  check(cdrom_result(machine) == machine->cdrom.stat,
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom),
         "getparam status after init");
   check(cdrom_result(machine) == 0x20, "getparam mode after init");
   cdrom_result(machine);
@@ -520,7 +519,7 @@ void test_cdrom_drive_state() {
 
   cdrom_send_command(machine, CDROM_CMD_GETPARAM);
   machine_step(machine);
-  check(cdrom_result(machine) == machine->cdrom.stat,
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom),
         "getparam status after setmode");
   check(cdrom_result(machine) == 0x80, "setmode round trip");
   check(cdrom_result(machine) == 0x00, "getparam null byte");
@@ -535,7 +534,7 @@ void test_cdrom_drive_state() {
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "stop completes");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) == 0, "stop clears the motor");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) == 0, "stop clears the motor");
   cdrom_clear_cause(machine);
   machine_step(machine);
 
@@ -545,7 +544,7 @@ void test_cdrom_drive_state() {
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "pause completes");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) != 0, "pause keeps the motor");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) != 0, "pause keeps the motor");
   cdrom_clear_cause(machine);
   machine_step(machine);
 
@@ -597,7 +596,7 @@ void test_cdrom_command_edges() {
   cdrom_send_command(machine, CDROM_CMD_MOTORON);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "motoron acknowledges");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) != 0,
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) != 0,
         "motoron starts the motor");
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
@@ -610,10 +609,10 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "motoron errors while spinning");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "motoron error status");
   check(cdrom_result(machine) == 0x20, "motoron error byte 20h");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) != 0,
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) != 0,
         "motoron error keeps the motor");
   cdrom_clear_cause(machine);
   machine_step(machine);
@@ -623,7 +622,7 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) == 0, "stop clears the motor");
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) == 0, "stop clears the motor");
   cdrom_clear_cause(machine);
   machine_step(machine);
 
@@ -651,7 +650,7 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "pause during a seek errors");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "pause error status");
   check(cdrom_result(machine) == 0x80, "pause error byte 80h");
   check(machine->cdrom.seeking, "pause leaves the seek running");
@@ -674,9 +673,9 @@ void test_cdrom_command_edges() {
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE,
         "pause after the seek completes");
-  check((machine->cdrom.stat & (CDROM_STAT_READING | CDROM_STAT_SEEKING)) == 0,
+  check((cdrom_status(&machine->cdrom) & (CDROM_STAT_READING | CDROM_STAT_SEEKING)) == 0,
         "pause after the seek clears reading and seeking");
-  check((machine->cdrom.stat & CDROM_STAT_MOTOR) != 0,
+  check((cdrom_status(&machine->cdrom) & CDROM_STAT_MOTOR) != 0,
         "pause after the seek keeps the motor");
   cdrom_clear_cause(machine);
   machine_step(machine);
@@ -719,7 +718,7 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "read errors on audio without cdda");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "read error status");
   check(cdrom_result(machine) == 0x40, "read error byte 40h");
   check(!machine->cdrom.seeking, "read does not start a seek without cdda");
@@ -737,7 +736,7 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "double speed does not enable cdda");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "double-speed read error status");
   check(cdrom_result(machine) == 0x40, "double-speed read error byte 40h");
   cdrom_clear_cause(machine);
@@ -764,7 +763,7 @@ void test_cdrom_command_edges() {
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR,
         "motoron errors during a read");
-  check(cdrom_result(machine) == (u8)(machine->cdrom.stat | CDROM_STAT_ERROR),
+  check(cdrom_result(machine) == (u8)(cdrom_status(&machine->cdrom) | CDROM_STAT_ERROR),
         "motoron error status during a read");
   check(cdrom_result(machine) == 0x20, "motoron error byte during a read");
   check(machine->cdrom.seeking && machine->cdrom.read_after_seek,
@@ -820,7 +819,7 @@ void test_cdrom_getid() {
   cdrom_send_command(machine, CDROM_CMD_GETID);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "getid acknowledges");
-  check(cdrom_result(machine) == machine->cdrom.stat, "getid ack status");
+  check(cdrom_result(machine) == cdrom_status(&machine->cdrom), "getid ack status");
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "getid completes");
@@ -880,11 +879,11 @@ void test_cdrom_read() {
   cdrom_send_command(machine, CDROM_CMD_READN);
   cdrom_step(cdrom, 0);
   check(cdrom->cause == CDROM_CAUSE_ACK, "read acknowledges");
-  check((cdrom->stat & CDROM_STAT_SEEKING) != 0, "read starts with a seek");
+  check((cdrom_status(cdrom) & CDROM_STAT_SEEKING) != 0, "read starts with a seek");
   cdrom_clear_cause(machine);
   cdrom_step(cdrom, CDROM_SEEK_CYCLES);
   check(cdrom->reading, "read is active");
-  check((cdrom->stat & CDROM_STAT_READING) != 0, "reading status bit");
+  check((cdrom_status(cdrom) & CDROM_STAT_READING) != 0, "reading status bit");
 
   cdrom_step(cdrom, CDROM_SECTOR_CYCLES - 1);
   check(cdrom->cause == CDROM_CAUSE_NONE, "no sector before the period");
@@ -915,7 +914,7 @@ void test_cdrom_read() {
   cdrom_promote(machine);
   check(cdrom->cause == CDROM_CAUSE_COMPLETE, "pause completes");
   cdrom_clear_cause(machine);
-  check(!cdrom->reading && (cdrom->stat & CDROM_STAT_READING) == 0,
+  check(!cdrom->reading && (cdrom_status(cdrom) & CDROM_STAT_READING) == 0,
         "pause stops reading");
 
   cdrom_send_param(machine, 0x80);

@@ -141,7 +141,6 @@ enum : u8 {
 struct CachedOp {
   u32 aux; // sign-extended imm, absolute target, or GTE command
   union {
-    u32 packed_lo;
     BitField<0, 7, BlockOp, u32> id;
     BitField<7, 5, u32> rs;
     BitField<12, 5, u32> rt;
@@ -149,7 +148,6 @@ struct CachedOp {
     BitField<22, 5, u32> sa;
   };
   union {
-    u32 packed_hi;
     BitField<0, 6, u32> funct;
     BitField<6, 6, u32> writes_reg; // 0..31, or 32 for none
     BitField<12, 6, u32> flags;
@@ -164,7 +162,6 @@ static_assert(sizeof(CachedOp) == 12, "CachedOp packing changed size");
 // interpreter remains the fallback whenever this is not `Compiled`.
 enum class JitState : u8 {
   None,
-  Pending,
   Compiled,
   Rejected,
 };

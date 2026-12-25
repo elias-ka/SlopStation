@@ -288,7 +288,6 @@ static void begin_read(Gpu* gpu) {
     gpu->read_fast_rows_left = h;
     gpu->read_fast_row_gap = GPU_VRAM_WIDTH - w;
   }
-  gpu->info_valid = false; // a VRAM read replaces the GP1(10) latch
   gpu->gpu_stats.read_pixels += (u64)w * (u64)h;
 }
 
@@ -337,8 +336,18 @@ static inline u32 read_fast_word(Gpu* gpu) {
 }
 
 static u32 read_slow_word(Gpu* gpu) {
-  u32 const low = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
-  u32 const high = gpu->read_remaining > 0 ? read_next_halfword(gpu) : 0;
+  u32 const low = read_next_halfword(gpu);
+  u32 high = 0;
+  if (gpu->read_remaining > 0) {
+    high = read_next_halfword(gpu);
+  } else {
+    // Odd halfword counts get a padding halfword holding the VRAM pixel after
+    // the last pixel of the last row. ps1_docs/gpu/memory-transfer-commands.md
+    u32 const pad_x = (gpu->read_x + gpu->read_w) & (GPU_VRAM_WIDTH - 1u);
+    u32 const pad_y =
+        (gpu->read_y + gpu->read_h - 1u) & (GPU_VRAM_HEIGHT - 1u);
+    high = gpu->vram[vram_index(pad_x, pad_y)];
+  }
   if (gpu->read_remaining == 0) {
     gpu->read_active = false;
   }
@@ -1353,10 +1362,10 @@ static void gp1_write_command(Gpu* gpu, u32 command, u32 param) {
     gpu->gp0_param_count = 0;
     gpu->gp0_param_needed = 0;
     gpu->line_active = false;
-    // The command buffer reset also ends a cut-short CPU-to-VRAM upload,
-    // writing the held halfword of a partial odd-width row first.
-    // ps1_docs/gpu/display-control-commands-gp1.md
-    flush_copy_hold(gpu);
+    // The row-straddling halfword of an odd-width upload stays unwritten when
+    // GP1(01h) or GP1(00h) ends the transfer.
+    // ps1_docs/gpu/memory-transfer-commands.md
+    gpu->copy_hold_valid = false;
     gpu->copy_active = false;
     gpu->copy_fast = false;
     gpu->copy_remaining = 0;
@@ -1439,13 +1448,14 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
   u32 const mask = width == 1 ? 0xFFu : (width == 2 ? 0xFFFFu : 0xFFFFFFFFu);
 
   if (offset < GPU_PORT_GP1) {
-    // GP0 read port: two VRAM halfwords per 32-bit word, low first.
+    // GP0 read port: two VRAM halfwords per 32-bit word, low first. The held
+    // word is retained after a transfer ends or is aborted.
     // ps1_docs/gpu/memory-transfer-commands.md
-    u32 value = 0;
+    u32 value = gpu->info_latch;
     if (gpu->read_active) {
       value = gpu->read_fast ? read_fast_word(gpu) : read_slow_word(gpu);
-    } else if (gpu->info_valid) {
-      value = gpu->info_latch;
+      gpu->info_latch = value;
+      gpu->info_valid = true;
     }
     return (value >> shift) & mask;
   }
@@ -1578,15 +1588,20 @@ void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count) {
   iz i = 0;
   while (i < count && gpu->read_active) {
     if (gpu->read_fast) {
-      i += read_fast_words(gpu, out + i, count - i);
+      iz const done = read_fast_words(gpu, out + i, count - i);
+      if (done > 0) {
+        gpu->info_latch = out[i + done - 1];
+        gpu->info_valid = true;
+      }
+      i += done;
       continue;
     }
-    out[i++] = read_slow_word(gpu);
+    out[i] = read_slow_word(gpu);
+    gpu->info_latch = out[i];
+    gpu->info_valid = true;
+    i++;
   }
-  u32 fill = 0;
-  if (!gpu->read_active && gpu->info_valid) {
-    fill = gpu->info_latch;
-  }
+  u32 const fill = gpu->info_latch;
   for (; i < count; i++) {
     out[i] = fill;
   }

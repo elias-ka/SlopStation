@@ -1087,7 +1087,7 @@ static bool run_transfers() {
   // Odd-width upload: a 3x2 image puts the second halfword of the second word
   // at the start of the next row, so it is held until the following word.
   // The first check exercises the hold-and-flush path; the second ends the
-  // transfer with GP1(01) and checks that the held halfword is written.
+  // transfer with GP1(01) and checks that the held halfword stays unwritten.
   auto upload_rect = [](Gpu* g, u32 x, u32 y, u32 w, u32 h) {
     gpu_write(g, 0, 0xA0000000u, 4);
     gpu_write(g, 0, (y << 16) | x, 4);
@@ -1106,13 +1106,13 @@ static bool run_transfers() {
   gpu_write(gpu, 0, 0x66665555u, 4);
   bool straddle_ok = check_straddle(gpu);
 
+  u16 const held_before = gpu->vram[(iz)21 * GPU_VRAM_WIDTH + 16];
   upload_rect(gpu, 16, 20, 3, 2);
   gpu_write(gpu, 0, 0x22221111u, 4);
   gpu_write(gpu, 0, 0x44443333u, 4);
-  gpu_write(gpu, 4, 0x01000000u,
-            4); // GP1(01) ends the upload and flushes the hold
-  bool flush_ok = gpu->vram[(iz)21 * GPU_VRAM_WIDTH + 16] == 0x4444;
-  std::println("transfer upload straddle: {}  flush: {}",
+  gpu_write(gpu, 4, 0x01000000u, 4); // GP1(01) ends the upload
+  bool flush_ok = gpu->vram[(iz)21 * GPU_VRAM_WIDTH + 16] == held_before;
+  std::println("transfer upload straddle: {}  held: {}",
                straddle_ok ? "ok" : "FAIL", flush_ok ? "ok" : "FAIL");
   if (!straddle_ok || !flush_ok) {
     return false;

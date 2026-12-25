@@ -96,7 +96,8 @@ struct Gpu {
   u32 copy_cy;
   u32 copy_remaining;
   // An odd-width row's first pixel is the high half of a word that also ends
-  // the previous row; it is held until the next word or GP1(01).
+  // the previous row; it is held until the next word arrives. GP1(01)/GP1(00)
+  // end the transfer with that pixel left unwritten.
   u16 copy_hold;
   u32 copy_hold_x;
   u32 copy_hold_y;

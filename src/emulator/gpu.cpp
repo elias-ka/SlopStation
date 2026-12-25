@@ -677,8 +677,7 @@ static void copy_word_halfwords(Gpu* gpu, u32 word, bool unmasked) {
 
     // An odd-width row can end in the middle of a word. The halfword that
     // starts the next row is held until the following word arrives; ending
-    // the transfer there leaves that pixel unwritten. GP1(01) flushes the
-    // held halfword, GP1(00) discards it.
+    // the transfer there with GP1(01) or GP1(00) leaves that pixel unwritten.
     // ps1_docs/gpu/memory-transfer-commands.md
     if (i == 1 && gpu->copy_cx == 0) {
       gpu->copy_hold = color;

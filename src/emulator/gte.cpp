@@ -925,7 +925,7 @@ constexpr GteRegAccess gte_read_irgb_access(u16 offset, GteRegWrite write) {
   };
 }
 
-constexpr GteRegAccess gte_write_only_access(u16 offset, u8 size,
+constexpr GteRegAccess gte_custom_write_access(u16 offset, u8 size,
                                              GteRegWrite write) {
   return {
       .offset = offset,
@@ -952,7 +952,7 @@ static constexpr GteRegAccess GTE_DATA_REGS[32] = {
     gte_stored_access((u16)offsetof(Gte, sxy) + 0, 4, false),
     gte_stored_access((u16)offsetof(Gte, sxy) + 4, 4, false),
     gte_stored_access((u16)offsetof(Gte, sxy) + 8, 4, false),
-    gte_write_only_access((u16)offsetof(Gte, sxy) + 8, 4, GteRegWrite::SxyFifo),
+    gte_custom_write_access((u16)offsetof(Gte, sxy) + 8, 4, GteRegWrite::SxyFifo),
     gte_stored_access((u16)offsetof(Gte, sz) + 0, 2, false),
     gte_stored_access((u16)offsetof(Gte, sz) + 2, 2, false),
     gte_stored_access((u16)offsetof(Gte, sz) + 4, 2, false),
@@ -967,8 +967,8 @@ static constexpr GteRegAccess GTE_DATA_REGS[32] = {
     gte_stored_access((u16)offsetof(Gte, mac) + 12, 4, false),
     gte_read_irgb_access((u16)offsetof(Gte, irgb), GteRegWrite::Irgb),
     gte_read_irgb_access((u16)offsetof(Gte, irgb), GteRegWrite::None),
-    gte_write_only_access((u16)offsetof(Gte, lzcs), 4, GteRegWrite::Lzcs),
-    gte_write_only_access((u16)offsetof(Gte, lzcr), 4, GteRegWrite::None),
+    gte_custom_write_access((u16)offsetof(Gte, lzcs), 4, GteRegWrite::Lzcs),
+    gte_custom_write_access((u16)offsetof(Gte, lzcr), 4, GteRegWrite::None),
 };
 
 static constexpr GteRegAccess GTE_CONTROL_REGS[32] = {

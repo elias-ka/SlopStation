@@ -78,11 +78,6 @@ bool slop_exe_load(Machine* machine, Str exe_data, SlopExe* out) {
   cpu->previous_load.valid = false;
 
   out->entry = entry;
-  out->gp = gp;
-  out->load_address = load_address;
-  out->size = size;
-  out->sp_base = sp_base;
-  out->sp_offset = sp_offset;
   // The BIOS would have set the region's video standard before the shell; the
   // sideload bypasses it, so apply it here before the game's first
   // instruction. A later GP1(08) write still wins.

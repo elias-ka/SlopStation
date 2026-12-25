@@ -777,8 +777,7 @@ static void print_profile(MachineProfile const& profile, f64 seconds,
   std::println("    gpu {} us  cd {} us  spu {} us  irq {} us",
                us(profile.sync_gpu_ns), us(profile.sync_cd_ns),
                us(profile.sync_spu_ns), us(profile.sync_irq_ns));
-  std::println("    slow: timer {} ms  sio {} ms  cd {} ms",
-               ms(profile.slow_timer_ns), ms(profile.slow_sio_ns),
+  std::println("    slow: sio {} ms  cd {} ms", ms(profile.slow_sio_ns),
                ms(profile.slow_cd_ns));
   std::println("  services {}  ({:.1f} ns/sync)", profile.services,
                profile.services ? (f64)sync_ns / (f64)profile.services : 0.0);

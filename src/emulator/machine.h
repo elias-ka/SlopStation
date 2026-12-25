@@ -67,7 +67,6 @@ struct MachineProfile {
   u64 dma_ns;
   u64 spu_ns;
   u64 device_ns;
-  u64 slow_timer_ns;
   u64 slow_sio_ns;
   u64 slow_cd_ns;
   u64 sync_gpu_ns;

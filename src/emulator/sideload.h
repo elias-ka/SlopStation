@@ -14,11 +14,6 @@ inline constexpr u32 SIDELOAD_BOOT_BUDGET = 200'000'000;
 
 struct SlopExe {
   u32 entry;
-  u32 gp;
-  u32 load_address;
-  u32 size;
-  u32 sp_base;
-  u32 sp_offset;
 };
 
 // True when the CPU sits at the RAM address the BIOS boot sequence reaches

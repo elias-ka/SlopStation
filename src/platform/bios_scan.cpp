@@ -7,10 +7,7 @@ static bool bios_file_size_matches(Str path) {
   return os_file_size(path, &size) && size == (u64)BUS_BIOS_SIZE;
 }
 
-static bool bios_name_matches(Arena* arena, Str directory, Str name) {
-  ScratchGuard scratch(arena);
-  return bios_file_size_matches(str_join(arena, directory, name));
-}
+
 
 static void bios_sort_by_name(BiosFileList* list) {
   for (u32 i = 1; i < list->count; i++) {
@@ -40,9 +37,12 @@ void bios_find_in_directory(Arena* arena, Str directory, BiosFileList* out) {
   }
 
   u32 matches = 0;
-  for (u32 i = 0; i < name_count; i++) {
-    if (bios_name_matches(arena, directory, names[i])) {
-      matches++;
+  {
+    ScratchGuard scratch(arena);
+    for (u32 i = 0; i < name_count; i++) {
+      if (bios_file_size_matches(str_join(arena, directory, names[i]))) {
+        names[matches++] = names[i];
+      }
     }
   }
   if (matches == 0) {
@@ -50,16 +50,11 @@ void bios_find_in_directory(Arena* arena, Str directory, BiosFileList* out) {
   }
 
   BiosFile* entries = push_array(arena, BiosFile, matches);
-  u32 found = 0;
-  for (u32 i = 0; i < name_count; i++) {
-    Str path = str_join(arena, directory, names[i]);
-    if (!bios_file_size_matches(path)) {
-      continue;
-    }
-    entries[found++] = {names[i], path};
+  for (u32 i = 0; i < matches; i++) {
+    entries[i] = {names[i], str_join(arena, directory, names[i])};
   }
   out->entries = entries;
-  out->count = found;
+  out->count = matches;
   bios_sort_by_name(out);
 }
 

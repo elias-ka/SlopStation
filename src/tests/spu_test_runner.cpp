@@ -21,7 +21,8 @@
 namespace {
 
 constexpr iz CAPTURE_SECONDS = 20;
-constexpr iz CAPTURE_FRAMES = 44100 * CAPTURE_SECONDS;
+constexpr u32 WAV_SAMPLE_RATE = 44100;
+constexpr iz CAPTURE_FRAMES = (iz)WAV_SAMPLE_RATE * CAPTURE_SECONDS;
 constexpr iz CAPTURE_SAMPLES = CAPTURE_FRAMES * 2;
 
 // A capture must be audible but must not be a wall of full-scale samples.
@@ -32,7 +33,6 @@ constexpr s32 CLIP_SAMPLE_THRESHOLD = 32767;
 constexpr f64 PAN_DOMINANCE_RATIO = 2.0;
 
 // WAV parameters: 44.1 kHz signed 16-bit stereo.
-constexpr u32 WAV_SAMPLE_RATE = 44100;
 constexpr u16 WAV_CHANNEL_COUNT = 2;
 constexpr u16 WAV_BITS_PER_SAMPLE = 16;
 constexpr u16 WAV_BLOCK_ALIGN = WAV_CHANNEL_COUNT * (WAV_BITS_PER_SAMPLE / 8);
@@ -309,7 +309,7 @@ bool run_test(TestHarness* harness, Capture* capture, AudioTest const* entry,
   }
   spu_flush(&machine->spu);
   timing->capture_seconds = seconds_since(capture_start);
-  timing->emulated_seconds = (f64)entry->frames / 44100.0;
+  timing->emulated_seconds = (f64)entry->frames / (f64)WAV_SAMPLE_RATE;
 
   AudioStats stats = capture_stats(capture);
   bool ok = true;

@@ -426,11 +426,6 @@ static void cdrom_reset_decoder(Cdrom* cdrom) {
   cdrom->data_pos = 0;
   cdrom->data_pending = false;
   cdrom->data_request = false;
-  cdrom->result_count = 0;
-  cdrom->result_read = 0;
-  cdrom->cause = CDROM_CAUSE_NONE;
-  cdrom->pending_count = 0;
-  cdrom->drive_pending_count = 0;
 }
 
 static void cdrom_write_hclrctl(Cdrom* cdrom, u8 value) {
@@ -956,6 +951,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
   case CDROM_CMD_RESET: {
     cdrom_cancel_transport(cdrom);
     cdrom->position_valid = false;
+    cdrom->motor_on = false;
     cdrom->stat = 0;
     cdrom->position_lba = 0;
     cdrom->sector_timer = 0;
@@ -971,6 +967,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     cdrom->stat_reading = 0;
     cdrom->stat_playing = 0;
     cdrom->stat_seeking = 0;
+    cdrom->motor_on = true;
     cdrom->stat_motor = 1;
     cdrom_push_status_response(cdrom, CDROM_CAUSE_ACK);
     cdrom_push_status_response(cdrom, CDROM_CAUSE_COMPLETE);
@@ -1069,6 +1066,10 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     if (point == CDROM_Q_POINT_LEAD_OUT) {
       lba = cdrom->disc.lead_out_lba;
     } else {
+      if (!disc_bcd_valid(point)) {
+        cdrom_error(cdrom, cdrom->stat, CDROM_ERROR_INVALID_PARAMETER);
+        break;
+      }
       u8 number = disc_from_bcd(point);
       iz track = cdrom_find_track(cdrom, number);
       if (track < 0) {

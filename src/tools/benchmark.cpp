@@ -561,11 +561,7 @@ static PadState game_pad_input(void* ctx, u32 port) {
 static bool run_game(Options const& options, RunResult* out) {
   Arena* arena = arena_create(256 << 20);
   DCHECK(arena);
-  bool keep = false;
-  DEFER({
-    if (!keep)
-      arena_destroy(arena);
-  });
+  DEFER({ arena_destroy(arena); });
 
   Disc disc{};
   bool disc_loaded = false;
@@ -749,7 +745,6 @@ static bool run_game(Options const& options, RunResult* out) {
   }
 
   machine_destroy(machine);
-  keep = true;
   return true;
 }
 

@@ -1110,6 +1110,7 @@ void test_jit_unaligned_differential() {
   Machine* machine = machine_create(arena, MachineConfig{});
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
+  bool const fastmem = bus->fastmem_base != nullptr;
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "unaligned differential JIT created");
 
@@ -1240,8 +1241,8 @@ void test_jit_unaligned_differential() {
     bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
     pos += 4;
     bus_write32(bus, pos, 0);
-    check_block(pc, scratch_addr, initial_dest, scratch_addr, word, true, true,
-                "unaligned scratchpad load matches");
+    check_block(pc, scratch_addr, initial_dest, scratch_addr, word, true,
+                fastmem, "unaligned scratchpad load matches");
   }
   for (u32 op_index = 0; op_index < countof(store_ops); op_index++) {
     u32 const pc = code_base + case_index * 0x20u;
@@ -1252,8 +1253,8 @@ void test_jit_unaligned_differential() {
     bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
     pos += 4;
     bus_write32(bus, pos, 0);
-    check_block(pc, scratch_addr, word, scratch_addr, 0xA1B2C3D4u, true, true,
-                "unaligned scratchpad store matches");
+    check_block(pc, scratch_addr, word, scratch_addr, 0xA1B2C3D4u, true,
+                fastmem, "unaligned scratchpad store matches");
   }
 
   // Unmapped KSEG2 faults at the checked aligned-word read and raises DBE.
@@ -1266,7 +1267,7 @@ void test_jit_unaligned_differential() {
     bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
     pos += 4;
     bus_write32(bus, pos, 0);
-    check_block(pc, 0xC0000100u, initial_dest, mem_addr, word, true, true,
+    check_block(pc, 0xC0000100u, initial_dest, mem_addr, word, true, fastmem,
                 "unaligned KSEG2 fault matches");
   }
 
@@ -1282,7 +1283,7 @@ void test_jit_unaligned_differential() {
     bus_write32(bus, pos, 0x08000000u | ((pc >> 2) & 0x03FFFFFFu));
     pos += 4;
     bus_write32(bus, pos, 0);
-    check_block(pc, bios_addr, 0x76543210u, bios_addr, 0u, false, true,
+    check_block(pc, bios_addr, 0x76543210u, bios_addr, 0u, false, fastmem,
                 "unaligned BIOS store matches");
   }
 
@@ -1893,6 +1894,11 @@ void test_jit_many_slow_pcs() {
   Machine* machine = machine_create(arena, MachineConfig{});
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
+  if (bus->fastmem_base == nullptr) {
+    machine_destroy(machine);
+    arena_destroy(arena);
+    return;
+  }
   cache->jit = jit_create(machine->persistent);
   check(cache->jit != nullptr, "many-slow-pc JIT created");
   bus_write16(bus, 0x1F801074u, 0x0234u);

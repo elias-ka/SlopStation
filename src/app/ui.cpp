@@ -21,7 +21,6 @@ static constexpr f32 TOGGLE_PILL_WIDTH = 34.0f;
 static constexpr f32 TOGGLE_PILL_HEIGHT = 18.0f;
 static constexpr f32 ROW_CONTROL_WIDTH = 150.0f;
 static constexpr u32 WINDOW_SCALE_MAX = 8;
-static constexpr u32 DEFAULT_WINDOW_SCALE = 2;
 static constexpr u32 UI_CONTROLLER_PORT_COUNT = 2;
 static constexpr iz PATH_ELLIPSIS_LEN = 3;
 
@@ -120,8 +119,6 @@ Ui* ui_create(Arena* arena) {
   ui->window_size_current = -1;
   return ui;
 }
-
-void ui_destroy(Ui*) {}
 
 void ui_apply_style() {
   ImGuiStyle& style = ImGui::GetStyle();
@@ -332,9 +329,9 @@ static bool toggle_item(char const* label, bool* value, bool locked) {
 
   f32 available = ImGui::GetContentRegionAvail().x;
   f32 height = ImGui::GetTextLineHeight() + 6.0f;
-  // Request at least the label plus the pill, so an auto-sized popup menu
-  // widens to fit the row instead of letting the pill draw over the label.
-  // In a wider window the pill right-aligns via `available` below.
+  // Request at least the label plus the pill so the row never lets the pill
+  // draw over the label. In a wider window the pill right-aligns via
+  // `available` below.
   f32 row_width = ImGui::CalcTextSize(label).x + TOGGLE_PILL_WIDTH + 24.0f;
   ImVec2 start = ImGui::GetCursorScreenPos();
 
@@ -475,10 +472,9 @@ static bool fastmem_item(FastmemMode* mode, bool locked) {
   return changed;
 }
 
-// The Window Size dropdown, shaped like the Region/JIT rows below it in the
-// menus. Unlike those it edits no setting: `current` is display-only state
-// (seeded from the startup scale) and a change writes the one-shot resize
-// request instead.
+// The Window Size dropdown, shaped like the other settings rows. Unlike them it
+// edits no setting: `current` is display-only state (seeded from the startup
+// scale) and a change writes the one-shot resize request instead.
 static void window_size_item(int* current, s32* request) {
   static char const* const items[] = {"Fit desktop", "1x", "2x", "3x", "4x",
                                       "5x",          "6x", "7x", "8x"};
@@ -551,9 +547,9 @@ static void draw_about(Ui* ui) {
 
 // Writes a display label for a path into a stack buffer: the tail of the path,
 // at most `max_chars` chars cut at a separator, prefixed with "..." when
-// truncated. Full paths run to ~110 chars, which made the Recent menu wider
-// than the space beside its parent menu, so ImGui opened it below instead of
-// to the side. Callers show the full path in a hover tooltip.
+// truncated. Full paths run to ~110 chars; the launcher lists and settings
+// rows truncate them so long paths do not widen the window. Callers show the
+// full path in a hover tooltip.
 static void path_short_label(Str path, char* out, iz out_capacity,
                              iz max_chars) {
   if (!out || out_capacity <= 0) {
@@ -624,7 +620,7 @@ static void draw_launcher(UiModel const& model, UiCommand* command) {
   }
 
   BiosFileList const* local_bios = model.local_bios;
-  if (local_bios && local_bios->count > 0) {
+  if (local_bios->count > 0) {
     ImGui::Spacing();
     ImGui::SeparatorText("BIOS beside executable");
     for (u32 i = 0; i < local_bios->count; i++) {
@@ -651,7 +647,7 @@ static void draw_launcher(UiModel const& model, UiCommand* command) {
   }
 
   RecentMedia const* recent = model.recent;
-  if (recent && recent->count > 0) {
+  if (recent->count > 0) {
     ImGui::Spacing();
     ImGui::SeparatorText("Recent");
     for (u32 i = 0; i < recent->count; i++) {
@@ -910,10 +906,6 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     break;
   case SETTINGS_PAGE_CONTROLLERS: {
     UiControllers const* controllers = model.controllers;
-    if (!controllers) {
-      ImGui::TextDisabled("Controller state unavailable");
-      break;
-    }
     for (u32 port = 0; port < UI_CONTROLLER_PORT_COUNT; port++) {
       if (port > 0) {
         ImGui::Separator();
@@ -1061,11 +1053,9 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
 
   if (ui->window_size_current < 0) {
-    int initial = options ? (int)options->scale : (int)DEFAULT_WINDOW_SCALE;
     ui->window_size_current =
-        initial < 0 ? 0
-                    : (initial > (int)WINDOW_SCALE_MAX ? (int)WINDOW_SCALE_MAX
-                                                       : initial);
+        (int)(options->scale > WINDOW_SCALE_MAX ? WINDOW_SCALE_MAX
+                                                : options->scale);
   }
 
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {

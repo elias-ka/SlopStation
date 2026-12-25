@@ -13,10 +13,10 @@
 
 // The windowed application is a small state machine over one window:
 //
-//   Launcher --boot--> Running <--resume-- Paused
-//      ^                 |  \----pause----^
-//      |                 |
-//      +--return/reset/+--replace media--+
+//   Launcher --boot--> Running --pause--> Paused
+//      ^                 |  ^              |
+//      |                 |  +---resume-----+
+//      +--return---------+--reset/replace media--+
 //
 // The main thread owns the window, the shell, and the Launch; the worker only
 // exists while a machine runs. Pause and every media change join the worker
@@ -75,7 +75,6 @@ struct App {
   bool dialog_pending{};
   SessionResult result{};
   bool quit{};
-  bool audio_stats{};
   u64 emulation_start{};
   u64 emulation_wall_ns{};
   u64 emulation_fields{};
@@ -235,10 +234,8 @@ static bool app_boot(App* app) {
 
   // Remember what actually booted, newest first.
   Str started = options.exe.len > 0 ? options.exe : options.cd;
-  if (started.len > 0) {
-    settings_recent_add(app->arena, &app->recent, started);
-    app->settings_dirty = true;
-  }
+  settings_recent_add(app->arena, &app->recent, started);
+  app->settings_dirty = true;
 
   if (!app_start_session(app)) {
     app_release_launch(app);
@@ -264,9 +261,6 @@ static void app_resume(App* app) {
 }
 
 static void app_reset(App* app) {
-  if (!app->launch.machine) {
-    return;
-  }
   app_stop_session(app);
   frontend_reset_pad_feedback(app->frontend);
   machine_reset(app->launch.machine);
@@ -558,9 +552,6 @@ static void app_sync_saved_options(App* app, Options const* before) {
 // coalesced save persist it. Fullscreen and maximized sizes never reach here:
 // the frontend cache only ever holds windowed geometry.
 static bool app_sync_window_geometry(App* app) {
-  if (!app->frontend) {
-    return false;
-  }
   FrontendWindowPlacement placement{};
   frontend_window_geometry(app->frontend, &placement);
   if (!placement.has_geometry) {
@@ -816,7 +807,6 @@ int main(int argc, char** argv) {
               {&app, MediaKind::Card0},
               {&app, MediaKind::Card1},
           },
-      .audio_stats = options.audio_stats,
   };
 
   // The callbacks point back at the app, so wire them after it exists.
@@ -889,7 +879,7 @@ int main(int argc, char** argv) {
   app_stop_session(&app);
 
   // The machine gates these numbers, so report before the launch is released.
-  if (app.audio_stats && app.launch.machine) {
+  if (app.options.audio_stats && app.launch.machine) {
     Machine* machine = app.launch.machine;
     f64 wall = (f64)app.emulation_wall_ns / 1'000'000'000.0;
     f64 emulated = (f64)machine->cpu.cycles_total / (f64)GPU_CPU_CLOCK_HZ;
@@ -912,6 +902,5 @@ int main(int argc, char** argv) {
   }
 
   frontend_destroy(app.frontend);
-  ui_destroy(app.ui);
   return app.exit_code;
 }

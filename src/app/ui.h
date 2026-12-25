@@ -98,13 +98,12 @@ struct UiCommand {
 struct Ui;
 
 Ui* ui_create(Arena* arena);
-void ui_destroy(Ui* ui);
 
 // Applies the shell's dark-grey theme and rounding. Call once after the ImGui
 // context exists and before the first frame.
 void ui_apply_style();
 
-// Loads the interface and monospace fonts and scales the style for the monitor.
+// Loads the interface and icon fonts and scales the style for the monitor.
 // Call once after ui_apply_style(). `arena` only needs to outlive the call.
 void ui_load_fonts(Arena* arena, f32 scale);
 

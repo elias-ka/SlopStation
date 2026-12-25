@@ -34,9 +34,10 @@ struct FrontendControllerConfig {
 // connected displays); otherwise the window opens at `scale` whole multiples
 // of the base image (0 = the largest multiple that fits, reduced to fit).
 // `title` is the game title shown after the `SlopStation | ` prefix (or no
-// suffix when empty). When `sink` is supplied it is filled in with a 44.1 kHz
-// stereo audio destination once the window exists. Everything the frontend owns
-// is allocated from `arena`, which must outlive the frontend value.
+// suffix when empty). When `sink` is supplied its push target is installed; the
+// audio device itself opens on the first frontend_set_audio_enabled(true) so
+// `--no-audio` runs never create a device. Everything the frontend owns is
+// allocated from `arena`, which must outlive the frontend value.
 Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
                           FrontendWindowPlacement const* saved, Str title,
                           SpuAudioSink* sink,

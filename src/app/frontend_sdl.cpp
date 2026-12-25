@@ -190,6 +190,7 @@ struct Frontend {
   int audio_device_rate;
   bool audio_primed;
   bool audio_stats;
+  u32 volume;
 };
 
 static void frontend_publish_inputs(Frontend* frontend);
@@ -523,14 +524,23 @@ void frontend_set_vsync(Frontend* frontend, bool enabled) {
   }
 }
 
+static f32 frontend_volume_gain(u32 volume) {
+  return volume > 100 ? 1.0f : (f32)volume / 100.0f;
+}
+
 void frontend_set_volume(Frontend* frontend, u32 volume) {
-  if (!frontend || !frontend->audio_mutex) {
+  if (!frontend) {
+    return;
+  }
+  if (!frontend->audio_mutex) {
+    frontend->volume = volume;
     return;
   }
   SDL_LockMutex(frontend->audio_mutex);
+  frontend->volume = volume;
   if (frontend->audio) {
-    f32 gain = volume > 100 ? 1.0f : (f32)volume / 100.0f;
-    (void)SDL_SetAudioStreamGain(frontend->audio, gain);
+    (void)SDL_SetAudioStreamGain(frontend->audio,
+                                 frontend_volume_gain(volume));
   }
   SDL_UnlockMutex(frontend->audio_mutex);
 }
@@ -659,6 +669,8 @@ static void frontend_audio_open_locked(Frontend* frontend) {
     LOG_ERROR(Shell, "SDL_OpenAudioDeviceStream failed: {}", SDL_GetError());
     return;
   }
+  (void)SDL_SetAudioStreamGain(frontend->audio,
+                               frontend_volume_gain(frontend->volume));
 
   frontend_audio_reset_stats(frontend);
   frontend_audio_prime(frontend, FRONTEND_AUDIO_TARGET_FRAMES);
@@ -674,6 +686,9 @@ static void frontend_audio_open_locked(Frontend* frontend) {
       SDL_GetAudioStreamFormat(frontend->audio, nullptr, &device_spec)
           ? device_spec.freq
           : 0;
+  // The queue query exists only while a playback device is open
+  // (ps1_docs has no host layer; see openspec/specs/platform/host-audio).
+  frontend->sink->queued = frontend_audio_queued_query;
 }
 
 void frontend_set_audio_enabled(Frontend* frontend, bool enabled) {
@@ -717,6 +732,9 @@ static void frontend_audio_close(Frontend* frontend) {
   if (frontend->audio) {
     SDL_DestroyAudioStream(frontend->audio);
     frontend->audio = nullptr;
+  }
+  if (frontend->sink) {
+    frontend->sink->queued = nullptr;
   }
   SDL_UnlockMutex(frontend->audio_mutex);
 }
@@ -1240,9 +1258,10 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
     return nullptr;
   }
   frontend->sink = sink;
+  frontend->volume = 100;
   if (sink) {
     sink->push = frontend_audio_push;
-    sink->queued = frontend_audio_queued_query;
+    sink->queued = nullptr;
     sink->ctx = frontend;
   }
 

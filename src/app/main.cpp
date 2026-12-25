@@ -78,6 +78,7 @@ struct App {
   bool audio_stats{};
   u64 emulation_start{};
   u64 emulation_wall_ns{};
+  u64 emulation_fields{};
 };
 
 static void app_status(App* app, Str message) {
@@ -149,11 +150,16 @@ static void app_emulation_pause(App* app) {
 // of a running session.
 static void app_stop_session(App* app) {
   frontend_stop_worker(app->frontend);
-  app_emulation_pause(app);
+  if (app->emulation_start != 0) {
+    app_emulation_pause(app);
+    app->emulation_fields += app->result.fields;
+    app->result.fields = 0;
+  }
   frontend_audio_pause(app->frontend);
 }
 
 static bool app_start_session(App* app) {
+  app->result = {};
   app->session = SessionConfig{};
   app->session.machine = app->launch.machine;
   app->session.debug = app->launch.debug;
@@ -225,6 +231,7 @@ static bool app_boot(App* app) {
       frontend_audio_active(app->frontend) ? SpuClock::Host : SpuClock::Cycle);
   app->emulation_wall_ns = 0;
   app->emulation_start = 0;
+  app->emulation_fields = 0;
 
   // Remember what actually booted, newest first.
   Str started = options.exe.len > 0 ? options.exe : options.cd;
@@ -260,12 +267,12 @@ static void app_reset(App* app) {
   if (!app->launch.machine) {
     return;
   }
-  frontend_stop_worker(app->frontend);
-  app_emulation_pause(app);
+  app_stop_session(app);
   frontend_reset_pad_feedback(app->frontend);
   machine_reset(app->launch.machine);
   app->launch.sideload_pending = app->launch.sideload_boot;
   app->emulation_wall_ns = 0;
+  app->emulation_fields = 0;
   if (!app_start_session(app)) {
     app->state = AppState::Paused;
   }
@@ -432,9 +439,11 @@ static void app_open_dialog(App* app, MediaKind kind) {
 static void app_apply_live_settings(App* app) {
   frontend_set_fullscreen(app->frontend, app->options.fullscreen);
   frontend_set_vsync(app->frontend, app->options.vsync);
-  frontend_set_audio_enabled(app->frontend, !app->options.no_audio);
+  // Store the desired gain before opening a device so a runtime unmute never
+  // starts at the wrong volume.
   frontend_set_volume(app->frontend,
                       app->options.no_audio ? 0 : app->options.volume);
+  frontend_set_audio_enabled(app->frontend, !app->options.no_audio);
   frontend_set_rumble_enabled(app->frontend, app->options.rumble_enabled);
 }
 
@@ -892,8 +901,8 @@ int main(int argc, char** argv) {
         "video={} field_ms={:.2f} frames={} fps={:.1f}",
         wall, emulated, wall > 0.0 ? emulated / wall : 0.0,
         machine->spu_clock == SpuClock::Host ? "host" : "cycle",
-        pal ? "PAL" : "NTSC", field_ms, app.result.fields,
-        wall > 0.0 ? (f64)app.result.fields / wall : 0.0);
+        pal ? "PAL" : "NTSC", field_ms, app.emulation_fields,
+        wall > 0.0 ? (f64)app.emulation_fields / wall : 0.0);
   }
 
   app_release_launch(&app);

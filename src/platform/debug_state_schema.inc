@@ -2,8 +2,19 @@
 // Regenerate with: python tools/gen_debug_state.py
 
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xC1675A3A;
 
+using DebugRingBufferDiscSector4 = RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x81C3033A;
+
+
+static DebugFieldDesc const debug_fields_Sio1[] = {
+    {"mode", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio1, mode), sizeof(((Sio1 *)0)->mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"control", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio1, control), sizeof(((Sio1 *)0)->control), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"baud", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio1, baud), sizeof(((Sio1 *)0)->baud), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"internal", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio1, internal), sizeof(((Sio1 *)0)->internal), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"irq", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Sio1, irq), sizeof(((Sio1 *)0)->irq), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_Sio1 = {"Sio1", DebugSubsystem::Count, debug_fields_Sio1, (u32)countof(debug_fields_Sio1), sizeof(Sio1)};
 
 static DebugFieldDesc const debug_fields_Machine[] = {
     {"persistent", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Machine, persistent), sizeof(((Machine *)0)->persistent), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
@@ -18,7 +29,7 @@ static DebugFieldDesc const debug_fields_Machine[] = {
     {"dma", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, dma), sizeof(((Machine *)0)->dma), 1, 0, {0, 0}, nullptr, DebugSubsystem::Dma},
     {"timers", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, timers), sizeof(((Machine *)0)->timers), 1, 0, {0, 0}, nullptr, DebugSubsystem::Timers},
     {"sio0", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, sio0), sizeof(((Machine *)0)->sio0), 1, 0, {0, 0}, nullptr, DebugSubsystem::Sio0},
-    {"sio1", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, sio1), sizeof(((Machine *)0)->sio1), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"sio1", DebugValueType::Struct, DebugFieldKind::Struct, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, sio1), sizeof(((Machine *)0)->sio1), 1, 0, {0, 0}, &debug_struct_Sio1, DebugSubsystem::Count},
     {"spu", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, spu), sizeof(((Machine *)0)->spu), 1, 0, {0, 0}, nullptr, DebugSubsystem::Spu},
     {"mdec", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, mdec), sizeof(((Machine *)0)->mdec), 1, 0, {0, 0}, nullptr, DebugSubsystem::Mdec},
     {"spu_clock", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(Machine, spu_clock), sizeof(((Machine *)0)->spu_clock), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
@@ -439,6 +450,13 @@ static DebugFieldDesc const debug_fields_SpuVoice[] = {
 };
 static DebugStructDesc const debug_struct_SpuVoice = {"SpuVoice", DebugSubsystem::Count, debug_fields_SpuVoice, (u32)countof(debug_fields_SpuVoice), sizeof(SpuVoice)};
 
+static DebugFieldDesc const debug_fields_SpuVoiceHot[] = {
+    {"env_base_step", DebugValueType::I32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(SpuVoiceHot, env_base_step), sizeof(((SpuVoiceHot *)0)->env_base_step), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"env_base_inc", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(SpuVoiceHot, env_base_inc), sizeof(((SpuVoiceHot *)0)->env_base_inc), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"sweep_active", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(SpuVoiceHot, sweep_active), sizeof(((SpuVoiceHot *)0)->sweep_active), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_SpuVoiceHot = {"SpuVoiceHot", DebugSubsystem::Count, debug_fields_SpuVoiceHot, (u32)countof(debug_fields_SpuVoiceHot), sizeof(SpuVoiceHot)};
+
 static DebugFieldDesc const debug_fields_Spu[] = {
     {"ram", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(Spu, ram), sizeof(((Spu *)0)->ram), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"regs", DebugValueType::U16, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, regs), sizeof(((Spu *)0)->regs[0]), sizeof(((Spu *)0)->regs) / (sizeof(((Spu *)0)->regs[0])), 1, {512, 1}, nullptr, DebugSubsystem::Count},
@@ -466,7 +484,7 @@ static DebugFieldDesc const debug_fields_Spu[] = {
     {"active_mask", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, active_mask), sizeof(((Spu *)0)->active_mask), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"pending_mask", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, pending_mask), sizeof(((Spu *)0)->pending_mask), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"sweep_mask", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, sweep_mask), sizeof(((Spu *)0)->sweep_mask), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"voice_hot", DebugValueType::Enum, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, voice_hot), sizeof(((Spu *)0)->voice_hot[0]), sizeof(((Spu *)0)->voice_hot) / (sizeof(((Spu *)0)->voice_hot[0])), 1, {24, 1}, nullptr, DebugSubsystem::Count},
+    {"voice_hot", DebugValueType::Struct, DebugFieldKind::ArrayOfStruct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Spu, voice_hot), sizeof(((Spu *)0)->voice_hot[0]), sizeof(((Spu *)0)->voice_hot) / (sizeof(((Spu *)0)->voice_hot[0])), 1, {24, 1}, &debug_struct_SpuVoiceHot, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_Spu = {"Spu", DebugSubsystem::Spu, debug_fields_Spu, (u32)countof(debug_fields_Spu), sizeof(Spu)};
 
@@ -476,6 +494,22 @@ static DebugFieldDesc const debug_fields_CdromResponse[] = {
     {"bytes", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(CdromResponse, bytes), sizeof(((CdromResponse *)0)->bytes[0]), sizeof(((CdromResponse *)0)->bytes) / (sizeof(((CdromResponse *)0)->bytes[0])), 1, {16, 1}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_CdromResponse = {"CdromResponse", DebugSubsystem::Count, debug_fields_CdromResponse, (u32)countof(debug_fields_CdromResponse), sizeof(CdromResponse)};
+
+static DebugFieldDesc const debug_fields_DiscSector[] = {
+    {"raw", DebugValueType::U8, DebugFieldKind::Array, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DiscSector, raw), sizeof(((DiscSector *)0)->raw[0]), sizeof(((DiscSector *)0)->raw) / (sizeof(((DiscSector *)0)->raw[0])), 1, {2352, 1}, nullptr, DebugSubsystem::Count},
+    {"data_offset", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DiscSector, data_offset), sizeof(((DiscSector *)0)->data_offset), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"data_length", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DiscSector, data_length), sizeof(((DiscSector *)0)->data_length), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"mode", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DiscSector, mode), sizeof(((DiscSector *)0)->mode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"submode", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DiscSector, submode), sizeof(((DiscSector *)0)->submode), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_DiscSector = {"DiscSector", DebugSubsystem::Count, debug_fields_DiscSector, (u32)countof(debug_fields_DiscSector), sizeof(DiscSector)};
+
+static DebugFieldDesc const debug_fields_DebugRingBufferDiscSector4[] = {
+    {"items", DebugValueType::Struct, DebugFieldKind::ArrayOfStruct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DebugRingBufferDiscSector4, items), sizeof(((DebugRingBufferDiscSector4 *)0)->items[0]), sizeof(((DebugRingBufferDiscSector4 *)0)->items) / (sizeof(((DebugRingBufferDiscSector4 *)0)->items[0])), 1, {4, 1}, &debug_struct_DiscSector, DebugSubsystem::Count},
+    {"head", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DebugRingBufferDiscSector4, head), sizeof(((DebugRingBufferDiscSector4 *)0)->head), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"count", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(DebugRingBufferDiscSector4, count), sizeof(((DebugRingBufferDiscSector4 *)0)->count), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+};
+static DebugStructDesc const debug_struct_DebugRingBufferDiscSector4 = {"DebugRingBufferDiscSector4", DebugSubsystem::Count, debug_fields_DebugRingBufferDiscSector4, (u32)countof(debug_fields_DebugRingBufferDiscSector4), sizeof(DebugRingBufferDiscSector4)};
 
 static DebugFieldDesc const debug_fields_Cdrom[] = {
     {"disc", DebugValueType::Struct, DebugFieldKind::Child, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, disc), sizeof(((Cdrom *)0)->disc), 1, 0, {0, 0}, nullptr, DebugSubsystem::Disc},
@@ -539,7 +573,7 @@ static DebugFieldDesc const debug_fields_Cdrom[] = {
     {"xa_active", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, xa_active), sizeof(((Cdrom *)0)->xa_active), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"xa_prime", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, xa_prime), sizeof(((Cdrom *)0)->xa_prime), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"xa_started", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, xa_started), sizeof(((Cdrom *)0)->xa_started), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
-    {"xa_queue", DebugValueType::Enum, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, xa_queue), sizeof(((Cdrom *)0)->xa_queue), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"xa_queue", DebugValueType::Struct, DebugFieldKind::Struct, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(Cdrom, xa_queue), sizeof(((Cdrom *)0)->xa_queue), 1, 0, {0, 0}, &debug_struct_DebugRingBufferDiscSector4, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_Cdrom = {"Cdrom", DebugSubsystem::Cdrom, debug_fields_Cdrom, (u32)countof(debug_fields_Cdrom), sizeof(Cdrom)};
 
@@ -625,7 +659,7 @@ static DebugFieldDesc const debug_fields_PadOutput[] = {
 static DebugStructDesc const debug_struct_PadOutput = {"PadOutput", DebugSubsystem::Count, debug_fields_PadOutput, (u32)countof(debug_fields_PadOutput), sizeof(PadOutput)};
 
 static DebugFieldDesc const debug_fields_PadState[] = {
-    {"buttons", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, buttons), sizeof(((PadState *)0)->buttons), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"buttons", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::PadButtons, nullptr, offsetof(PadState, buttons), sizeof(((PadState *)0)->buttons), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"right_x", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, right_x), sizeof(((PadState *)0)->right_x), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"right_y", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, right_y), sizeof(((PadState *)0)->right_y), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"left_x", DebugValueType::U8, DebugFieldKind::Scalar, DebugFieldCategory::Guest, DebugDecoder::None, nullptr, offsetof(PadState, left_x), sizeof(((PadState *)0)->left_x), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
@@ -710,12 +744,16 @@ static DebugStructDesc const *const debug_all_structs[] = {
     &debug_struct_Disc,
     &debug_struct_DiscFile,
     &debug_struct_DiscTrack,
+    &debug_struct_DiscSector,
     &debug_struct_Mdec,
     &debug_struct_Sio0,
     &debug_struct_Sio0Port,
+    &debug_struct_Sio1,
     &debug_struct_Pad,
     &debug_struct_PadState,
     &debug_struct_PadOutput,
     &debug_struct_MemoryCard,
+    &debug_struct_SpuVoiceHot,
+    &debug_struct_DebugRingBufferDiscSector4,
 };
 

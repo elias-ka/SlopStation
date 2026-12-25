@@ -1025,8 +1025,8 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
   }
 }
 
-static void op_cop1(Cpu* cpu, Bus*, InstFields f) {
-  if (!cop_usable(cpu, 1)) {
+static void op_cop_stub(Cpu* cpu, Bus*, InstFields f, u32 index) {
+  if (!cop_usable(cpu, index)) {
     return;
   }
   if (f.rs == COP_RS_MFC) {
@@ -1071,32 +1071,12 @@ static void op_cop2(Cpu* cpu, Bus*, InstFields f) {
   }
 }
 
-static void op_cop3(Cpu* cpu, Bus*, InstFields f) {
-  if (!cop_usable(cpu, 3)) {
-    return;
-  }
-  if (f.rs == COP_RS_MFC) {
-    set_gpr(cpu, f.rt, 0);
-  }
-}
-
-static void op_lwc(Cpu* cpu, Bus*, InstFields, u32 index) {
+static void op_cop_transfer(Cpu* cpu, Bus*, InstFields, u32 index) {
   // The conformance ROM expects a no-op when the coprocessor is enabled
   // (testSwc0Enabled); the ps1_docs line requiring an unconditional CpU
   // conflicts with that and is recorded in design.md.
   (void)cop_usable(cpu, index);
 }
-
-static void op_swc(Cpu* cpu, Bus*, InstFields, u32 index) {
-  (void)cop_usable(cpu, index);
-}
-
-static void op_lwc0(Cpu* c, Bus* b, InstFields f) { op_lwc(c, b, f, 0); }
-static void op_lwc1(Cpu* c, Bus* b, InstFields f) { op_lwc(c, b, f, 1); }
-static void op_lwc3(Cpu* c, Bus* b, InstFields f) { op_lwc(c, b, f, 3); }
-static void op_swc0(Cpu* c, Bus* b, InstFields f) { op_swc(c, b, f, 0); }
-static void op_swc1(Cpu* c, Bus* b, InstFields f) { op_swc(c, b, f, 1); }
-static void op_swc3(Cpu* c, Bus* b, InstFields f) { op_swc(c, b, f, 3); }
 
 static void op_lwc2(Cpu* cpu, Bus* bus, InstFields f) {
   if (!cop_usable(cpu, 2)) {
@@ -1174,13 +1154,13 @@ static void execute(Cpu* cpu, Bus* bus, u32 inst) {
     op_cop0(cpu, bus, f);
     break;
   case OP_COP1:
-    op_cop1(cpu, bus, f);
+    op_cop_stub(cpu, bus, f, 1);
     break;
   case OP_COP2:
     op_cop2(cpu, bus, f);
     break;
   case OP_COP3:
-    op_cop3(cpu, bus, f);
+    op_cop_stub(cpu, bus, f, 3);
     break;
   case OP_LB:
     op_load_imm<1, true>(cpu, bus, f);
@@ -1219,28 +1199,28 @@ static void execute(Cpu* cpu, Bus* bus, u32 inst) {
     op_swr(cpu, bus, f);
     break;
   case OP_LWC0:
-    op_lwc0(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 0);
     break;
   case OP_LWC1:
-    op_lwc1(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 1);
     break;
   case OP_LWC2:
     op_lwc2(cpu, bus, f);
     break;
   case OP_LWC3:
-    op_lwc3(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 3);
     break;
   case OP_SWC0:
-    op_swc0(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 0);
     break;
   case OP_SWC1:
-    op_swc1(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 1);
     break;
   case OP_SWC2:
     op_swc2(cpu, bus, f);
     break;
   case OP_SWC3:
-    op_swc3(cpu, bus, f);
+    op_cop_transfer(cpu, bus, f, 3);
     break;
   default:
     op_illegal(cpu, bus, f);

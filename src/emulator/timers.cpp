@@ -23,7 +23,6 @@ enum : u32 {
   // GATM values. Timer 2 treats pause and start-on-event as stopped forever.
   TIMER_GATM_PAUSE = 0,
   TIMER_GATM_RESET = 1,
-  TIMER_GATM_RESET_AND_PAUSE = 2,
   TIMER_GATM_START_ON_EVENT = 3,
   TIMER_PRESCALER_DIVISOR = 8,
   TIMER_DOTCLOCK_NUM = 11,

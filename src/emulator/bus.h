@@ -113,7 +113,6 @@ void bus_reset(Bus* bus);
 bool bus_register(Bus* bus, u32 base, u32 size, BusReadFn read,
                   BusWriteFn write, void* ctx, RegionKind kind,
                   bool immediate_write = true);
-void bus_set_ram_mirror(Bus* bus, bool enabled);
 // Selects the size of the RAM mirror window. ps1_docs/system/memorycontrol.md,
 // DRAM_CTRL bits 8-11.
 void bus_set_ram_mirror_size(Bus* bus, u32 size);
@@ -172,9 +171,8 @@ void bus_write_checked(Bus* bus, u32 addr, u32 value, u32 width);
 // Low-RAM write tracking for hosts with a protectable guest window. Protect
 // returns true when the protected path is active (or protection is
 // unavailable/dirty, in which case callers keep the checked revalidation
-// path). Release/Forget restore writable views and drop the fault registry.
+// path). Forget restores writable views and drops the fault registry.
 bool bus_low_ram_protect(Bus* bus);
-void bus_low_ram_release(Bus* bus);
 void bus_low_ram_forget(Bus* bus);
 // Called from the JIT/OS write-fault path before the access retries. Returns
 // true when the address belongs to a currently protected low-RAM view.

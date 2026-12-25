@@ -210,8 +210,6 @@ bool bus_low_ram_protect(Bus* bus) {
   return true;
 }
 
-void bus_low_ram_release(Bus* bus) { bus_low_ram_release_internal(bus); }
-
 void bus_low_ram_forget(Bus* bus) { bus_low_ram_release_internal(bus); }
 
 static bool is_ram_segment(u32 segment) {
@@ -438,10 +436,6 @@ static void bus_note_mirror_change(Bus* bus) {
   bus->map_generation++;
   bus->code_generation++;
   bus->low_ram_dirty = false;
-}
-
-void bus_set_ram_mirror(Bus* bus, bool enabled) {
-  bus_set_ram_mirror_size(bus, enabled ? BUS_RAM_MIRROR_SIZE : BUS_RAM_SIZE);
 }
 
 void bus_set_ram_mirror_size(Bus* bus, u32 size) {

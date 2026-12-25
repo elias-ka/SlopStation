@@ -42,9 +42,10 @@ struct TraceDev {
 // opened; the caller reports the error and stops.
 bool trace_dev_open(TraceDev* trace, char const* path, u32 field);
 
-// One device register access. `region` is a short name (`cd`, `spu`, `mdec`,
-// `dma`, `sio`, `timer`, `irq`, `io`). Reads pass the returned value, writes
-// the written value. Ignored once the field ends or the line cap is reached.
+// One device register access. `region` is a short name (`gpu`, `cd`, `spu`,
+// `mdec`, `dma`, `sio`, `sio1`, `timer`, `irq`, `io`). Reads pass the returned
+// value, writes the written value. Ignored once the field ends or the line cap
+// is reached.
 void trace_dev_access(TraceDev* trace, u32 field, u64 cycle, u32 pc,
                       char const* region, u32 offset, bool write, u32 value);
 

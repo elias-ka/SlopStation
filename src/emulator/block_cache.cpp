@@ -699,7 +699,7 @@ static void assign_load_modes(CachedOp* ops, u32 count) {
   }
 }
 
-static void compiled_list_remove(CodeCache* cache, CachedBlock* block) {
+void code_cache_compiled_remove(CodeCache* cache, CachedBlock* block) {
   u16 const position = block->compiled_index;
   if (position == BLOCK_NO_INDEX) {
     return;
@@ -773,7 +773,7 @@ static bool low_ram_words_match(Bus const* bus, u32 pc,
 static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
                                      CachedBlock* block, bool resident,
                                      u32 const* watch_pc, iz watch_count) {
-  compiled_list_remove(cache, block);
+  code_cache_compiled_remove(cache, block);
   if (block->jit_span_rx != nullptr && cache->jit != nullptr &&
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);

@@ -2023,20 +2023,6 @@ static void stats_add_scheduler(ExecutionStats* stats, u64 start_ticks) {
   stats->scheduler_ticks += elapsed;
 }
 
-// Removes one entry from the compact compiled-block list and marks the block
-// unlinked. `position` is the index of the block to remove.
-static void unlink_compiled_block(CodeCache* cache, u32 position) {
-  CachedBlock* block = &cache->blocks[cache->compiled_blocks[position]];
-  u32 const last = cache->compiled_count - 1u;
-  u16 const last_block = cache->compiled_blocks[last];
-  cache->compiled_count = last;
-  if (position != last) {
-    cache->compiled_blocks[position] = last_block;
-    cache->blocks[last_block].compiled_index = (u16)position;
-  }
-  block->compiled_index = BLOCK_NO_INDEX;
-}
-
 // Reconciles compiled code with the current guest generations. Runs only at a
 // safe session boundary where no compiled code is executing.
 static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
@@ -2079,7 +2065,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
         cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
       }
       code_cache_clear_jit_state(block);
-      unlink_compiled_block(cache, position);
+      code_cache_compiled_remove(cache, block);
     }
   }
   cache->jit_generation = bus->code_generation;

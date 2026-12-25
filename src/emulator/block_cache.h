@@ -327,3 +327,7 @@ void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
 // Clears the optional compiled-code state attached to one block. Kept in one
 // place so the map-changed, build, and retired-block paths cannot drift apart.
 void code_cache_clear_jit_state(CachedBlock* block);
+
+// Removes one entry from the compact compiled-block list and marks the block
+// unlinked.
+void code_cache_compiled_remove(CodeCache* cache, CachedBlock* block);

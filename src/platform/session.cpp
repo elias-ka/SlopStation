@@ -41,7 +41,9 @@ bool session_apply_sideload(Machine* machine, Str exe_data, DebugServer* debug,
            pal ? "PAL" : "NTSC");
   std::fflush(stdout);
   if (debug && break_at_entry) {
-    debug_server_arm_entry(debug, exe.entry);
+    if (!debug_server_arm_entry(debug, exe.entry)) {
+      return false;
+    }
   }
   return true;
 }
@@ -233,7 +235,9 @@ SessionResult session_run(SessionConfig const& config) {
         return {true, fields};
       }
       bool attached = debug != nullptr && debug_server_has_client(debug);
-      bool use_precise = config.precise || attached;
+      bool use_precise =
+          config.precise || attached ||
+          (debug != nullptr && debug_server_requires_control(debug));
       if (debug && use_precise && !debug_server_should_step(debug)) {
         continue;
       }

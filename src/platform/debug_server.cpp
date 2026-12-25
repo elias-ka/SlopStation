@@ -45,7 +45,7 @@ inline constexpr char DEFAULT_DEBUG_HOST[] = "127.0.0.1";
 inline constexpr u16 DEFAULT_DEBUG_PORT = 1234;
 inline constexpr u32 DEBUG_POLL_TIMEOUT_MS = 50;
 inline constexpr iz DEBUG_RESPONSE_TEXT_MAX = 16384;
-inline constexpr iz DEBUG_AGENT_LINE_MAX = 1024;
+inline constexpr iz DEBUG_AGENT_LINE_MAX = AGENT_REQUEST_LINE_MAX;
 inline constexpr u32 DEBUG_AGENT_MAX_TOKENS = 16;
 inline constexpr u32 DEBUG_RSP_MEMORY_BLOCK_MAX = 0x1000;
 inline constexpr u32 DEBUG_DISAS_DEFAULT_COUNT = 8;
@@ -88,7 +88,7 @@ inline constexpr char RSP_SIGNAL_TRAP = '5';
 inline constexpr char RSP_SIGNAL_INTERRUPT = '2';
 
 inline constexpr char const* TRACE_REGIONS[] = {
-    "cd", "sio", "timer", "irq", "spu", "mdec", "dma", "io", "gpu",
+    "cd", "sio", "sio1", "timer", "irq", "spu", "mdec", "dma", "io", "gpu",
 };
 inline constexpr u32 TRACE_REGION_COUNT = (u32)countof(TRACE_REGIONS);
 inline constexpr u32 TRACE_FALLBACK_REGION = TRACE_REGION_COUNT - 1;
@@ -156,7 +156,7 @@ struct DebugServer {
   u32 agent_frames_run;
   char agent_line[DEBUG_AGENT_LINE_MAX];
   iz agent_line_len;
-  char snapshot_names[DEBUG_SNAPSHOT_SLOTS][32];
+  char snapshot_names[DEBUG_SNAPSHOT_SLOTS][DEBUG_AGENT_LINE_MAX];
   u32 trace_pc[DEBUG_TRACE_RING];
   u32 trace_pc_head;
   u32 trace_pc_count;
@@ -217,6 +217,14 @@ static void text_appendf(TextBuffer* text, char const* format, ...) {
     if (text->len >= text->cap) {
       text->len = text->cap - 1;
     }
+  }
+}
+
+static void text_append_json_string(TextBuffer* text, char const* value) {
+  char escaped[DEBUG_AGENT_LINE_MAX * 6 + 4] = {};
+  iz const len = agent_json_string(escaped, (iz)sizeof(escaped), value);
+  if (len > 0) {
+    text_append(text, {escaped, len});
   }
 }
 
@@ -442,6 +450,15 @@ static void close_socket(OsSocket* socket) {
     os_socket_close(*socket);
     *socket = OS_SOCKET_INVALID;
   }
+}
+
+static void reset_client_state(DebugServer* server) {
+  server->no_ack = false;
+  server->single_step = false;
+  server->skip_valid = false;
+  server->skip_pc = 0;
+  server->agent_line_len = 0;
+  mem_zero(server->agent_line, (iz)sizeof(server->agent_line));
 }
 
 static bool send_all(DebugServer* server, char const* data, iz len) {
@@ -1342,9 +1359,13 @@ void debug_server_destroy(DebugServer* server) {
   }
 }
 
-void debug_server_arm_entry(DebugServer* server, u32 entry) {
+bool debug_server_arm_entry(DebugServer* server, u32 entry) {
   CHECK(server);
-  breakpoint_add(server, entry);
+  if (!breakpoint_add(server, entry)) {
+    LOG_ERROR(Host, "could not arm entry breakpoint at {:08x}", entry);
+    return false;
+  }
+  return true;
 }
 
 void debug_server_arm_ram_entry(DebugServer* server) {
@@ -1368,14 +1389,36 @@ void debug_server_poll_idle(DebugServer* server) {
   }
   OsSocket client = os_socket_accept(server->listener, 0);
   if (client != OS_SOCKET_INVALID) {
+    reset_client_state(server);
     server->client = client;
     server->had_client = true;
     server->halted = true;
     return;
   }
-  if (server->halted && server->had_client) {
+  if (server->halted && server->had_client && !server->wait) {
     server->halted = false;
   }
+}
+
+bool debug_server_requires_control(DebugServer const* server) {
+  DCHECK(server);
+  if (server->wait) {
+    return true;
+  }
+  if (server->ram_entry_armed) {
+    return true;
+  }
+  if (server->halted && !server->had_client) {
+    return true;
+  }
+  if (!server->had_client) {
+    for (u32 i = 0; i < DEBUG_MAX_BREAKPOINTS; i++) {
+      if (server->breakpoints[i].used) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 u32 debug_server_register_count() { return DEBUG_REG_COUNT; }
@@ -1584,9 +1627,9 @@ static void agent_fields(DebugServer* server, char const* path, u32 depth,
     return;
   }
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
-  text_append(&text, "{\"ok\":true,\"proto\":1,\"path\":\"");
-  text_appendf(&text, "%s", path);
-  text_append(&text, "\",\"fields\":[");
+  text_append(&text, "{\"ok\":true,\"proto\":1,\"path\":");
+  text_append_json_string(&text, path);
+  text_append(&text, ",\"fields\":[");
   AgentFieldJson json = {&text, true};
   debug_state_list(server->state, str_from_cstr(path), depth, category,
                    limit ? limit : DEBUG_FIELD_DEFAULT_LIMIT,
@@ -1655,6 +1698,12 @@ static u32 agent_snapshot_find(DebugServer* server, char const* name) {
 }
 
 static void agent_snapshot_save(DebugServer* server, char const* name) {
+  if (name[0] == '\0' ||
+      std::strlen(name) >= sizeof(server->snapshot_names[0])) {
+    agent_error(server, "bad_request", "snapshot name is empty or too long",
+                "");
+    return;
+  }
   u32 slot = agent_snapshot_find(server, name);
   if (slot >= DEBUG_SNAPSHOT_SLOTS) {
     for (u32 i = 0; i < DEBUG_SNAPSHOT_SLOTS; i++) {
@@ -1677,10 +1726,9 @@ static void agent_snapshot_save(DebugServer* server, char const* name) {
   std::snprintf(server->snapshot_names[slot],
                 sizeof(server->snapshot_names[slot]), "%s", name);
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
-  text_appendf(
-      &text,
-      "{\"ok\":true,\"proto\":1,\"snapshot\":{\"name\":\"%s\",\"slot\":%u}}",
-      name, slot);
+  text_append(&text, "{\"ok\":true,\"proto\":1,\"snapshot\":{\"name\":");
+  text_append_json_string(&text, name);
+  text_appendf(&text, ",\"slot\":%u}}", slot);
   agent_send_text(server, &text);
 }
 
@@ -1696,8 +1744,9 @@ static void agent_snapshot_list(DebugServer* server) {
       text_append(&text, ",");
     }
     first = false;
-    text_appendf(&text, "{\"name\":\"%s\",\"slot\":%u}",
-                 server->snapshot_names[i], i);
+    text_append(&text, "{\"name\":");
+    text_append_json_string(&text, server->snapshot_names[i]);
+    text_appendf(&text, ",\"slot\":%u}", i);
   }
   text_append(&text, "]}");
   agent_send_text(server, &text);
@@ -1860,7 +1909,12 @@ static void agent_cmd_regs(DebugServer* server, char const*, char** tokens,
 
 static void agent_read_file(DebugServer* server, u32 address, u32 length,
                             char const* path) {
-  if (length == 0 || length > DEBUG_FILE_READ_MAX) {
+  if (length == 0) {
+    agent_error(server, "bad_request", "read needs a nonzero length",
+                "request at least one byte");
+    return;
+  }
+  if (length > DEBUG_FILE_READ_MAX) {
     agent_error(server, "read_too_large",
                 "file reads are limited to 1048576 bytes",
                 "split the range into smaller requests");
@@ -1871,7 +1925,8 @@ static void agent_read_file(DebugServer* server, u32 address, u32 length,
     agent_error(server, "file_error", "could not open the output file", "");
     return;
   }
-  bool ok = true;
+  bool guest_ok = true;
+  bool write_ok = true;
   {
     DEFER({ std::fclose(file); });
     u8 chunk[DEBUG_FILE_CHUNK_BYTES];
@@ -1880,25 +1935,34 @@ static void agent_read_file(DebugServer* server, u32 address, u32 length,
       if (amount > (u32)sizeof(chunk)) {
         amount = (u32)sizeof(chunk);
       }
-      if (!read_guest(server, address + done, amount, chunk) ||
-          std::fwrite(chunk, 1, amount, file) != amount) {
-        ok = false;
+      if (!read_guest(server, address + done, amount, chunk)) {
+        guest_ok = false;
+        break;
+      }
+      if (std::fwrite(chunk, 1, amount, file) != amount) {
+        write_ok = false;
         break;
       }
       done += amount;
     }
   }
-  if (!ok) {
+  if (!guest_ok) {
+    std::remove(path);
     agent_error(server, "address_unmapped", "read failed for that address", "");
     return;
   }
+  if (!write_ok) {
+    std::remove(path);
+    agent_error(server, "file_error", "could not write the output file", "");
+    return;
+  }
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
-  char escaped[1024] = {};
-  agent_json_string(escaped, (iz)sizeof(escaped), path);
   text_appendf(&text,
                "{\"ok\":true,\"proto\":1,\"addr\":\"0x%08X\",\"len\":%u,"
-               "\"file\":%s}",
-               address, length, escaped);
+               "\"file\":",
+               address, length);
+  text_append_json_string(&text, path);
+  text_append(&text, "}");
   agent_send_text(server, &text);
 }
 
@@ -2322,12 +2386,10 @@ static void agent_cmd_screenshot(DebugServer* server, char const*,
     return;
   }
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
-  char escaped[1024] = {};
-  agent_json_string(escaped, (iz)sizeof(escaped), path);
-  text_appendf(&text,
-               "{\"ok\":true,\"proto\":1,\"screenshot\":{\"path\":%s,"
-               "\"width\":%u,\"height\":%u}}",
-               escaped, area.width, area.height);
+  text_append(&text, "{\"ok\":true,\"proto\":1,\"screenshot\":{\"path\":");
+  text_append_json_string(&text, path);
+  text_appendf(&text, ",\"width\":%u,\"height\":%u}}", area.width,
+               area.height);
   agent_send_text(server, &text);
 }
 
@@ -2355,7 +2417,8 @@ static void agent_vram_rect(DebugServer* server, char** tokens) {
   u32 y = parse_u32_auto(tokens[3]);
   u32 w = parse_u32_auto(tokens[4]);
   u32 h = parse_u32_auto(tokens[5]);
-  if (w * h > AGENT_VRAM_RECT_MAX_PIXELS) {
+  if (w == 0 || h == 0 ||
+      (u64)w * (u64)h > (u64)AGENT_VRAM_RECT_MAX_PIXELS) {
     agent_error(server, "rect_too_large", "rectangle is limited to 4096 pixels",
                 "");
     return;
@@ -2401,12 +2464,9 @@ static void agent_vram_dump(DebugServer* server, char** tokens) {
     return;
   }
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
-  char escaped[1024] = {};
-  agent_json_string(escaped, (iz)sizeof(escaped), path);
-  text_appendf(&text,
-               "{\"ok\":true,\"proto\":1,\"vram\":{\"path\":%s,"
-               "\"bytes\":%u}}",
-               escaped, DEBUG_VRAM_BYTES);
+  text_append(&text, "{\"ok\":true,\"proto\":1,\"vram\":{\"path\":");
+  text_append_json_string(&text, path);
+  text_appendf(&text, ",\"bytes\":%u}}", DEBUG_VRAM_BYTES);
   agent_send_text(server, &text);
 }
 
@@ -2537,6 +2597,7 @@ static bool debug_server_accept_client(DebugServer* server) {
   OsSocket client = os_socket_accept(
       server->listener, server->halted ? DEBUG_POLL_TIMEOUT_MS : 0);
   if (client != OS_SOCKET_INVALID) {
+    reset_client_state(server);
     server->client = client;
     server->had_client = true;
     server->halted = true;
@@ -2547,11 +2608,12 @@ static bool debug_server_accept_client(DebugServer* server) {
 }
 
 static void debug_server_reject_pending_clients(DebugServer* server) {
-  if (os_socket_wait_readable(server->listener, 0)) {
+  while (os_socket_wait_readable(server->listener, 0)) {
     OsSocket extra = os_socket_accept(server->listener, 0);
-    if (extra != OS_SOCKET_INVALID) {
-      os_socket_close(extra);
+    if (extra == OS_SOCKET_INVALID) {
+      break;
     }
+    os_socket_close(extra);
   }
 }
 
@@ -2623,6 +2685,7 @@ static bool agent_should_step(DebugServer* server) {
       return false;
     }
   }
+  debug_server_reject_pending_clients(server);
   return true;
 }
 

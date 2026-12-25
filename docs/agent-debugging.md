@@ -319,7 +319,8 @@ Both traces are bounded rings of 256 entries.
 `last-pcs` returns the most recent executed addresses in execution order, the
 returned `count`, and whether older entries were dropped. Device entries carry
 the accessing `pc`, `cycle`, `region`, register `offset`, `write` flag, and
-`value`. Regions are `cd`, `sio`, `timer`, `irq`, `spu`, `mdec`, `dma`, `io`,
+`value`. Regions are `cd`, `sio`, `sio1`, `timer`, `irq`, `spu`, `mdec`, `dma`,
+`io`,
 and `gpu`. `--limit N` caps the returned entries at `N` (maximum 256), which
 keeps a filtered trace inside the 16 KiB response limit.
 

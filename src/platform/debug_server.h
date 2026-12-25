@@ -23,11 +23,15 @@ void debug_server_destroy(DebugServer* server);
 bool debug_server_should_step(DebugServer* server);
 void debug_server_after_step(DebugServer* server);
 
-void debug_server_arm_entry(DebugServer* server, u32 entry);
+bool debug_server_arm_entry(DebugServer* server, u32 entry);
 // Disc boots have no host-visible PS-EXE header; stop at the first instruction
 // executed in main RAM after the BIOS shell hands over.
 void debug_server_arm_ram_entry(DebugServer* server);
 bool debug_server_has_client(DebugServer const* server);
+// True when the server must keep per-instruction control even without a
+// client attached: wait mode, an armed entry stop, or an entry breakpoint
+// installed before the first client connected.
+bool debug_server_requires_control(DebugServer const* server);
 
 // Non-blocking poll for a run with nothing attached: accepts a pending client
 // and clears a halt left behind by one that went away. Call once per field, not

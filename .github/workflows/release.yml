@@ -63,81 +63,15 @@ jobs:
           fi
           echo "SLOPSTATION_VERSION=${version}" >> "$GITHUB_ENV"
 
-      - name: Cache the package sources
-        uses: actions/cache@v5
+      - name: Configure and build
+        uses: ./.github/actions/configure-build
         with:
-          path: ${{ github.workspace }}/.cache/cpm
-          key: cpm-${{ runner.os }}-${{ hashFiles('externals/CMakeLists.txt', 'cmake/CPM.cmake') }}
-          # Tag runs restore the entry seeded on main; the prefix fallback
-          # still saves the clone when dependencies changed on the branch.
-          restore-keys: |
-            cpm-${{ runner.os }}-
-
-      - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@v1.2.28
-        with:
+          configure-preset: ${{ matrix.configure }}
+          build-preset: ${{ matrix.build }}
           # Restore-only: a tag cannot share caches with other tags, so the
           # main-cache workflow owns the writable entry.
-          key: ${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-
-          append-timestamp: false
-          install: binary
-          save: false
-          max-size: 1G
-
-      - name: Enter the MSVC developer environment
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $root = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $root) { throw "no Visual Studio C++ toolset on the runner" }
-          $vcvars = Join-Path $root "VC\Auxiliary\Build\vcvars64.bat"
-          if (-not (Test-Path $vcvars)) { throw "missing $vcvars" }
-          $lines = cmd /c "`"$vcvars`" >nul 2>&1 && set"
-          foreach ($line in $lines) {
-            if ($line -match '^([^=]+)=(.*)$') {
-              [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$line`n")
-            }
-          }
-
-      - name: Cache the apt packages
-        if: runner.os == 'Linux'
-        uses: actions/cache@v5
-        with:
-          path: ${{ github.workspace }}/.cache/apt-archives
-          key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/release.yml', '.github/workflows/main-cache.yml') }}
-          restore-keys: |
-            apt-${{ runner.os }}-
-
-      - name: Install the SDL3 build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          archives="${{ github.workspace }}/.cache/apt-archives"
-          mkdir -p "$archives/partial"
-          sudo apt-get update
-          sudo apt-get -o Dir::Cache::archives="$archives" -o APT::Sandbox::User=root \
-            install -y --no-install-recommends \
-            libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev \
-            libxfixes-dev libxss-dev libxtst-dev \
-            wayland-protocols libwayland-dev libdecor-0-dev libxkbcommon-dev \
-            libasound2-dev libpulse-dev libudev-dev
-
-      - name: Configure
-        run: |
-          cmake --preset "${{ matrix.configure }}" \
-            -DSLOPSTATION_VERSION="$SLOPSTATION_VERSION" \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --version
-          clang++ --version 2>/dev/null | head -n 1 || true
-          clang --version 2>/dev/null | head -n 1 || true
-
-      - name: Build the emulator and the tests
-        run: >
-          cmake --build --preset "${{ matrix.build }}"
-          --target slopstation_cli slopstation slopstation_test slopstation_test_cpu slopstation_test_peterlemon slopstation_test_gpu slopstation_test_spu
+          save-ccache: "false"
+          version: ${{ env.SLOPSTATION_VERSION }}
 
       - name: Run the test suite
         run: ctest --test-dir "out/build/${{ matrix.configure }}" -R slopstation --output-on-failure

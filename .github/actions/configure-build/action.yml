@@ -1,0 +1,100 @@
+name: Configure and build
+description: Warm the dependency/compiler caches, configure, and build the preset.
+
+inputs:
+  configure-preset:
+    description: CMake configure preset to use
+    required: true
+  build-preset:
+    description: CMake build preset to use
+    required: true
+  save-ccache:
+    description: Whether the ccache action may save a new entry
+    required: false
+    default: "true"
+  version:
+    description: Release version passed to the configure preset (empty omits it)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the package sources
+      uses: actions/cache@v5
+      with:
+        path: ${{ github.workspace }}/.cache/cpm
+        key: cpm-${{ runner.os }}-${{ hashFiles('externals/CMakeLists.txt', 'cmake/CPM.cmake') }}
+        restore-keys: |
+          cpm-${{ runner.os }}-
+
+    - name: Set up ccache
+      uses: hendrikmuhs/ccache-action@v1.2.28
+      with:
+        key: ${{ runner.os }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-
+        append-timestamp: false
+        install: binary
+        save: ${{ inputs.save-ccache }}
+        max-size: 1G
+
+    - name: Enter the MSVC developer environment
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $root = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $root) { throw "no Visual Studio C++ toolset on the runner" }
+        $vcvars = Join-Path $root "VC\Auxiliary\Build\vcvars64.bat"
+        if (-not (Test-Path $vcvars)) { throw "missing $vcvars" }
+        $lines = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+        foreach ($line in $lines) {
+          if ($line -match '^([^=]+)=(.*)$') {
+            [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$line`n")
+          }
+        }
+
+    - name: Cache the apt packages
+      if: runner.os == 'Linux'
+      uses: actions/cache@v5
+      with:
+        path: ${{ github.workspace }}/.cache/apt-archives
+        key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/release.yml', '.github/workflows/main-cache.yml') }}
+        restore-keys: |
+          apt-${{ runner.os }}-
+
+    - name: Install the SDL3 build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        archives="${{ github.workspace }}/.cache/apt-archives"
+        mkdir -p "$archives/partial"
+        sudo apt-get update
+        sudo apt-get -o Dir::Cache::archives="$archives" -o APT::Sandbox::User=root \
+          install -y --no-install-recommends \
+          libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev \
+          libxfixes-dev libxss-dev libxtst-dev \
+          wayland-protocols libwayland-dev libdecor-0-dev libxkbcommon-dev \
+          libasound2-dev libpulse-dev libudev-dev
+
+    - name: Configure
+      shell: bash
+      run: |
+        if [[ -n "${{ inputs.version }}" ]]; then
+          cmake --preset "${{ inputs.configure-preset }}" \
+            -DSLOPSTATION_VERSION="${{ inputs.version }}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --version
+          clang++ --version 2>/dev/null | head -n 1 || true
+          clang --version 2>/dev/null | head -n 1 || true
+        else
+          cmake --preset "${{ inputs.configure-preset }}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        fi
+
+    - name: Build
+      shell: bash
+      run: cmake --build --preset "${{ inputs.build-preset }}"

@@ -974,20 +974,25 @@ void test_jit_memory_differential() {
   check(block != nullptr, "jit hole store block built");
   check_jit_block(machine, block, hole_store, "jit hole store matches");
 
-  // BIOS and scratchpad reads use the JIT fastmem/scratch paths.
+  // BIOS and scratchpad reads use the JIT fastmem/scratch paths. Both sample
+  // nonzero data so an omitted load cannot pass.
   u32 bios = 0x001009C0;
   bus_write32(bus, bios + 0, 0x3C081FC0); // lui t0, 0x1FC0
   bus_write32(bus, bios + 4, 0x8D090000); // lw t1, 0(t0)
   block = code_cache_lookup(cache, bus, bios, nullptr, 0);
   check(block != nullptr, "jit BIOS block built");
   check_jit_block(machine, block, bios, "jit BIOS read matches");
+  check(machine->cpu.gpr[9] == 0xDEADBEEFu, "jit BIOS read loads ROM data");
 
   u32 scratch = 0x00100A00;
+  bus_write32(bus, 0x1F800000u, 0x13572468u);
   bus_write32(bus, scratch + 0, 0x3C081F80); // lui t0, 0x1F80
   bus_write32(bus, scratch + 4, 0x8D090000); // lw t1, 0(t0)
   block = code_cache_lookup(cache, bus, scratch, nullptr, 0);
   check(block != nullptr, "jit scratch block built");
   check_jit_block(machine, block, scratch, "jit scratch read matches");
+  check(machine->cpu.gpr[9] == 0x13572468u,
+        "jit scratch read loads scratchpad data");
 
   // The scratch tail faults even though it shares the host page, and the
   // KSEG1 alias is a guard.
@@ -1081,16 +1086,24 @@ void test_jit_memory_differential() {
   check_jit_block(machine, block, bios_mirror, "jit BIOS mirror matches");
   bus_write32(bus, 0x1F801010, 0x0013243Fu);
 
-  // A zero base register makes the address constant at compile time.
+  // A zero base register makes the address constant at compile time. Feed the
+  // loaded value back through a store so both reads are observable.
   bus_write32(bus, 0x00000040, 0x13572468u);
   u32 constant = 0x00100C40;
   bus_write32(bus, constant + 0, 0x8C090040);  // lw t1, 0x40(zero)
-  bus_write32(bus, constant + 4, 0x24092222);  // addiu t1, zero, 0x2222
+  bus_write32(bus, constant + 4, 0x00000000);  // nop (load delay)
   bus_write32(bus, constant + 8, 0xAC090044);  // sw t1, 0x44(zero)
-  bus_write32(bus, constant + 12, 0x8C0A0044); // lw t2, 0x44(zero)
+  bus_write32(bus, constant + 12, 0x24092222); // addiu t1, zero, 0x2222
+  bus_write32(bus, constant + 16, 0x8C0A0044); // lw t2, 0x44(zero)
   block = code_cache_lookup(cache, bus, constant, nullptr, 0);
   check(block != nullptr, "jit constant address block built");
   check_jit_block(machine, block, constant, "jit constant address matches");
+  check(machine->cpu.gpr[9] == 0x2222u,
+        "jit constant address overwrite reaches t1");
+  check(machine->cpu.gpr[10] == 0x13572468u,
+        "jit constant address load value reaches t2");
+  check(bus_read32(bus, 0x00000044) == 0x13572468u,
+        "jit constant address store writes the loaded value");
 
   machine_destroy(machine);
   arena_destroy(arena);

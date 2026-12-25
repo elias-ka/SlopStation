@@ -2023,21 +2023,6 @@ static void stats_add_scheduler(ExecutionStats* stats, u64 start_ticks) {
   stats->scheduler_ticks += elapsed;
 }
 
-// Clears the optional compiled-code state attached to one block. Kept in one
-// place so the map-changed and retired-block paths cannot drift apart.
-static void block_clear_jit_state(CachedBlock* block) {
-  block->jit_entry = nullptr;
-  block->jit_chain_entry = nullptr;
-  block->jit_span_rx = nullptr;
-  block->jit_body_entry = nullptr;
-  block->jit_next_pc = 0;
-  block->jit_next_pc2 = 0;
-  block->jit_next_block = nullptr;
-  block->jit_next_block2 = nullptr;
-  block->jit_state = JitState::None;
-  block->hot = 0;
-}
-
 // Removes one entry from the compact compiled-block list and marks the block
 // unlinked. `position` is the index of the block to remove.
 static void unlink_compiled_block(CodeCache* cache, u32 position) {
@@ -2069,7 +2054,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
     mem_zero(cache->jit_ras_block, (iz)sizeof(cache->jit_ras_block));
     for (u32 i = 0; i < cache->compiled_count; i++) {
       CachedBlock* block = &cache->blocks[cache->compiled_blocks[i]];
-      block_clear_jit_state(block);
+      code_cache_clear_jit_state(block);
       block->compiled_index = BLOCK_NO_INDEX;
     }
     cache->compiled_count = 0;
@@ -2093,7 +2078,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
       if (can_retire && block->jit_span_rx != nullptr) {
         cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
       }
-      block_clear_jit_state(block);
+      code_cache_clear_jit_state(block);
       unlink_compiled_block(cache, position);
     }
   }

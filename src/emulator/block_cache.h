@@ -323,3 +323,7 @@ bool code_cache_refresh_fetch_cycles(Bus* bus, CachedBlock* block);
 // decoded-op IR.
 void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,
                                CachedOp* out_ops);
+
+// Clears the optional compiled-code state attached to one block. Kept in one
+// place so the map-changed, build, and retired-block paths cannot drift apart.
+void code_cache_clear_jit_state(CachedBlock* block);

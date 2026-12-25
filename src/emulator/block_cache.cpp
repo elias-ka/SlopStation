@@ -715,6 +715,20 @@ static void compiled_list_remove(CodeCache* cache, CachedBlock* block) {
   block->compiled_index = BLOCK_NO_INDEX;
 }
 
+void code_cache_clear_jit_state(CachedBlock* block) {
+  block->jit_entry = nullptr;
+  block->jit_chain_entry = nullptr;
+  block->jit_span_rx = nullptr;
+  block->jit_body_entry = nullptr;
+  block->jit_next_pc = 0;
+  block->jit_next_pc2 = 0;
+  block->jit_next_block = nullptr;
+  block->jit_next_block2 = nullptr;
+  block->chain_block = nullptr;
+  block->jit_state = JitState::None;
+  block->hot = 0;
+}
+
 static void compiled_list_add(CodeCache* cache, CachedBlock* block) {
   if (block->compiled_index != BLOCK_NO_INDEX) {
     return;
@@ -764,7 +778,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
       cache->jit->retire != nullptr) {
     cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
   }
-  block->jit_span_rx = nullptr;
+  code_cache_clear_jit_state(block);
   block->pc = pc;
   block->generation = bus->code_generation;
   block->map_generation = bus->map_generation;
@@ -776,16 +790,6 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   }
   block->flags = flags;
   block->count = 0;
-  block->jit_entry = nullptr;
-  block->jit_chain_entry = nullptr;
-  block->jit_body_entry = nullptr;
-  block->jit_next_pc = 0;
-  block->jit_next_pc2 = 0;
-  block->jit_next_block = nullptr;
-  block->jit_next_block2 = nullptr;
-  block->chain_block = nullptr;
-  block->hot = 0;
-  block->jit_state = JitState::None;
   bool const low_ram = bus_fetch_is_low_ram(bus, pc);
   if (low_ram) {
     block->flags |= BLOCK_FLAG_LOW_RAM;

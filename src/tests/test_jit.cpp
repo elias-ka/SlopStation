@@ -1135,6 +1135,8 @@ void test_jit_unaligned_differential() {
     u32 const jit_mem = bus_read32(bus, mem_addr);
     if (expect_patch) {
       check(jit_patch_count(cache->jit) > patches_before, label);
+    } else {
+      check(jit_patch_count(cache->jit) == patches_before, label);
     }
 
     prepare();

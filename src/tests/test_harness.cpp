@@ -6,7 +6,6 @@
 
 namespace {
 
-constexpr iz MANIFEST_FIELDS = 8;
 constexpr iz MANIFEST_MIN_FIELDS = 3;
 constexpr iz MANIFEST_MAX_FIELDS = 4;
 constexpr iz MANIFEST_COMPLETION_FIELD = 3;
@@ -58,36 +57,23 @@ Str path_dir(Str path) {
 }
 
 bool manifest_load(TestManifest* manifest, Str manifest_data) {
-  manifest->count = 0;
-  Str rest = manifest_data;
-  while (true) {
-    Str fields[MANIFEST_FIELDS];
-    iz count = runner_manifest_fields(&rest, fields, MANIFEST_FIELDS);
-    if (count == 0) {
-      break;
-    }
-    if (count < MANIFEST_MIN_FIELDS || count > MANIFEST_MAX_FIELDS) {
-      return false;
-    }
-
-    TestEntry entry{
-        .name = fields[0],
-        .exe_path = fields[1],
-        .log_path = fields[2],
-        .completion_marker = count > MANIFEST_COMPLETION_FIELD
-                                 ? fields[MANIFEST_COMPLETION_FIELD]
-                                 : HARNESS_DEFAULT_MARKER,
-    };
-    if (!entry.name.len || !entry.exe_path.len || !entry.log_path.len ||
-        !entry.completion_marker.len) {
-      return false;
-    }
-    if (manifest->count >= HARNESS_MANIFEST_ENTRIES) {
-      return false;
-    }
-    manifest->entries[manifest->count++] = entry;
-  }
-  return true;
+  return runner_manifest_load(
+      manifest_data, manifest->entries, &manifest->count,
+      [](Str const* fields, iz count, TestEntry* entry) {
+        if (count < MANIFEST_MIN_FIELDS || count > MANIFEST_MAX_FIELDS) {
+          return false;
+        }
+        *entry = {
+            .name = fields[0],
+            .exe_path = fields[1],
+            .log_path = fields[2],
+            .completion_marker = count > MANIFEST_COMPLETION_FIELD
+                                     ? fields[MANIFEST_COMPLETION_FIELD]
+                                     : HARNESS_DEFAULT_MARKER,
+        };
+        return entry->name.len && entry->exe_path.len && entry->log_path.len &&
+               entry->completion_marker.len;
+      });
 }
 
 bool harness_boot_bios(TestHarness* harness) {

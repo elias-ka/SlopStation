@@ -22,31 +22,18 @@ struct PeterManifest {
 };
 
 static bool parse_manifest(Str data, PeterManifest* manifest) {
-  manifest->count = 0;
-  Str rest = data;
-  while (true) {
-    Str fields[8];
-    iz count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
-    if (count == 0) {
-      break;
-    }
-    if (count != 2) {
-      return false;
-    }
-
-    PeterEntry entry{
-        .name = fields[0],
-        .path = fields[1],
-    };
-    if (!entry.name.len || !entry.path.len) {
-      return false;
-    }
-    if (manifest->count >= PETER_MANIFEST_ENTRIES) {
-      return false;
-    }
-    manifest->entries[manifest->count++] = entry;
-  }
-  return true;
+  return runner_manifest_load(
+      data, manifest->entries, &manifest->count,
+      [](Str const* fields, iz count, PeterEntry* entry) {
+        if (count != 2) {
+          return false;
+        }
+        *entry = {
+            .name = fields[0],
+            .path = fields[1],
+        };
+        return entry->name.len && entry->path.len;
+      });
 }
 
 static bool run_entry(Str base, PeterEntry const& entry, Machine* machine,

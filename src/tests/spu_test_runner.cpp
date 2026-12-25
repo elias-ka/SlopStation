@@ -128,38 +128,28 @@ struct AudioManifest {
 };
 
 bool audio_manifest_load(AudioManifest* manifest, Str data) {
-  manifest->count = 0;
-  Str rest = data;
-  while (true) {
-    Str fields[8];
-    iz count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
-    if (count == 0) {
-      break;
-    }
-    if (count < 3 || count > 4 || manifest->count >= MANIFEST_ENTRIES) {
-      return false;
-    }
-
-    AudioTest entry{
-        .name = fields[0],
-        .exe_path = fields[1],
-    };
-    if (!parse_u32(fields[2], &entry.frames)) {
-      return false;
-    }
-    if (count == 4) {
-      if (fields[3] == "stereo") {
-        entry.check = AudioCheck::AlternatingStereo;
-      } else if (fields[3].len != 0) {
-        return false;
-      }
-    }
-    if (!entry.name.len || !entry.exe_path.len || entry.frames == 0) {
-      return false;
-    }
-    manifest->entries[manifest->count++] = entry;
-  }
-  return true;
+  return runner_manifest_load(
+      data, manifest->entries, &manifest->count,
+      [](Str const* fields, iz count, AudioTest* entry) {
+        if (count < 3 || count > 4) {
+          return false;
+        }
+        *entry = {
+            .name = fields[0],
+            .exe_path = fields[1],
+        };
+        if (!parse_u32(fields[2], &entry->frames)) {
+          return false;
+        }
+        if (count == 4) {
+          if (fields[3] == "stereo") {
+            entry->check = AudioCheck::AlternatingStereo;
+          } else if (fields[3].len != 0) {
+            return false;
+          }
+        }
+        return entry->name.len && entry->exe_path.len && entry->frames != 0;
+      });
 }
 
 void write_u32_le(std::FILE* file, u32 value) {

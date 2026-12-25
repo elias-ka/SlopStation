@@ -33,6 +33,30 @@ iz split_fields(Str line, Str* fields, iz capacity);
 // line with split_fields(). Returns 0 when the manifest has no data lines left.
 iz runner_manifest_fields(Str* rest, Str* fields, iz capacity);
 
+// Shared manifest row loop. `parse` validates and fills one entry; the row
+// count check and capacity limit live here so every runner preserves them.
+template <typename Entry, iz N, typename Parse>
+[[nodiscard]] bool runner_manifest_load(Str data, Entry (&entries)[N],
+                                        iz* count, Parse parse) {
+  *count = 0;
+  Str rest = data;
+  while (true) {
+    Str fields[8] = {};
+    iz field_count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
+    if (field_count == 0) {
+      break;
+    }
+    if (*count >= N) {
+      return false;
+    }
+    if (!parse(fields, field_count, &entries[*count])) {
+      return false;
+    }
+    (*count)++;
+  }
+  return true;
+}
+
 // Parses one of the runner CLI value arguments, printing the shared diagnostic
 // on failure.
 [[nodiscard]] bool runner_parse_budget(Str text, u32* budget);

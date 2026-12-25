@@ -66,42 +66,28 @@ static void usage(char const* program) {
 }
 
 static bool gpu_manifest_load(GpuManifest* manifest, Str data) {
-  manifest->count = 0;
-  Str rest = data;
-
-  while (true) {
-    Str fields[8];
-    iz count = runner_manifest_fields(&rest, fields, (iz)countof(fields));
-    if (count == 0) {
-      break;
-    }
-    if (count < 3 || count > 4) {
-      return false;
-    }
-
-    GpuTestEntry entry{
-        .name = fields[0],
-        .exe_path = fields[1],
-        .reference_path = fields[2],
-        .coverage = false,
-    };
-    if (count == 4) {
-      if (fields[3] == "coverage") {
-        entry.coverage = true;
-      } else if (fields[3] != "exact") {
-        return false;
-      }
-    }
-
-    if (!entry.name.len || !entry.exe_path.len || !entry.reference_path.len) {
-      return false;
-    }
-    if (manifest->count >= GPU_MANIFEST_ENTRIES) {
-      return false;
-    }
-    manifest->entries[manifest->count++] = entry;
-  }
-  return true;
+  return runner_manifest_load(
+      data, manifest->entries, &manifest->count,
+      [](Str const* fields, iz count, GpuTestEntry* entry) {
+        if (count < 3 || count > 4) {
+          return false;
+        }
+        *entry = {
+            .name = fields[0],
+            .exe_path = fields[1],
+            .reference_path = fields[2],
+            .coverage = false,
+        };
+        if (count == 4) {
+          if (fields[3] == "coverage") {
+            entry->coverage = true;
+          } else if (fields[3] != "exact") {
+            return false;
+          }
+        }
+        return entry->name.len && entry->exe_path.len &&
+               entry->reference_path.len;
+      });
 }
 
 static bool parse_region(char const* text, Options* options) {

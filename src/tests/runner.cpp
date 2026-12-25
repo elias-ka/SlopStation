@@ -56,17 +56,84 @@ iz runner_manifest_fields(Str* rest, Str* fields, iz capacity) {
 }
 
 bool runner_parse_jit_mode(Str mode, JitMode* jit) {
-  if (mode == "off") {
-    *jit = JitMode::Off;
-  } else if (mode == "on") {
-    *jit = JitMode::On;
-  } else if (mode == "auto") {
-    *jit = JitMode::Auto;
-  } else {
+  if (!jit_mode_parse(mode, jit)) {
     std::println(stderr, "invalid --jit mode, expected off, on, or auto");
     return false;
   }
   return true;
+}
+
+RunnerArgResult runner_parse_args(int argc, char** argv,
+                                  RunnerArgParser* parser) {
+  CommonOptions* options = parser->options;
+  for (int i = 1; i < argc; i++) {
+    std::string_view arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      if (parser->usage) {
+        parser->usage(argv[0]);
+      }
+      return RunnerArgResult::Help;
+    }
+    if (parser->extra) {
+      RunnerArgExtra extra =
+          parser->extra(argc, argv, &i, parser->extra_ctx);
+      if (extra == RunnerArgExtra::Error) {
+        return RunnerArgResult::Error;
+      }
+      if (extra == RunnerArgExtra::Handled) {
+        continue;
+      }
+    }
+    if (parser->allow_bios && arg == "--bios") {
+      if (i + 1 >= argc) {
+        std::println(stderr, "--bios requires a path");
+        return RunnerArgResult::Error;
+      }
+      options->bios = argv[++i];
+    } else if (arg == "--manifest") {
+      if (i + 1 >= argc) {
+        std::println(stderr, "--manifest requires a path");
+        return RunnerArgResult::Error;
+      }
+      options->manifest = argv[++i];
+    } else if (arg == "--budget") {
+      if (i + 1 >= argc) {
+        if (!parser->silent_missing_budget) {
+          std::println(stderr,
+                       "invalid --budget value, expected a non-negative integer");
+        }
+        return RunnerArgResult::Error;
+      }
+      if (!runner_parse_budget(str_from_cstr(argv[++i]), &options->budget)) {
+        return RunnerArgResult::Error;
+      }
+    } else if (arg == "--jit") {
+      if (i + 1 >= argc) {
+        std::println(stderr, "--jit requires a mode (off, on, or auto)");
+        return RunnerArgResult::Error;
+      }
+      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), parser->jit)) {
+        return RunnerArgResult::Error;
+      }
+    } else if (arg.starts_with("--")) {
+      std::println(stderr, "unknown option: {}", arg);
+      if (parser->unknown_prints_usage && parser->usage) {
+        parser->usage(argv[0]);
+      }
+      return RunnerArgResult::Error;
+    } else if (!runner_name_add(&options->names, str_from_cstr(argv[i]))) {
+      std::println(stderr, "too many test names");
+      return RunnerArgResult::Error;
+    }
+  }
+  if (parser->require_bios && !options->bios) {
+    std::println(stderr, "missing --bios");
+    if (parser->usage) {
+      parser->usage(argv[0]);
+    }
+    return RunnerArgResult::Error;
+  }
+  return RunnerArgResult::Continue;
 }
 
 bool runner_parse_budget(Str text, u32* budget) {

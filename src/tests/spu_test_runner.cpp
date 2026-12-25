@@ -213,13 +213,13 @@ void usage(char const* program) {
 }
 
 struct Options {
-  char const* bios = nullptr;
-  char const* manifest = "roms/tests/spu_audio_tests.txt";
+  CommonOptions common{
+      .manifest = "roms/tests/spu_audio_tests.txt",
+      .budget = SIDELOAD_BOOT_BUDGET,
+  };
   char const* dump_dir = nullptr;
-  u32 budget = SIDELOAD_BOOT_BUDGET;
   bool host_clock = false;
   JitMode jit = JitMode::Off;
-  NameList names;
 };
 
 // Wall-clock cost of a run, split so the boot cost does not hide the
@@ -358,63 +358,41 @@ bool run_test(TestHarness* harness, Capture* capture, AudioTest const* entry,
 
 } // namespace
 
+static RunnerArgExtra spu_extra_arg(int argc, char** argv, int* index,
+                                    void* ctx) {
+  Options* options = (Options*)ctx;
+  std::string_view arg = argv[*index];
+  if (arg == "--dump-wav") {
+    if (*index + 1 >= argc) {
+      std::println(stderr, "--dump-wav requires a directory");
+      return RunnerArgExtra::Error;
+    }
+    options->dump_dir = argv[++(*index)];
+    return RunnerArgExtra::Handled;
+  }
+  if (arg == "--host-clock") {
+    options->host_clock = true;
+    return RunnerArgExtra::Handled;
+  }
+  return RunnerArgExtra::Unhandled;
+}
+
 int main(int argc, char** argv) {
   Options options;
-
-  for (int i = 1; i < argc; i++) {
-    std::string_view arg = argv[i];
-    if (arg == "--bios") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--bios requires a path");
-        return 1;
-      }
-      options.bios = argv[++i];
-    } else if (arg == "--manifest") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--manifest requires a path");
-        return 1;
-      }
-      options.manifest = argv[++i];
-    } else if (arg == "--budget") {
-      if (i + 1 >= argc) {
-        std::println(stderr,
-                     "invalid --budget value, expected a non-negative integer");
-        return 1;
-      }
-      if (!runner_parse_budget(str_from_cstr(argv[++i]), &options.budget)) {
-        return 1;
-      }
-    } else if (arg == "--dump-wav") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--dump-wav requires a directory");
-        return 1;
-      }
-      options.dump_dir = argv[++i];
-    } else if (arg == "--host-clock") {
-      options.host_clock = true;
-    } else if (arg == "--jit") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--jit requires a mode (off, on, or auto)");
-        return 1;
-      }
-      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &options.jit)) {
-        return 1;
-      }
-    } else if (arg == "--help" || arg == "-h") {
-      usage(argv[0]);
-      return 0;
-    } else if (arg.starts_with("--")) {
-      std::println(stderr, "unknown option: {}", arg);
-      return 1;
-    } else if (!runner_name_add(&options.names, str_from_cstr(argv[i]))) {
-      std::println(stderr, "too many test names");
-      return 1;
-    }
+  RunnerArgParser parser{
+      .options = &options.common,
+      .jit = &options.jit,
+      .usage = usage,
+      .extra = spu_extra_arg,
+      .extra_ctx = &options,
+      .allow_bios = true,
+      .require_bios = true,
+  };
+  RunnerArgResult parsed = runner_parse_args(argc, argv, &parser);
+  if (parsed == RunnerArgResult::Help) {
+    return 0;
   }
-
-  if (!options.bios) {
-    std::println(stderr, "missing --bios");
-    usage(argv[0]);
+  if (parsed == RunnerArgResult::Error) {
     return 1;
   }
 
@@ -422,8 +400,8 @@ int main(int argc, char** argv) {
   DEFER({ arena_destroy(persistent); });
 
   Str bios_data;
-  if (!file_read(persistent, str_from_cstr(options.bios), &bios_data)) {
-    std::println(stderr, "could not read BIOS: {}", options.bios);
+  if (!file_read(persistent, str_from_cstr(options.common.bios), &bios_data)) {
+    std::println(stderr, "could not read BIOS: {}", options.common.bios);
     return 1;
   }
   if (bios_data.len != (iz)BUS_BIOS_SIZE) {
@@ -453,22 +431,24 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  Str manifest_path = str_from_cstr(options.common.manifest);
   Str manifest_data;
-  if (!file_read(persistent, str_from_cstr(options.manifest), &manifest_data)) {
-    std::println(stderr, "could not read manifest: {}", options.manifest);
+  if (!file_read(persistent, manifest_path, &manifest_data)) {
+    std::println(stderr, "could not read manifest: {}",
+                 options.common.manifest);
     return 1;
   }
   AudioManifest manifest{};
   if (!audio_manifest_load(&manifest, manifest_data)) {
-    std::println(stderr, "invalid manifest: {}", options.manifest);
+    std::println(stderr, "invalid manifest: {}", options.common.manifest);
     return 1;
   }
-  Str manifest_base = path_dir(str_from_cstr(options.manifest));
+  Str manifest_base = path_dir(manifest_path);
 
   TestHarness harness{
       .arena = persistent,
       .machine = machine,
-      .cycle_budget = options.budget,
+      .cycle_budget = options.common.budget,
   };
 
   iz ran = 0;
@@ -479,7 +459,7 @@ int main(int argc, char** argv) {
 
   for (iz i = 0; i < manifest.count; i++) {
     AudioTest* entry = &manifest.entries[i];
-    if (!runner_name_selected(entry->name, &options.names)) {
+    if (!runner_name_selected(entry->name, &options.common.names)) {
       continue;
     }
     ran++;

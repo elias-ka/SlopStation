@@ -32,15 +32,16 @@ struct GpuManifest {
 };
 
 struct Options {
-  Str manifest_path;
-  u32 budget = GPU_HARNESS_DEFAULT_BUDGET;
+  CommonOptions common{
+      .manifest = "roms/tests/gpu_tests.txt",
+      .budget = GPU_HARNESS_DEFAULT_BUDGET,
+  };
   bool region_set = false;
   u32 region_x = 0;
   u32 region_y = 0;
   u32 region_w = 0;
   u32 region_h = 0;
   Str dump_dir;
-  NameList names;
   JitMode jit = JitMode::Off;
 };
 
@@ -106,55 +107,26 @@ static bool parse_region(char const* text, Options* options) {
   return true;
 }
 
-static int parse_args(int argc, char** argv, Options* options) {
-  options->manifest_path = str_from_cstr("roms/tests/gpu_tests.txt");
-
-  for (int i = 1; i < argc; i++) {
-    std::string_view arg = argv[i];
-    if (arg == "--help" || arg == "-h") {
-      usage(argv[0]);
-      return 1;
+static RunnerArgExtra gpu_extra_arg(int argc, char** argv, int* index,
+                                    void* ctx) {
+  Options* options = (Options*)ctx;
+  std::string_view arg = argv[*index];
+  if (arg == "--region") {
+    if (*index + 1 >= argc || !parse_region(argv[++(*index)], options)) {
+      std::println(stderr, "invalid --region, expected x,y,w,h");
+      return RunnerArgExtra::Error;
     }
-    if (arg == "--manifest") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--manifest requires a path");
-        return -1;
-      }
-      options->manifest_path = str_from_cstr(argv[++i]);
-    } else if (arg == "--budget") {
-      if (i + 1 >= argc ||
-          !runner_parse_budget(str_from_cstr(argv[++i]), &options->budget)) {
-        return -1;
-      }
-    } else if (arg == "--region") {
-      if (i + 1 >= argc || !parse_region(argv[++i], options)) {
-        std::println(stderr, "invalid --region, expected x,y,w,h");
-        return -1;
-      }
-    } else if (arg == "--dump") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--dump requires a directory");
-        return -1;
-      }
-      options->dump_dir = str_from_cstr(argv[++i]);
-    } else if (arg == "--jit") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--jit requires a mode (off, on, or auto)");
-        return -1;
-      }
-      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &options->jit)) {
-        return -1;
-      }
-    } else if (arg.starts_with("--")) {
-      std::println(stderr, "unknown option: {}", arg);
-      usage(argv[0]);
-      return -1;
-    } else if (!runner_name_add(&options->names, str_from_cstr(argv[i]))) {
-      std::println(stderr, "too many test names");
-      return -1;
-    }
+    return RunnerArgExtra::Handled;
   }
-  return 0;
+  if (arg == "--dump") {
+    if (*index + 1 >= argc) {
+      std::println(stderr, "--dump requires a directory");
+      return RunnerArgExtra::Error;
+    }
+    options->dump_dir = str_from_cstr(argv[++(*index)]);
+    return RunnerArgExtra::Handled;
+  }
+  return RunnerArgExtra::Unhandled;
 }
 
 // The reference PNGs are 15-bit colors expanded to 8-bit channels. Reducing a
@@ -317,7 +289,7 @@ static bool run_entry(Options const& options, Str base,
     return false;
   }
 
-  runner_run_machine_budget(machine, options.budget);
+  runner_run_machine_budget(machine, options.common.budget);
 
   int ref_width = 0;
   int ref_height = 0;
@@ -387,11 +359,20 @@ static bool run_entry(Options const& options, Str base,
 
 int main(int argc, char** argv) {
   Options options;
-  int parsed = parse_args(argc, argv, &options);
-  if (parsed > 0) {
+  RunnerArgParser parser{
+      .options = &options.common,
+      .jit = &options.jit,
+      .usage = usage,
+      .extra = gpu_extra_arg,
+      .extra_ctx = &options,
+      .unknown_prints_usage = true,
+      .silent_missing_budget = true,
+  };
+  RunnerArgResult parsed = runner_parse_args(argc, argv, &parser);
+  if (parsed == RunnerArgResult::Help) {
     return 0;
   }
-  if (parsed < 0) {
+  if (parsed == RunnerArgResult::Error) {
     return 1;
   }
 
@@ -402,9 +383,10 @@ int main(int argc, char** argv) {
   DEFER({ arena_destroy(scratch); });
   DEFER({ arena_destroy(persistent); });
 
+  Str manifest_path = str_from_cstr(options.common.manifest);
   Str manifest_data;
-  if (!file_read(persistent, options.manifest_path, &manifest_data)) {
-    std::println(stderr, "could not read manifest: {}", options.manifest_path);
+  if (!file_read(persistent, manifest_path, &manifest_data)) {
+    std::println(stderr, "could not read manifest: {}", options.common.manifest);
     return 1;
   }
 
@@ -414,13 +396,11 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  Str base = path_dir(options.manifest_path);
+  Str base = path_dir(manifest_path);
   Machine* machine = machine_create(persistent, MachineConfig{});
 
-  if (options.jit != JitMode::Off) {
-    if (!runner_enable_jit(machine, options.jit)) {
-      return 1;
-    }
+  if (!runner_enable_jit(machine, options.jit)) {
+    return 1;
   }
 
   iz ran = 0;
@@ -429,7 +409,7 @@ int main(int argc, char** argv) {
 
   for (iz i = 0; i < manifest.count; i++) {
     GpuTestEntry const& entry = manifest.entries[i];
-    if (!runner_name_selected(entry.name, &options.names)) {
+    if (!runner_name_selected(entry.name, &options.common.names)) {
       continue;
     }
 

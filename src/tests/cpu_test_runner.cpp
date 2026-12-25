@@ -67,54 +67,19 @@ int main(int argc, char** argv) {
       .budget = SIDELOAD_BOOT_BUDGET,
   };
   JitMode jit = JitMode::Off;
-
-  for (int i = 1; i < argc; i++) {
-    std::string_view arg = argv[i];
-    if (arg == "--bios") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--bios requires a path");
-        return 1;
-      }
-      options.bios = argv[++i];
-    } else if (arg == "--manifest") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--manifest requires a path");
-        return 1;
-      }
-      options.manifest = argv[++i];
-    } else if (arg == "--budget") {
-      if (i + 1 >= argc) {
-        std::println(stderr,
-                     "invalid --budget value, expected a non-negative integer");
-        return 1;
-      }
-      if (!runner_parse_budget(str_from_cstr(argv[++i]), &options.budget)) {
-        return 1;
-      }
-    } else if (arg == "--jit") {
-      if (i + 1 >= argc) {
-        std::println(stderr, "--jit requires a mode (off, on, or auto)");
-        return 1;
-      }
-      if (!runner_parse_jit_mode(str_from_cstr(argv[++i]), &jit)) {
-        return 1;
-      }
-    } else if (arg == "--help" || arg == "-h") {
-      usage(argv[0]);
-      return 0;
-    } else if (arg.starts_with("--")) {
-      std::println(stderr, "unknown option: {}", arg);
-      usage(argv[0]);
-      return 1;
-    } else if (!runner_name_add(&options.names, str_from_cstr(argv[i]))) {
-      std::println(stderr, "too many test names");
-      return 1;
-    }
+  RunnerArgParser parser{
+      .options = &options,
+      .jit = &jit,
+      .usage = usage,
+      .allow_bios = true,
+      .require_bios = true,
+      .unknown_prints_usage = true,
+  };
+  RunnerArgResult parsed = runner_parse_args(argc, argv, &parser);
+  if (parsed == RunnerArgResult::Help) {
+    return 0;
   }
-
-  if (!options.bios) {
-    std::println(stderr, "missing --bios");
-    usage(argv[0]);
+  if (parsed == RunnerArgResult::Error) {
     return 1;
   }
 

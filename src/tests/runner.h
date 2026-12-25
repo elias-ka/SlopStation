@@ -62,6 +62,40 @@ template <typename Entry, iz N, typename Parse>
 [[nodiscard]] bool runner_parse_budget(Str text, u32* budget);
 [[nodiscard]] bool runner_parse_jit_mode(Str text, JitMode* jit);
 
+enum class RunnerArgResult : u8 {
+  Continue,
+  Help,
+  Error,
+};
+
+enum class RunnerArgExtra : u8 {
+  Unhandled,
+  Handled,
+  Error,
+};
+
+using RunnerUsageFn = void (*)(char const* program);
+using RunnerExtraArgFn = RunnerArgExtra (*)(int argc, char** argv, int* index,
+                                            void* ctx);
+
+struct RunnerArgParser {
+  CommonOptions* options;
+  JitMode* jit;
+  RunnerUsageFn usage = nullptr;
+  RunnerExtraArgFn extra = nullptr;
+  void* extra_ctx = nullptr;
+  bool allow_bios = false;
+  bool require_bios = false;
+  bool unknown_prints_usage = false;
+  bool silent_missing_budget = false;
+};
+
+// Shared runner command-line loop for the common --bios/--manifest/--budget/
+// --jit/--help options and positional test names. Runner-specific flags go
+// through `extra`.
+[[nodiscard]] RunnerArgResult runner_parse_args(int argc, char** argv,
+                                                RunnerArgParser* parser);
+
 // Creates and installs the JIT backend when requested, reporting unavailable
 // or failed backends. Returns true for JitMode::Off and on success.
 [[nodiscard]] bool runner_enable_jit(Machine* machine, JitMode jit);

@@ -161,11 +161,7 @@ void guest_window_destroy(GuestWindow* window) {
   // base piece has been unmapped, leaking all remaining fragments.
   for (u32 i = 0; i < window->map_count; i++) {
     void* view = window->base + window->maps[i].guest_offset;
-    if (g_unmap_view_ex != nullptr) {
-      g_unmap_view_ex(view, MEM_PRESERVE_PLACEHOLDER);
-    } else {
-      UnmapViewOfFile(view);
-    }
+    g_unmap_view_ex(view, MEM_PRESERVE_PLACEHOLDER);
   }
   window->map_count = 0;
   window->view_count = 0;
@@ -196,7 +192,7 @@ void guest_window_destroy(GuestWindow* window) {
 
 bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
                       iz size, bool writable) {
-  if (!window || !window->base || !g_map_view3 ||
+  if (!window || !window->base ||
       window->map_count >= GUEST_WINDOW_MAX_MAPS ||
       window->view_count >= GUEST_WINDOW_MAX_VIEWS) {
     return false;

@@ -100,17 +100,7 @@ inline constexpr u32 JIT_MULDIV_MEDIUM_THRESHOLD = 0xFFFFFu;
 
 // COP0/COP2 rs-field encodings used by the inlined paths.
 // ps1_docs/cpu/cpuspecifications.md
-inline constexpr u32 COP0_RS_MFC0 = 0;
-inline constexpr u32 COP0_RS_MTC0 = 4;
-inline constexpr u32 COP0_RS_CO = 16;
-inline constexpr u32 COP0_FUNCT_RFE = 0x10;
-inline constexpr u32 COP0_SR_MODE_MASK = 0xFu;
-inline constexpr u32 COP0_SR_MODE_SHIFT = 2;
-inline constexpr u32 COP2_RS_MFC2 = 0;
-inline constexpr u32 COP2_RS_CFC2 = 2;
-inline constexpr u32 COP2_RS_MTC2 = 4;
-inline constexpr u32 COP2_RS_CTC2 = 6;
-inline constexpr u32 COP2_RS_CMD = 16;
+
 
 // One dynamic memory access. The fault handler matches the host PC against
 // `access` and patches `slot` to jump to `stub`; the stub redoes the access on
@@ -1719,9 +1709,9 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       // RFE: SR bits 4-5 move to 2-3 and bits 2-3 move to 0-1.
       a.mov(x86::eax, cop0_dword(COP0_SR));
       a.mov(x86::ecx, x86::eax);
-      a.and_(x86::eax, asmjit::imm(~COP0_SR_MODE_MASK));
-      a.shr(x86::ecx, asmjit::imm(COP0_SR_MODE_SHIFT));
-      a.and_(x86::ecx, asmjit::imm(COP0_SR_MODE_MASK));
+      a.and_(x86::eax, asmjit::imm(~SR_MODE_STACK_MASK));
+      a.shr(x86::ecx, asmjit::imm(SR_MODE_SHIFT));
+      a.and_(x86::ecx, asmjit::imm(SR_MODE_STACK_MASK));
       a.or_(x86::eax, x86::ecx);
       a.mov(cop0_dword(COP0_SR), x86::eax);
       emit_refresh_irq_pending(a);
@@ -1732,7 +1722,7 @@ void emit_inline(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     emit_cop2_cold_check(a, op, pc, index, emit);
     u32 const rs = (u32)op->rs;
     u32 const rd = (u32)op->rd;
-    if (rs >= COP2_RS_CMD) {
+    if (rs >= COP2_RS_COMMAND_BASE) {
       cache_flush(a, &emit->cache);
 #if defined(_WIN32)
       a.lea(x86::rcx, x86::qword_ptr(x86::rbx, (int32_t)JIT_GTE_OFFSET));

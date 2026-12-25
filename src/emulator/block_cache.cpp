@@ -4,7 +4,7 @@
 #include "cpu.h"
 
 enum : u32 {
-  BLOCK_INSTRUCTION_BYTES = 4u,
+  BLOCK_INSTRUCTION_BYTES = INST_BYTES,
   BLOCK_WORD_SHIFT = 2u,
   BLOCK_PHYSICAL_MASK = 0x1FFFFFFFu,
   BLOCK_PC_SEGMENT_SHIFT = 29,
@@ -12,13 +12,6 @@ enum : u32 {
   BLOCK_NO_REGISTER = 32,
   BLOCK_MAX_TRACE_SIDE_EXITS = 4,
   BLOCK_INSTRUCTION_NOP = 0u,
-  COP0_RS_MTC0 = 4,
-  COP0_RS_RFE = 16,
-  COP0_RFE_FUNCT = 0x10,
-  COP2_RS_READ_DATA = 0,
-  COP2_RS_READ_CONTROL = 2,
-  COP2_RS_WRITE_DATA = 4,
-  COP2_RS_WRITE_CONTROL = 6,
   COP2_COMMAND_MASK = 0x01FFFFFFu,
   RAM_CODE_BYTE_BITS = 8,
   RAM_CODE_BYTE_SHIFT = 3,
@@ -68,7 +61,7 @@ static u32 jump_target(u32 pc, InstFields const& f) {
 
 static bool cop0_writes_sr(u32 rs, u32 rd, u32 funct) {
   return (rs == COP0_RS_MTC0 && rd == COP0_SR) ||
-         (rs == COP0_RS_RFE && funct == COP0_RFE_FUNCT);
+         (rs == COP0_RS_CO && funct == COP0_FUNCT_RFE);
 }
 
 static void decode_coprocessor(CachedOp* op, BlockOp id, InstFields const& f) {
@@ -80,7 +73,7 @@ static void decode_coprocessor(CachedOp* op, BlockOp id, InstFields const& f) {
 }
 
 static bool gte_reads_reg(u32 rs) {
-  return rs == COP2_RS_READ_DATA || rs == COP2_RS_READ_CONTROL;
+  return rs == COP2_RS_MFC2 || rs == COP2_RS_CFC2;
 }
 
 static bool is_conditional_branch(BlockOp id) {
@@ -665,7 +658,7 @@ bool op_reads_reg(CachedOp const* op, u32 reg) {
   case BlockOp::Cop0:
     return op->rs == COP0_RS_MTC0 && reg == op->rt;
   case BlockOp::Cop2:
-    return (op->rs == COP2_RS_WRITE_DATA || op->rs == COP2_RS_WRITE_CONTROL) &&
+    return (op->rs == COP2_RS_MTC2 || op->rs == COP2_RS_CTC2) &&
            reg == op->rt;
 
   case BlockOp::Lb:

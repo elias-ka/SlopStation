@@ -1,0 +1,124 @@
+#pragma once
+
+#include "base.h"
+
+// MIPS I instruction encoding constants shared by the interpreter, block
+// decoder, JIT, and disassembler.
+// ps1_docs/cpu/cpuspecifications.md
+enum : u32 {
+  INST_RS_SHIFT = 21,
+  INST_RT_SHIFT = 16,
+  INST_RD_SHIFT = 11,
+  INST_SA_SHIFT = 6,
+  INST_OPCODE_SHIFT = 26,
+  INST_REG_MASK = 31u,
+  INST_IMM_MASK = 0xFFFFu,
+  INST_TARGET_MASK = 0x03FFFFFFu,
+  INST_FUNCT_MASK = 0x3Fu,
+  INST_CODE20_MASK = 0xFFFFFu,
+  INST_CODE20_SHIFT = 6u,
+  INST_BYTES = 4u,
+  INST_JUMP_PAGE_MASK = 0xF0000000u,
+};
+
+enum : u32 {
+  OP_SPECIAL = 0x00,
+  OP_REGIMM = 0x01,
+  OP_J = 0x02,
+  OP_JAL = 0x03,
+  OP_BEQ = 0x04,
+  OP_BNE = 0x05,
+  OP_BLEZ = 0x06,
+  OP_BGTZ = 0x07,
+  OP_ADDI = 0x08,
+  OP_ADDIU = 0x09,
+  OP_SLTI = 0x0A,
+  OP_SLTIU = 0x0B,
+  OP_ANDI = 0x0C,
+  OP_ORI = 0x0D,
+  OP_XORI = 0x0E,
+  OP_LUI = 0x0F,
+  OP_COP0 = 0x10,
+  OP_COP1 = 0x11,
+  OP_COP2 = 0x12,
+  OP_COP3 = 0x13,
+  OP_LB = 0x20,
+  OP_LH = 0x21,
+  OP_LWL = 0x22,
+  OP_LW = 0x23,
+  OP_LBU = 0x24,
+  OP_LHU = 0x25,
+  OP_LWR = 0x26,
+  OP_SB = 0x28,
+  OP_SH = 0x29,
+  OP_SWL = 0x2A,
+  OP_SW = 0x2B,
+  OP_SWR = 0x2E,
+  OP_LWC0 = 0x30,
+  OP_LWC1 = 0x31,
+  OP_LWC2 = 0x32,
+  OP_LWC3 = 0x33,
+  OP_SWC0 = 0x38,
+  OP_SWC1 = 0x39,
+  OP_SWC2 = 0x3A,
+  OP_SWC3 = 0x3B,
+};
+
+enum : u32 {
+  SPECIAL_SLL = 0x00,
+  SPECIAL_SRL = 0x02,
+  SPECIAL_SRA = 0x03,
+  SPECIAL_SLLV = 0x04,
+  SPECIAL_SRLV = 0x06,
+  SPECIAL_SRAV = 0x07,
+  SPECIAL_JR = 0x08,
+  SPECIAL_JALR = 0x09,
+  SPECIAL_SYSCALL = 0x0C,
+  SPECIAL_BREAK = 0x0D,
+  SPECIAL_MFHI = 0x10,
+  SPECIAL_MTHI = 0x11,
+  SPECIAL_MFLO = 0x12,
+  SPECIAL_MTLO = 0x13,
+  SPECIAL_MULT = 0x18,
+  SPECIAL_MULTU = 0x19,
+  SPECIAL_DIV = 0x1A,
+  SPECIAL_DIVU = 0x1B,
+  SPECIAL_ADD = 0x20,
+  SPECIAL_ADDU = 0x21,
+  SPECIAL_SUB = 0x22,
+  SPECIAL_SUBU = 0x23,
+  SPECIAL_AND = 0x24,
+  SPECIAL_OR = 0x25,
+  SPECIAL_XOR = 0x26,
+  SPECIAL_NOR = 0x27,
+  SPECIAL_SLT = 0x2A,
+  SPECIAL_SLTU = 0x2B,
+};
+
+enum : u32 {
+  REGIMM_BLTZ = 0x00,
+  REGIMM_BGEZ = 0x01,
+  REGIMM_BLTZAL = 0x10,
+  REGIMM_BGEZAL = 0x11,
+  REGIMM_BGEZ_BIT = 1u,
+  REGIMM_LINK_MASK = 0x1Eu,
+  REGIMM_LINK_VALUE = 0x10u,
+};
+
+enum : u32 {
+  COP_RS_MFC = 0x00,
+  COP0_RS_MFC0 = 0x00,
+  COP0_RS_MTC0 = 0x04,
+  COP0_RS_BC0 = 0x08,
+  COP0_RS_CO = 0x10,
+  COP0_FUNCT_RFE = 0x10,
+};
+
+enum : u32 {
+  COP2_RS_MFC2 = 0x00,
+  COP2_RS_CFC2 = 0x02,
+  COP2_RS_MTC2 = 0x04,
+  COP2_RS_CTC2 = 0x06,
+  COP2_RS_BC2 = 0x08,
+  COP2_RS_COMMAND_BASE = 0x10,
+};

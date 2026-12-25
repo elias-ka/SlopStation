@@ -1,5 +1,7 @@
 #include "mips_disasm.h"
 
+#include "mips_constants.h"
+
 #include <cstdio>
 
 static char const* const REGS[32] = {
@@ -9,127 +11,24 @@ static char const* const REGS[32] = {
     "$t8",   "$t9", "$k0", "$k1", "$gp", "$sp", "$fp", "$ra",
 };
 
-enum : u32 {
-  REG_FIELD_MASK = 31u,
-  IMM16_MASK = 0xFFFFu,
-  FUNCT_MASK = 0x3Fu,
-  JUMP_TARGET_MASK = 0x03FFFFFFu,
-  JUMP_PAGE_MASK = 0xF0000000u,
-  CODE20_MASK = 0xFFFFFu,
-  CODE20_SHIFT = 6u,
-  INSTRUCTION_SIZE = 4u,
-};
-
-enum : u32 {
-  OP_SPECIAL = 0x00,
-  OP_REGIMM = 0x01,
-  OP_J = 0x02,
-  OP_JAL = 0x03,
-  OP_BEQ = 0x04,
-  OP_BNE = 0x05,
-  OP_BLEZ = 0x06,
-  OP_BGTZ = 0x07,
-  OP_ADDI = 0x08,
-  OP_ADDIU = 0x09,
-  OP_SLTI = 0x0A,
-  OP_SLTIU = 0x0B,
-  OP_ANDI = 0x0C,
-  OP_ORI = 0x0D,
-  OP_XORI = 0x0E,
-  OP_LUI = 0x0F,
-  OP_COP0 = 0x10,
-  OP_COP1 = 0x11,
-  OP_COP2 = 0x12,
-  OP_LB = 0x20,
-  OP_LH = 0x21,
-  OP_LWL = 0x22,
-  OP_LW = 0x23,
-  OP_LBU = 0x24,
-  OP_LHU = 0x25,
-  OP_LWR = 0x26,
-  OP_SB = 0x28,
-  OP_SH = 0x29,
-  OP_SWL = 0x2A,
-  OP_SW = 0x2B,
-  OP_SWR = 0x2E,
-  OP_LWC2 = 0x32,
-  OP_SWC2 = 0x3A,
-};
-
-enum : u32 {
-  FUNCT_SLL = 0x00,
-  FUNCT_SRL = 0x02,
-  FUNCT_SRA = 0x03,
-  FUNCT_SLLV = 0x04,
-  FUNCT_SRLV = 0x06,
-  FUNCT_SRAV = 0x07,
-  FUNCT_JR = 0x08,
-  FUNCT_JALR = 0x09,
-  FUNCT_SYSCALL = 0x0C,
-  FUNCT_BREAK = 0x0D,
-  FUNCT_MFHI = 0x10,
-  FUNCT_MTHI = 0x11,
-  FUNCT_MFLO = 0x12,
-  FUNCT_MTLO = 0x13,
-  FUNCT_MULT = 0x18,
-  FUNCT_MULTU = 0x19,
-  FUNCT_DIV = 0x1A,
-  FUNCT_DIVU = 0x1B,
-  FUNCT_ADD = 0x20,
-  FUNCT_ADDU = 0x21,
-  FUNCT_SUB = 0x22,
-  FUNCT_SUBU = 0x23,
-  FUNCT_AND = 0x24,
-  FUNCT_OR = 0x25,
-  FUNCT_XOR = 0x26,
-  FUNCT_NOR = 0x27,
-  FUNCT_SLT = 0x2A,
-  FUNCT_SLTU = 0x2B,
-};
-
-enum : u32 {
-  REGIMM_BLTZ = 0x00,
-  REGIMM_BGEZ = 0x01,
-  REGIMM_BLTZAL = 0x10,
-  REGIMM_BGEZAL = 0x11,
-};
-
-enum : u32 {
-  COP0_MFC0 = 0x00,
-  COP0_MTC0 = 0x04,
-  COP0_BC0 = 0x08,
-  COP0_RFE = 0x10,
-  COP0_FUNCT_RFE = 0x10,
-};
-
-enum : u32 {
-  COP1_MFC1 = 0x00,
-};
-
-enum : u32 {
-  COP2_MFC2 = 0x00,
-  COP2_CFC2 = 0x02,
-  COP2_MTC2 = 0x04,
-  COP2_CTC2 = 0x06,
-  COP2_BC2 = 0x08,
-};
-
-static char const* reg_name(u32 reg) { return REGS[reg & REG_FIELD_MASK]; }
-static u32 opcode(u32 word) { return word >> 26; }
-static u32 funct(u32 word) { return word & FUNCT_MASK; }
-static u32 imm16(u32 word) { return word & IMM16_MASK; }
-static s32 imm_se_signed(u32 word) { return (s32)(s16)(word & IMM16_MASK); }
+static char const* reg_name(u32 reg) { return REGS[reg & INST_REG_MASK]; }
+static u32 opcode(u32 word) { return word >> INST_OPCODE_SHIFT; }
+static u32 funct(u32 word) { return word & INST_FUNCT_MASK; }
+static u32 imm16(u32 word) { return word & INST_IMM_MASK; }
+static s32 imm_se_signed(u32 word) {
+  return (s32)(s16)(word & INST_IMM_MASK);
+}
 static u32 imm_se(u32 word) { return (u32)imm_se_signed(word); }
-static u32 rs(u32 word) { return (word >> 21) & REG_FIELD_MASK; }
-static u32 rt(u32 word) { return (word >> 16) & REG_FIELD_MASK; }
-static u32 rd(u32 word) { return (word >> 11) & REG_FIELD_MASK; }
-static u32 sa(u32 word) { return (word >> 6) & REG_FIELD_MASK; }
+static u32 rs(u32 word) { return (word >> INST_RS_SHIFT) & INST_REG_MASK; }
+static u32 rt(u32 word) { return (word >> INST_RT_SHIFT) & INST_REG_MASK; }
+static u32 rd(u32 word) { return (word >> INST_RD_SHIFT) & INST_REG_MASK; }
+static u32 sa(u32 word) { return (word >> INST_SA_SHIFT) & INST_REG_MASK; }
 static u32 target(u32 pc, u32 word) {
-  return ((pc + INSTRUCTION_SIZE) & JUMP_PAGE_MASK) |
-         ((word & JUMP_TARGET_MASK) << 2);
+  return ((pc + INST_BYTES) & INST_JUMP_PAGE_MASK) |
+         ((word & INST_TARGET_MASK) << 2);
 }
 static u32 branch_addr(u32 pc, u32 word) {
-  return pc + INSTRUCTION_SIZE + (imm_se(word) << 2);
+  return pc + INST_BYTES + (imm_se(word) << 2);
 }
 
 template <typename... Args>
@@ -201,92 +100,92 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
   switch (opcode(word)) {
   case OP_SPECIAL:
     switch (funct(word)) {
-    case FUNCT_SLL:
+    case SPECIAL_SLL:
       if (rd(word) == 0 && rt(word) == 0 && sa(word) == 0)
         fmt(out, cap, "nop");
       else
         fmt(out, cap, "sll %s, %s, %u", reg_name(rd(word)), reg_name(rt(word)),
             sa(word));
       return;
-    case FUNCT_SRL:
+    case SPECIAL_SRL:
       fmt3(out, cap, "srl", rd(word), rt(word), sa(word));
       return;
-    case FUNCT_SRA:
+    case SPECIAL_SRA:
       fmt3(out, cap, "sra", rd(word), rt(word), sa(word));
       return;
-    case FUNCT_SLLV:
+    case SPECIAL_SLLV:
       fmt3(out, cap, "sllv", rd(word), rt(word), rs(word));
       return;
-    case FUNCT_SRLV:
+    case SPECIAL_SRLV:
       fmt3(out, cap, "srlv", rd(word), rt(word), rs(word));
       return;
-    case FUNCT_SRAV:
+    case SPECIAL_SRAV:
       fmt3(out, cap, "srav", rd(word), rt(word), rs(word));
       return;
-    case FUNCT_JR:
+    case SPECIAL_JR:
       fmt1(out, cap, "jr", rs(word));
       return;
-    case FUNCT_JALR:
+    case SPECIAL_JALR:
       fmt(out, cap, "jalr %s, %s", reg_name(rd(word)), reg_name(rs(word)));
       return;
-    case FUNCT_SYSCALL:
-      fmt(out, cap, "syscall 0x%X", (word >> CODE20_SHIFT) & CODE20_MASK);
+    case SPECIAL_SYSCALL:
+      fmt(out, cap, "syscall 0x%X", (word >> INST_CODE20_SHIFT) & INST_CODE20_MASK);
       return;
-    case FUNCT_BREAK:
-      fmt(out, cap, "break 0x%X", (word >> CODE20_SHIFT) & CODE20_MASK);
+    case SPECIAL_BREAK:
+      fmt(out, cap, "break 0x%X", (word >> INST_CODE20_SHIFT) & INST_CODE20_MASK);
       return;
-    case FUNCT_MFHI:
+    case SPECIAL_MFHI:
       fmt1(out, cap, "mfhi", rd(word));
       return;
-    case FUNCT_MTHI:
+    case SPECIAL_MTHI:
       fmt1(out, cap, "mthi", rs(word));
       return;
-    case FUNCT_MFLO:
+    case SPECIAL_MFLO:
       fmt1(out, cap, "mflo", rd(word));
       return;
-    case FUNCT_MTLO:
+    case SPECIAL_MTLO:
       fmt1(out, cap, "mtlo", rs(word));
       return;
-    case FUNCT_MULT:
+    case SPECIAL_MULT:
       fmt2(out, cap, "mult", rs(word), rt(word));
       return;
-    case FUNCT_MULTU:
+    case SPECIAL_MULTU:
       fmt2(out, cap, "multu", rs(word), rt(word));
       return;
-    case FUNCT_DIV:
+    case SPECIAL_DIV:
       fmt2(out, cap, "div", rs(word), rt(word));
       return;
-    case FUNCT_DIVU:
+    case SPECIAL_DIVU:
       fmt2(out, cap, "divu", rs(word), rt(word));
       return;
-    case FUNCT_ADD:
+    case SPECIAL_ADD:
       fmt3(out, cap, "add", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_ADDU:
+    case SPECIAL_ADDU:
       fmt_binary_or_move(out, cap, "addu", word);
       return;
-    case FUNCT_SUB:
+    case SPECIAL_SUB:
       fmt3(out, cap, "sub", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_SUBU:
+    case SPECIAL_SUBU:
       fmt3(out, cap, "subu", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_AND:
+    case SPECIAL_AND:
       fmt3(out, cap, "and", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_OR:
+    case SPECIAL_OR:
       fmt_binary_or_move(out, cap, "or", word);
       return;
-    case FUNCT_XOR:
+    case SPECIAL_XOR:
       fmt3(out, cap, "xor", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_NOR:
+    case SPECIAL_NOR:
       fmt3(out, cap, "nor", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_SLT:
+    case SPECIAL_SLT:
       fmt3(out, cap, "slt", rd(word), rs(word), rt(word));
       return;
-    case FUNCT_SLTU:
+    case SPECIAL_SLTU:
       fmt3(out, cap, "sltu", rd(word), rs(word), rt(word));
       return;
     default:
@@ -360,14 +259,14 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
     fmt(out, cap, "lui %s, 0x%X", reg_name(rt(word)), imm16(word));
     return;
   case OP_COP0:
-    if (rs(word) == COP0_MFC0) {
+    if (rs(word) == COP0_RS_MFC0) {
       fmt(out, cap, "mfc0 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP0_MTC0) {
+    } else if (rs(word) == COP0_RS_MTC0) {
       fmt(out, cap, "mtc0 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP0_BC0) {
+    } else if (rs(word) == COP0_RS_BC0) {
       fmt_target(out, cap, (rt(word) & 1u) == 0 ? "bc0f" : "bc0t",
                  branch_addr(pc, word));
-    } else if (rs(word) == COP0_RFE &&
+    } else if (rs(word) == COP0_RS_CO &&
                funct(word) == COP0_FUNCT_RFE) {
       fmt(out, cap, "rfe");
     } else {
@@ -375,21 +274,21 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
     }
     return;
   case OP_COP1:
-    if (rs(word) == COP1_MFC1) {
+    if (rs(word) == COP_RS_MFC) {
       fmt(out, cap, "mfc1 %s, $%u", reg_name(rt(word)), rd(word));
       return;
     }
     break;
   case OP_COP2:
-    if (rs(word) == COP2_MFC2) {
+    if (rs(word) == COP2_RS_MFC2) {
       fmt(out, cap, "mfc2 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP2_CFC2) {
+    } else if (rs(word) == COP2_RS_CFC2) {
       fmt(out, cap, "cfc2 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP2_MTC2) {
+    } else if (rs(word) == COP2_RS_MTC2) {
       fmt(out, cap, "mtc2 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP2_CTC2) {
+    } else if (rs(word) == COP2_RS_CTC2) {
       fmt(out, cap, "ctc2 %s, $%u", reg_name(rt(word)), rd(word));
-    } else if (rs(word) == COP2_BC2) {
+    } else if (rs(word) == COP2_RS_BC2) {
       fmt_target(out, cap, (rt(word) & 1u) == 0 ? "bc2f" : "bc2t",
                  branch_addr(pc, word));
     } else {

@@ -3,10 +3,8 @@
 #include "block_cache.h"
 
 enum : u32 {
-  INSTRUCTION_BYTES = 4u,
   RETURN_ADDRESS_OFFSET = 8u,
   PHYSICAL_ADDRESS_MASK = 0x1FFFFFFFu,
-  JUMP_PAGE_MASK = 0xF0000000u,
   WATCH_HASH_MULTIPLIER = 0x9E3779B1u,
   WATCH_HASH_SHIFT = 26u,
   SHIFT_AMOUNT_MASK = 31u,
@@ -18,105 +16,10 @@ enum : u32 {
   DIV_LATENCY = 36u,
   MIN_INSTRUCTION_CYCLES = 1u,
   DEFAULT_PAGE_FETCH_CYCLES = 7u,
-  REGIMM_BGEZ_BIT = 1u,
-  REGIMM_LINK_MASK = 0x1Eu,
-  REGIMM_LINK_VALUE = 0x10u,
 };
 
 static_assert((1u << (32u - WATCH_HASH_SHIFT)) == CPU_WATCH_HASH_SLOTS,
               "watch hash shift must index the slot table");
-
-enum : u32 {
-  OP_SPECIAL = 0x00,
-  OP_REGIMM = 0x01,
-  OP_J = 0x02,
-  OP_JAL = 0x03,
-  OP_BEQ = 0x04,
-  OP_BNE = 0x05,
-  OP_BLEZ = 0x06,
-  OP_BGTZ = 0x07,
-  OP_ADDI = 0x08,
-  OP_ADDIU = 0x09,
-  OP_SLTI = 0x0A,
-  OP_SLTIU = 0x0B,
-  OP_ANDI = 0x0C,
-  OP_ORI = 0x0D,
-  OP_XORI = 0x0E,
-  OP_LUI = 0x0F,
-  OP_COP0 = 0x10,
-  OP_COP1 = 0x11,
-  OP_COP2 = 0x12,
-  OP_COP3 = 0x13,
-  OP_LB = 0x20,
-  OP_LH = 0x21,
-  OP_LWL = 0x22,
-  OP_LW = 0x23,
-  OP_LBU = 0x24,
-  OP_LHU = 0x25,
-  OP_LWR = 0x26,
-  OP_SB = 0x28,
-  OP_SH = 0x29,
-  OP_SWL = 0x2A,
-  OP_SW = 0x2B,
-  OP_SWR = 0x2E,
-  OP_LWC0 = 0x30,
-  OP_LWC1 = 0x31,
-  OP_LWC2 = 0x32,
-  OP_LWC3 = 0x33,
-  OP_SWC0 = 0x38,
-  OP_SWC1 = 0x39,
-  OP_SWC2 = 0x3A,
-  OP_SWC3 = 0x3B,
-};
-
-enum : u32 {
-  SPECIAL_SLL = 0x00,
-  SPECIAL_SRL = 0x02,
-  SPECIAL_SRA = 0x03,
-  SPECIAL_SLLV = 0x04,
-  SPECIAL_SRLV = 0x06,
-  SPECIAL_SRAV = 0x07,
-  SPECIAL_JR = 0x08,
-  SPECIAL_JALR = 0x09,
-  SPECIAL_SYSCALL = 0x0C,
-  SPECIAL_BREAK = 0x0D,
-  SPECIAL_MFHI = 0x10,
-  SPECIAL_MTHI = 0x11,
-  SPECIAL_MFLO = 0x12,
-  SPECIAL_MTLO = 0x13,
-  SPECIAL_MULT = 0x18,
-  SPECIAL_MULTU = 0x19,
-  SPECIAL_DIV = 0x1A,
-  SPECIAL_DIVU = 0x1B,
-  SPECIAL_ADD = 0x20,
-  SPECIAL_ADDU = 0x21,
-  SPECIAL_SUB = 0x22,
-  SPECIAL_SUBU = 0x23,
-  SPECIAL_AND = 0x24,
-  SPECIAL_OR = 0x25,
-  SPECIAL_XOR = 0x26,
-  SPECIAL_NOR = 0x27,
-  SPECIAL_SLT = 0x2A,
-  SPECIAL_SLTU = 0x2B,
-};
-
-enum : u32 {
-  COP_RS_MFC = 0x00,
-  COP0_RS_MFC0 = 0x00,
-  COP0_RS_MTC0 = 0x04,
-  COP0_RS_BC0 = 0x08,
-  COP0_RS_RFE = 0x10,
-  COP0_FUNCT_RFE = 0x10,
-};
-
-enum : u32 {
-  COP2_RS_MFC2 = 0x00,
-  COP2_RS_CFC2 = 0x02,
-  COP2_RS_MTC2 = 0x04,
-  COP2_RS_CTC2 = 0x06,
-  COP2_RS_BC2 = 0x08,
-  COP2_RS_COMMAND_BASE = 0x10,
-};
 
 static inline u32 get_gpr(Cpu* cpu, u32 index) { return cpu->gpr[index]; }
 
@@ -224,7 +127,7 @@ static bool exception_has_badvaddr(u32 code) {
 
 static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   bool const delay = cpu->in_delay_slot;
-  u32 const epc = delay ? cpu->current_pc - INSTRUCTION_BYTES : cpu->current_pc;
+  u32 const epc = delay ? cpu->current_pc - INST_BYTES : cpu->current_pc;
 
   // A load that was still in its delay slot when the exception arrived
   // completes while the handler runs, so both the saved context and the
@@ -264,7 +167,7 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   refresh_irq_pending(cpu);
 
   cpu->pc = CPU_EXCEPTION_VECTOR;
-  cpu->next_pc = (u32)CPU_EXCEPTION_VECTOR + INSTRUCTION_BYTES;
+  cpu->next_pc = (u32)CPU_EXCEPTION_VECTOR + INST_BYTES;
   cpu->in_delay_slot = false;
   cpu->delay_next = false;
   cpu->exception_taken = true;
@@ -308,11 +211,11 @@ static void branch_set(Cpu* cpu, u32 target, bool take) {
 }
 
 static u32 branch_target(Cpu* cpu, InstFields f) {
-  return cpu->current_pc + INSTRUCTION_BYTES + (imm_se(f) << 2);
+  return cpu->current_pc + INST_BYTES + (imm_se(f) << 2);
 }
 
 static u32 jump_target(Cpu* cpu, InstFields f) {
-  return ((cpu->current_pc + INSTRUCTION_BYTES) & JUMP_PAGE_MASK) |
+  return ((cpu->current_pc + INST_BYTES) & INST_JUMP_PAGE_MASK) |
          (f.target << 2);
 }
 
@@ -1009,7 +912,7 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
     branch_set(cpu, branch_target(cpu, f), (f.rt & 1u) == 0);
     break;
   }
-  case COP0_RS_RFE:
+  case COP0_RS_CO:
     if (f.funct == COP0_FUNCT_RFE) {
       u32 const sr = cpu->cop0[COP0_SR];
       cpu->cop0[COP0_SR] = (sr & ~SR_MODE_STACK_MASK) |
@@ -1233,7 +1136,7 @@ void cpu_reset(Cpu* cpu) {
   mem_zero(cpu, (iz)sizeof(*cpu));
   gte_reset(&cpu->gte);
   cpu->pc = CPU_RESET_PC;
-  cpu->next_pc = (u32)CPU_RESET_PC + INSTRUCTION_BYTES;
+  cpu->next_pc = (u32)CPU_RESET_PC + INST_BYTES;
   cpu->current_pc = CPU_RESET_PC;
 }
 
@@ -1250,7 +1153,7 @@ static PendingLoad begin_cpu_instruction(Cpu* cpu) {
   cpu->pending_load.valid = false;
   cpu->previous_load = previous;
   cpu->pc = cpu->next_pc;
-  cpu->next_pc = cpu->pc + INSTRUCTION_BYTES;
+  cpu->next_pc = cpu->pc + INST_BYTES;
   cpu->written_mask = 0;
   return previous;
 }
@@ -1407,7 +1310,7 @@ static SLOP_FORCEINLINE PendingLoad block_state_begin_op(BlockState* state) {
   state->pending_load.valid = false;
   state->previous_load = previous;
   state->pc = state->next_pc;
-  state->next_pc = state->pc + INSTRUCTION_BYTES;
+  state->next_pc = state->pc + INST_BYTES;
   state->written_mask = 0;
   return previous;
 }
@@ -1579,7 +1482,7 @@ static void complete_cpu_pending_load(Cpu* cpu, CachedOp const* op) {
 static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
                                     CachedBlock const* block, u32 index) {
   CachedOp const* op = &block->ops[index];
-  cpu->current_pc = block->pc + INSTRUCTION_BYTES * index;
+  cpu->current_pc = block->pc + INST_BYTES * index;
   cpu->exception_taken = false;
   cpu->in_delay_slot = cpu->delay_next;
   cpu->delay_next = false;
@@ -1751,7 +1654,7 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
     bool handled = false;
     if ((op->flags & BLOCK_OP_LOCAL) != 0) {
       PendingLoad const previous = block_state_begin_op(state);
-      block_execute_local(cpu, op, state, block->pc + INSTRUCTION_BYTES * i);
+      block_execute_local(cpu, op, state, block->pc + INST_BYTES * i);
       block_finish_local(cpu, state, previous);
       state->cycles_total += op_fetch_cycles(op);
       handled = true;
@@ -1775,8 +1678,8 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
       if ((op->flags & BLOCK_OP_SIDE_EXIT) != 0 && state->branch_taken) {
         u32 const target = block->ops[i - 1].aux;
         state->pc = target;
-        state->next_pc = target + INSTRUCTION_BYTES;
-        state->current_pc = block->pc + INSTRUCTION_BYTES * i;
+        state->next_pc = target + INST_BYTES;
+        state->current_pc = block->pc + INST_BYTES * i;
         if ((op->flags & BLOCK_OP_LOCAL) != 0) {
           state->cycles = op->fetch_cycles;
         }
@@ -1789,7 +1692,7 @@ static bool block_run_ops(Cpu* cpu, Bus* bus, CachedBlock const* block,
   }
 
   if (!stopped && block->count != 0) {
-    state->current_pc = block->pc + INSTRUCTION_BYTES * (u32)(block->count - 1);
+    state->current_pc = block->pc + INST_BYTES * (u32)(block->count - 1);
     if ((block->ops[block->count - 1].flags & BLOCK_OP_LOCAL) != 0) {
       state->cycles = block->ops[block->count - 1].fetch_cycles;
     }
@@ -1897,7 +1800,7 @@ static bool block_entry_interrupt(Cpu* cpu, Bus* bus, u32 current_pc) {
 // fetch, or non-cacheable address.
 static bool fetch_needs_single_step(Cpu const* cpu, Bus const* bus, u32 pc,
                                     bool in_delay_slot, u32 next_pc) {
-  if (in_delay_slot || next_pc != pc + INSTRUCTION_BYTES) {
+  if (in_delay_slot || next_pc != pc + INST_BYTES) {
     return true;
   }
   if (cpu_in_isolated_mode(cpu)) {

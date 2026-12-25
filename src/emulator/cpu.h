@@ -3,6 +3,7 @@
 #include "base.h"
 #include "bus.h"
 #include "gte.h"
+#include "mips_constants.h"
 
 enum : u32 {
   CPU_RESET_PC = 0xBFC00000,
@@ -54,17 +55,6 @@ enum : u32 {
   CAUSE_IP_MASK = CAUSE_IP0 | CAUSE_IP1 | CAUSE_IP2,
   CAUSE_CODE_MASK = 0x0000007C,
   CAUSE_CODE_SHIFT = 2,
-};
-
-enum : u32 {
-  INST_RS_SHIFT = 21,
-  INST_RT_SHIFT = 16,
-  INST_RD_SHIFT = 11,
-  INST_SA_SHIFT = 6,
-  INST_REG_MASK = 31u,
-  INST_IMM_MASK = 0xFFFFu,
-  INST_TARGET_MASK = 0x03FFFFFFu,
-  INST_FUNCT_MASK = 0x3Fu,
 };
 
 // Decoded operand fields. Shared by the single-step path and the block builder

@@ -10,6 +10,7 @@
 #include "interrupts.h"
 #include "mdec.h"
 #include "pad.h"
+#include "sideload.h"
 #include "sio0.h"
 #include "sio1.h"
 #include "spu.h"
@@ -31,7 +32,6 @@ inline constexpr u32 MACHINE_DEVICE_BATCH_CYCLES = 768;
 // KSEG1 aliases are listed.
 enum : u32 {
   MACHINE_WATCH_COUNT = 16,
-  MACHINE_SIDELOAD_HOOK = 0x80030000,
 };
 
 struct MachineConfig {

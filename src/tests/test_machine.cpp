@@ -63,7 +63,7 @@ void test_machine_watch() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
 
-  check(machine_watch_contains(machine, MACHINE_SIDELOAD_HOOK),
+  check(machine_watch_contains(machine, SIDELOAD_HOOK_PC),
         "sideload watch present");
   check(machine_watch_contains(machine, 0x000000A0), "tty watch present");
   check(machine_watch_contains(machine, 0xA00000B0), "tty KSEG1 alias watch");

@@ -702,7 +702,7 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
   cpu_reset(&machine->cpu);
   machine->deadline_dirty = MACHINE_DEVICE_ALL;
   machine->irq_dirty = MACHINE_IRQ_ALL;
-  CHECK(machine_watch_append(machine, MACHINE_SIDELOAD_HOOK));
+  CHECK(machine_watch_append(machine, SIDELOAD_HOOK_PC));
   // The TTY poller matches physical offsets A0h/B0h, so every fetch alias of
   // those offsets is observed, not just the KSEG1 BIOS address.
   for (u32 offset : MACHINE_TTY_OFFSETS) {

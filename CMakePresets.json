@@ -60,18 +60,7 @@
     {
       "name": "_root-build",
       "hidden": true,
-      "jobs": 0,
-      "targets": [
-        "slopstation_cli",
-        "slopstation",
-        "slopstation_dbg",
-        "slopstation_test",
-        "slopstation_test_cpu",
-        "slopstation_test_peterlemon",
-        "slopstation_test_gpu",
-        "slopstation_test_spu",
-        "slopstation_bench"
-      ]
+      "jobs": 0
     },
     {
       "name": "x64-windows-rel",

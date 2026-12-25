@@ -298,18 +298,8 @@ void test_cdrom_commands() {
 }
 void test_cdrom_seek_location() {
   Arena* arena = arena_create(64 << 20);
-  u8* data = push_array(arena, u8, 200 * DISC_USER_DATA_SIZE);
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = 200 * DISC_USER_DATA_SIZE;
-  disc.files[0].sector_size = DISC_USER_DATA_SIZE;
-  disc.track_count = 1;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].end_lba = 200;
-  disc.lead_out_lba = 200;
+  setup_single_track_disc(arena, &disc, 200, DISC_USER_DATA_SIZE);
 
   MachineConfig config{
       .disc = &disc,
@@ -419,13 +409,8 @@ void test_cdrom_seek_location() {
 }
 void test_cdrom_toc() {
   Arena* arena = arena_create(64 << 20);
-  u8* data = push_array(arena, u8, 200 * DISC_USER_DATA_SIZE);
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = 200 * DISC_USER_DATA_SIZE;
-  disc.files[0].sector_size = DISC_USER_DATA_SIZE;
+  setup_single_track_disc(arena, &disc, 200, DISC_USER_DATA_SIZE);
   disc.track_count = 14;
   for (u32 i = 0; i < 14; i++) {
     disc.tracks[i].number = (u8)(i + 1);
@@ -878,18 +863,8 @@ void test_cdrom_getid() {
 }
 void test_cdrom_read() {
   Arena* arena = arena_create(64 << 20);
-  u8* data = push_array(arena, u8, 200 * DISC_USER_DATA_SIZE);
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = 200 * DISC_USER_DATA_SIZE;
-  disc.files[0].sector_size = DISC_USER_DATA_SIZE;
-  disc.track_count = 1;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].end_lba = 200;
-  disc.lead_out_lba = 200;
+  setup_single_track_disc(arena, &disc, 200, DISC_USER_DATA_SIZE);
 
   MachineConfig config{
       .disc = &disc,
@@ -1231,15 +1206,17 @@ void test_cdrom_dma() {
 
   arena_destroy(arena);
 }
-void test_cdrom_xa_decode() {
-  Arena* arena = arena_create(64 << 20);
-  u8* data = push_array(arena, u8, 8 * DISC_SECTOR_SIZE);
-  mem_zero(data, (iz)(8 * DISC_SECTOR_SIZE));
-  for (u32 s = 0; s < 8; s++) {
+// Builds `sector_count` stereo 37.8 kHz 4-bit XA sectors whose every data
+// nibble is `nibbles[i]`, so sector i decodes to nibbles[i] << 12.
+static u8* build_xa_sector_data(Arena* arena, u8 const* nibbles,
+                                u32 sector_count) {
+  u8* data = push_array(arena, u8, (iz)sector_count * DISC_SECTOR_SIZE);
+  mem_zero(data, (iz)sector_count * DISC_SECTOR_SIZE);
+  for (u32 s = 0; s < sector_count; s++) {
     u8* raw = data + (iz)s * DISC_SECTOR_SIZE;
     raw[12] = 0;
     raw[13] = 2;
-    raw[14] = 0;
+    raw[14] = (u8)s; // BCD frame, sectors stay below 10 here
     raw[15] = 2;
     raw[16] = 1;
     raw[17] = 1;
@@ -1249,25 +1226,25 @@ void test_cdrom_xa_decode() {
     raw[21] = raw[17];
     raw[22] = raw[18];
     raw[23] = raw[19];
+    u8 const nibble = (u8)(nibbles[s] | (nibbles[s] << 4));
     for (u32 portion = 0; portion < 18; portion++) {
       u8* p = raw + 24 + (iz)portion * 128;
       for (u32 i = 16; i < 128; i++) {
-        p[i] = 0x11; // nibble 1 in both channels
+        p[i] = nibble;
       }
     }
   }
+  return data;
+}
+
+void test_cdrom_xa_decode() {
+  Arena* arena = arena_create(64 << 20);
+  u8 const nibbles[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+  u8* data = build_xa_sector_data(arena, nibbles, 8);
 
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
+  setup_single_track_disc(arena, &disc, 8, DISC_SECTOR_SIZE);
   disc.files[0].map.data = data;
-  disc.files[0].map.size = 8 * DISC_SECTOR_SIZE;
-  disc.files[0].sector_size = DISC_SECTOR_SIZE;
-  disc.track_count = 1;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].end_lba = 8;
-  disc.lead_out_lba = 8;
 
   MachineConfig config{
       .disc = &disc,
@@ -1318,42 +1295,10 @@ void test_cdrom_xa_decode() {
 // is running from LBA 0; sectors arrive one per CDROM_SECTOR_CYCLES step.
 static Machine* xa_queue_machine(Arena* arena, u8 const* nibbles,
                                  u32 sector_count) {
-  u8* data = push_array(arena, u8, (iz)sector_count * DISC_SECTOR_SIZE);
-  mem_zero(data, (iz)sector_count * DISC_SECTOR_SIZE);
-  for (u32 s = 0; s < sector_count; s++) {
-    u8* raw = data + (iz)s * DISC_SECTOR_SIZE;
-    raw[12] = 0;
-    raw[13] = 2;
-    raw[14] = (u8)s; // BCD frame, sectors stay below 10 here
-    raw[15] = 2;
-    raw[16] = 1;
-    raw[17] = 1;
-    raw[18] = 0x64; // audio + real-time + form 2
-    raw[19] = 0x01; // stereo, 37.8 kHz, 4-bit
-    raw[20] = raw[16];
-    raw[21] = raw[17];
-    raw[22] = raw[18];
-    raw[23] = raw[19];
-    u8 const nibble = (u8)(nibbles[s] | (nibbles[s] << 4));
-    for (u32 portion = 0; portion < 18; portion++) {
-      u8* p = raw + 24 + (iz)portion * 128;
-      for (u32 i = 16; i < 128; i++) {
-        p[i] = nibble;
-      }
-    }
-  }
-
+  u8* data = build_xa_sector_data(arena, nibbles, sector_count);
   Disc* disc = push_struct(arena, Disc);
-  disc->present = true;
-  disc->file_count = 1;
+  setup_single_track_disc(arena, disc, sector_count, DISC_SECTOR_SIZE);
   disc->files[0].map.data = data;
-  disc->files[0].map.size = (iz)sector_count * DISC_SECTOR_SIZE;
-  disc->files[0].sector_size = DISC_SECTOR_SIZE;
-  disc->track_count = 1;
-  disc->tracks[0].number = 1;
-  disc->tracks[0].mode = DiscTrackMode::Mode2;
-  disc->tracks[0].end_lba = sector_count;
-  disc->lead_out_lba = sector_count;
 
   MachineConfig config{
       .disc = disc,

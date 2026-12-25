@@ -398,21 +398,6 @@ void test_machine_scheduled_sio0() {
   arena_destroy(arena);
 }
 
-static void setup_read_test_disc(Arena* arena, Disc* disc) {
-  u8* data = push_array(arena, u8, 200 * DISC_USER_DATA_SIZE);
-  *disc = {};
-  disc->present = true;
-  disc->file_count = 1;
-  disc->files[0].map.data = data;
-  disc->files[0].map.size = 200 * DISC_USER_DATA_SIZE;
-  disc->files[0].sector_size = DISC_USER_DATA_SIZE;
-  disc->track_count = 1;
-  disc->tracks[0].number = 1;
-  disc->tracks[0].mode = DiscTrackMode::Mode2;
-  disc->tracks[0].end_lba = 200;
-  disc->lead_out_lba = 200;
-}
-
 void test_cdrom_deadlines() {
   Arena* arena = arena_create(64 << 20);
   Disc disc{};
@@ -458,7 +443,7 @@ void test_cdrom_deadlines() {
 void test_machine_scheduled_cdrom() {
   Arena* arena = arena_create(64 << 20);
   Disc disc{};
-  setup_read_test_disc(arena, &disc);
+  setup_single_track_disc(arena, &disc, 200, DISC_USER_DATA_SIZE);
   MachineConfig config{.disc = &disc};
   Machine* machine = machine_create(arena, config);
   setup_nop_loop(machine, 0x00100000);
@@ -517,7 +502,7 @@ void test_machine_scheduled_cdrom() {
   // Active reading delivers sectors at the exact sector period.
   Arena* read_arena = arena_create(64 << 20);
   Disc read_disc{};
-  setup_read_test_disc(read_arena, &read_disc);
+  setup_single_track_disc(read_arena, &read_disc, 200, DISC_USER_DATA_SIZE);
   Machine* read = machine_create(read_arena, MachineConfig{.disc = &read_disc});
   setup_nop_loop(read, 0x00100000);
   machine_set_spu_clock(read, SpuClock::Host);
@@ -599,7 +584,7 @@ void test_machine_scheduled_integration() {
   Arena* sched_arena = arena_create(64 << 20);
   Arena* precise_arena = arena_create(64 << 20);
   Disc disc{};
-  setup_read_test_disc(sched_arena, &disc);
+  setup_single_track_disc(sched_arena, &disc, 200, DISC_USER_DATA_SIZE);
 
   AudioFrameCounter sched_frames{};
   AudioFrameCounter precise_frames{};

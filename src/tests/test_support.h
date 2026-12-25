@@ -53,6 +53,24 @@ inline u32 run_one_instruction(Machine* machine, u32 pc, u32 instruction) {
   return cpu_step(cpu, &machine->bus);
 }
 
+// Single data track backed by `sector_count` uninitialized sectors of
+// `sector_size` bytes, used by CD-ROM scheduling and read fixtures.
+inline void setup_single_track_disc(Arena* arena, Disc* disc,
+                                    u32 sector_count, u32 sector_size) {
+  u8* data = push_array(arena, u8, (iz)sector_count * (iz)sector_size);
+  *disc = {};
+  disc->present = true;
+  disc->file_count = 1;
+  disc->files[0].map.data = data;
+  disc->files[0].map.size = (iz)sector_count * (iz)sector_size;
+  disc->files[0].sector_size = sector_size;
+  disc->track_count = 1;
+  disc->tracks[0].number = 1;
+  disc->tracks[0].mode = DiscTrackMode::Mode2;
+  disc->tracks[0].end_lba = sector_count;
+  disc->lead_out_lba = sector_count;
+}
+
 inline void setup_nop_loop(Machine* machine, u32 pc) {
   for (u32 i = 0; i < 64; i++) {
     bus_write32(&machine->bus, pc + i * 4, 0);

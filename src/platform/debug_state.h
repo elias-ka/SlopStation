@@ -126,9 +126,7 @@ struct DebugFieldView {
   u32 offset; // absolute offset in the subsystem's mirror
   u32 size;   // element size
   u32 count;  // element count for arrays, otherwise 1
-  u32 index;  // selected array element, or DEBUG_FIELD_NO_INDEX
   u8 const* data;
-  u32 data_size;
   DebugSubsystem child;
 };
 
@@ -209,11 +207,8 @@ DebugSnapshot const* debug_state_snapshot_get(DebugState* state, u32 slot);
 struct DebugDiffView {
   char path[DEBUG_FIELD_PATH_MAX];
   u16 path_len;
-  DebugSubsystem subsystem;
-  DebugValueType type;
   u32 offset;
   u32 size;
-  u32 count;
   u8 const* before;
   u8 const* after;
 };

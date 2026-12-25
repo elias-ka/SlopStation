@@ -199,8 +199,9 @@ u8* debug_state_region_buffer(DebugState* state,
   case DebugBuffer::MdecOut:
     return machine->mdec.output;
   case DebugBuffer::None:
-  default:
     return nullptr;
+  default:
+    NOTREACHED();
   }
 }
 
@@ -275,7 +276,7 @@ bool debug_state_read(DebugState* state, DebugSubsystem subsystem, u32 offset,
     return false;
   }
   DebugRegionInfo const* region = region_for_subsystem(subsystem);
-  if (!region || offset > region->size || len > region->size - offset) {
+  if (offset > region->size || len > region->size - offset) {
     return false;
   }
   if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
@@ -574,44 +575,23 @@ static void set_path(DebugFieldView* view, Str text) {
   view->path_len = (u16)len;
 }
 
-static u32 field_data_size(DebugFieldDesc const* field, u32 index) {
-  switch (field->kind) {
-  case DebugFieldKind::Scalar:
-    return field->size;
-  case DebugFieldKind::Array:
-    return index == DEBUG_FIELD_NO_INDEX ? field->size * field->count
-                                         : field->size;
-  case DebugFieldKind::Struct:
-    return field->size;
-  case DebugFieldKind::ArrayOfStruct:
-    return index == DEBUG_FIELD_NO_INDEX ? field->size * field->count
-                                         : field->size;
-  case DebugFieldKind::Child:
-  case DebugFieldKind::Excluded:
-    return 0;
-  }
-  return 0;
-}
-
 static void fill_view(DebugState* state, DebugSubsystem subsystem,
-                      DebugFieldDesc const* field, u32 offset, u32 index,
+                      DebugFieldDesc const* field, u32 offset,
                       bool array_element, Str path, DebugFieldView* view) {
   set_path(view, path);
   view->subsystem = subsystem;
-  view->type = field ? field->type : DebugValueType::Struct;
-  view->kind = field ? field->kind : DebugFieldKind::Struct;
-  view->category = field ? field->category : DebugFieldCategory::Guest;
-  view->decoder = field ? field->decoder : DebugDecoder::None;
-  view->exclusion = field ? field->exclusion : nullptr;
+  view->type = field->type;
+  view->kind = field->kind;
+  view->category = field->category;
+  view->decoder = field->decoder;
+  view->exclusion = field->exclusion;
   view->offset = offset;
-  view->size = field ? field->size : 0;
-  view->count = field ? field->count : 0;
-  view->index = index;
+  view->size = field->size;
+  view->count = field->count;
   view->data = nullptr;
-  view->data_size = 0;
-  view->child = field ? field->child : DebugSubsystem::Count;
+  view->child = field->child;
 
-  if (!field || field->kind == DebugFieldKind::Child ||
+  if (field->kind == DebugFieldKind::Child ||
       field->kind == DebugFieldKind::Excluded) {
     return;
   }
@@ -628,7 +608,6 @@ static void fill_view(DebugState* state, DebugSubsystem subsystem,
     view->kind = DebugFieldKind::Scalar;
     view->count = 1;
   }
-  view->data_size = field_data_size(field, index);
 }
 
 bool debug_state_get(DebugState* state, Str path, DebugFieldView* out) {
@@ -642,7 +621,7 @@ bool debug_state_get(DebugState* state, Str path, DebugFieldView* out) {
     return false;
   }
   fill_view(state, resolved.subsystem, resolved.field, resolved.field_offset,
-            resolved.element_index, resolved.array_element, path, out);
+            resolved.array_element, path, out);
   return true;
 }
 
@@ -704,8 +683,8 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
     }
     u32 field_offset = base + field->offset;
     DebugFieldView view;
-    fill_view(state, subsystem, field, field_offset, DEBUG_FIELD_NO_INDEX,
-              false, {child_path.data, child_path.len}, &view);
+    fill_view(state, subsystem, field, field_offset, false,
+              {child_path.data, child_path.len}, &view);
     visitor(ctx, view);
 
     if (depth <= 1) {
@@ -743,8 +722,8 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
   DCHECK(field);
   if (field->kind == DebugFieldKind::Child) {
     DebugFieldView view;
-    fill_view(state, resolved.subsystem, field, resolved.field_offset,
-              DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
+    fill_view(state, resolved.subsystem, field, resolved.field_offset, false,
+              {path->data, path->len}, &view);
     visitor(ctx, view);
     if (depth > 1) {
       DebugStructDesc const* child_desc = struct_for_subsystem(field->child);
@@ -767,8 +746,8 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
 
   if (field->kind == DebugFieldKind::ArrayOfStruct) {
     DebugFieldView view;
-    fill_view(state, resolved.subsystem, field, resolved.field_offset,
-              DEBUG_FIELD_NO_INDEX, false, {path->data, path->len}, &view);
+    fill_view(state, resolved.subsystem, field, resolved.field_offset, false,
+              {path->data, path->len}, &view);
     visitor(ctx, view);
     if (depth > 1 && limit > 0) {
       u32 count = field->count < limit ? field->count : limit;
@@ -787,8 +766,7 @@ static void list_field(DebugState* state, DebugResolved const& resolved,
 
   DebugFieldView view;
   fill_view(state, resolved.subsystem, field, resolved.field_offset,
-            resolved.element_index, resolved.array_element,
-            {path->data, path->len}, &view);
+            resolved.array_element, {path->data, path->len}, &view);
   visitor(ctx, view);
 }
 
@@ -1028,8 +1006,9 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "directory", (value & 0x08u) != 0);
     decode_hex(visitor, ctx, "raw", value & 0xFFu);
     return true;
+  default:
+    NOTREACHED();
   }
-  return false;
 }
 
 bool debug_state_snapshot_save(DebugState* state, u32 slot,
@@ -1072,27 +1051,22 @@ DebugSnapshot const* debug_state_snapshot_get(DebugState* state, u32 slot) {
 }
 
 static void emit_diff(DebugDiffVisitor visitor, void* ctx,
-                      PathBuffer const& path, DebugSubsystem subsystem,
-                      DebugValueType type, u32 offset, u32 size,
+                      PathBuffer const& path, u32 offset, u32 size,
                       u8 const* before, u8 const* after) {
   DebugDiffView view;
   iz len = copy_path(view.path, (iz)sizeof(view.path), {path.data, path.len});
   view.path[len] = 0;
   view.path_len = (u16)len;
-  view.subsystem = subsystem;
-  view.type = type;
   view.offset = offset;
   view.size = size;
-  view.count = 1;
   view.before = before;
   view.after = after;
   visitor(ctx, view);
 }
 
 static void diff_struct(u8 const* before, u8 const* after,
-                        DebugSubsystem subsystem, DebugStructDesc const* desc,
-                        u32 base, PathBuffer* path, DebugDiffVisitor visitor,
-                        void* ctx) {
+                        DebugStructDesc const* desc, u32 base, PathBuffer* path,
+                        DebugDiffVisitor visitor, void* ctx) {
   for (u32 i = 0; i < desc->field_count; i++) {
     DebugFieldDesc const* field = &desc->fields[i];
     if (field->kind == DebugFieldKind::Child ||
@@ -1108,8 +1082,8 @@ static void diff_struct(u8 const* before, u8 const* after,
       u8 const* before_field = before + field_base;
       u8 const* after_field = after + field_base;
       if (std::memcmp(before_field, after_field, field->size) != 0) {
-        emit_diff(visitor, ctx, child_path, subsystem, field->type, field_base,
-                  field->size, before_field, after_field);
+        emit_diff(visitor, ctx, child_path, field_base, field->size,
+                  before_field, after_field);
       }
     } else if (field->kind == DebugFieldKind::Array) {
       for (u32 element = 0; element < field->count; element++) {
@@ -1121,20 +1095,20 @@ static void diff_struct(u8 const* before, u8 const* after,
           if (!path_append_index(&element_path, element)) {
             break;
           }
-          emit_diff(visitor, ctx, element_path, subsystem, field->type,
-                    element_base, field->size, before_field, after_field);
+          emit_diff(visitor, ctx, element_path, element_base, field->size,
+                    before_field, after_field);
         }
       }
     } else if (field->kind == DebugFieldKind::Struct) {
-      diff_struct(before, after, subsystem, field->element, field_base,
-                  &child_path, visitor, ctx);
+      diff_struct(before, after, field->element, field_base, &child_path,
+                  visitor, ctx);
     } else if (field->kind == DebugFieldKind::ArrayOfStruct) {
       for (u32 element = 0; element < field->count; element++) {
         PathBuffer element_path = child_path;
         if (!path_append_index(&element_path, element)) {
           break;
         }
-        diff_struct(before, after, subsystem, field->element,
+        diff_struct(before, after, field->element,
                     field_base + element * field->size, &element_path, visitor,
                     ctx);
       }
@@ -1167,7 +1141,7 @@ bool debug_state_diff(DebugSnapshot const* before, DebugSnapshot const* after,
     u8 const* after_base = after->data + subsystem * DEBUG_MIRROR_STRIDE;
     PathBuffer prefix = {};
     path_init(&prefix, debug_subsystem_name(id));
-    diff_struct(before_base, after_base, id, desc, 0, &prefix, visitor, ctx);
+    diff_struct(before_base, after_base, desc, 0, &prefix, visitor, ctx);
   }
   return true;
 }

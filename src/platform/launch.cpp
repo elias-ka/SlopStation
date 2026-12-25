@@ -279,6 +279,7 @@ void launch_finish(Launch* launch) {
   }
   trace_dev_close(&launch->trace_dev);
   debug_server_destroy(launch->debug);
+  disc_unload(&launch->disc);
   arena_destroy(launch->persistent);
   *launch = Launch{};
 }

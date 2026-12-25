@@ -57,14 +57,28 @@ TYPES = [
     "Disc",
     "DiscFile",
     "DiscTrack",
+    "DiscSector",
     "Mdec",
     "Sio0",
     "Sio0Port",
+    "Sio1",
     "Pad",
     "PadState",
     "PadOutput",
     "MemoryCard",
+    "SpuVoiceHot",
 ]
+
+# Template instantiations embedded in a debug-visible struct. Each entry maps
+# the Clang spelling of the field type to a unique generated alias; the AST
+# specialization supplies its fields.
+TEMPLATE_TYPES = {
+    "RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>": {
+        "alias": "DebugRingBufferDiscSector4",
+        "filter": "RingBuffer",
+        "using": "RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>",
+    },
+}
 
 # Fields whose value is a host resource rather than emulated state. The whole
 # field is excluded, and the mirror leaves its storage zeroed.
@@ -163,7 +177,7 @@ DECODERS = {
     ("Cdrom", "command"): "CdromCommand",
     ("Cdrom", "mode"): "CdromMode",
     ("Sio0", "control"): "Sio0Ctrl",
-    ("Pad", "buttons"): "PadButtons",
+    ("PadState", "buttons"): "PadButtons",
     ("MemoryCard", "flag"): "MemoryCardFlag",
 }
 
@@ -195,6 +209,7 @@ ENUM_TYPES = {
     "Sio0Device",
     "SpuEnvPhase",
     "RegionKind",
+    "PadMode",
 }
 
 ARRAY_RE = re.compile(r"\[(\d+)\]")
@@ -259,11 +274,31 @@ def parse_type(qual_type: str) -> dict:
     if not m:
         return {"kind": "unknown", "base": base, "dims": []}
     name = m.group(0)
-    rest = base[m.end() :]
+    rest = base[m.end() :].strip()
+    if rest.startswith("<"):
+        depth = 0
+        end = -1
+        for index, char in enumerate(rest):
+            if char == "<":
+                depth += 1
+            elif char == ">":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end < 0:
+            return {"kind": "unknown", "base": base, "dims": []}
+        name = name + rest[: end + 1]
+        rest = rest[end + 1 :].strip()
     dims = [int(value) for value in ARRAY_RE.findall(rest)]
     if rest.strip() and not re.fullmatch(r"(\s*\[\d+\])+\s*", rest):
         return {"kind": "unknown", "base": base, "dims": []}
     return {"kind": "value", "base": name, "dims": dims}
+
+
+def canonical_type(base: str) -> str:
+    entry = TEMPLATE_TYPES.get(base)
+    return entry["alias"] if entry is not None else base
 
 
 def scalar_type(base: str) -> str:
@@ -271,8 +306,7 @@ def scalar_type(base: str) -> str:
         return SCALAR_TYPES[base]
     if base in ENUM_TYPES:
         return "Enum"
-    # Unknown project typedefs are represented as enums rather than guessed at.
-    return "Enum"
+    raise RuntimeError(f"unknown scalar or enum type: {base}")
 
 
 def category(type_name: str, field_name: str) -> str:
@@ -347,17 +381,16 @@ def field_initializer(type_name: str, field: dict) -> str:
     dims = info["dims"]
     rank = len(dims)
 
-    if base in TYPES:
-        value_type = "Struct"
+    if base in TYPES or base in TEMPLATE_TYPES:
+        struct_base = canonical_type(base)
         if rank == 0:
             return (
                 f'    {{"{name}", DebugValueType::Struct, DebugFieldKind::Struct, '
                 f"DebugFieldCategory::{category(type_name, name)}, "
                 f"DebugDecoder::None, nullptr, {offset}, "
                 f"sizeof((({type_name} *)0)->{name}), 1, 0, {{0, 0}}, "
-                f"&debug_struct_{base}, DebugSubsystem::Count}},"
+                f"&debug_struct_{struct_base}, DebugSubsystem::Count}},"
             )
-        count = "*".join(str(d) for d in dims)
         d0 = dims[0]
         d1 = dims[1] if rank > 1 else 1
         return (
@@ -367,7 +400,7 @@ def field_initializer(type_name: str, field: dict) -> str:
             f"{size_expr(type_name, name, rank)}, "
             f"sizeof((({type_name} *)0)->{name}) / "
             f"({size_expr(type_name, name, rank)}), {rank}, "
-            f"{{{d0}, {d1}}}, &debug_struct_{base}, DebugSubsystem::Count}},"
+            f"{{{d0}, {d1}}}, &debug_struct_{struct_base}, DebugSubsystem::Count}},"
         )
 
     value_type = scalar_type(base)
@@ -392,16 +425,21 @@ def field_initializer(type_name: str, field: dict) -> str:
     )
 
 
+def all_type_names() -> list[str]:
+    return TYPES + [entry["alias"] for entry in TEMPLATE_TYPES.values()]
+
+
 def order_types(records: dict[str, dict]) -> list[str]:
     """Dependency order so nested DebugStructDesc references are defined first."""
-    deps: dict[str, set[str]] = {name: set() for name in TYPES}
-    for name in TYPES:
+    type_names = all_type_names()
+    deps: dict[str, set[str]] = {name: set() for name in type_names}
+    for name in type_names:
         for field in records[name]["fields"]:
             info = parse_type(field.get("type", {}).get("qualType", ""))
             if info["kind"] in {"pointer", "function"}:
                 continue
-            base = info["base"]
-            if base in TYPES and (name, field["name"]) not in CHILD_FIELDS:
+            base = canonical_type(info["base"])
+            if base in deps and (name, field["name"]) not in CHILD_FIELDS:
                 deps[name].add(base)
 
     ordered: list[str] = []
@@ -420,7 +458,7 @@ def order_types(records: dict[str, dict]) -> list[str]:
         visited.add(name)
         ordered.append(name)
 
-    for name in TYPES:
+    for name in type_names:
         visit(name)
     return ordered
 
@@ -488,11 +526,63 @@ def generate(clang: str) -> str:
             fields = collect_fields(record)
             records[type_name] = {"record": record, "fields": fields}
 
+        for entry in TEMPLATE_TYPES.values():
+            command = [
+                clang,
+                "-std=c++23",
+                "-I",
+                str(CORE),
+                "-I",
+                str(EMULATOR),
+                "-I",
+                str(PLATFORM),
+                "-Xclang",
+                "-ast-dump=json",
+                "-Xclang",
+                f"-ast-dump-filter={entry['filter']}",
+                "-fsyntax-only",
+                str(shim),
+            ]
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"clang failed for {entry['alias']}:\n{result.stderr[:2000]}"
+                )
+            specializations: list[dict] = []
+
+            def collect_specializations(node: dict | list) -> None:
+                if isinstance(node, list):
+                    for item in node:
+                        collect_specializations(item)
+                elif isinstance(node, dict):
+                    if (
+                        node.get("kind") == "ClassTemplateSpecializationDecl"
+                        and node.get("name") == entry["filter"]
+                        and node.get("completeDefinition")
+                    ):
+                        specializations.append(node)
+                    for child in node.get("inner", []):
+                        collect_specializations(child)
+
+            for obj in parse_concat(result.stdout):
+                collect_specializations(obj)
+            if len(specializations) != 1:
+                raise RuntimeError(
+                    f"expected one complete specialization for {entry['alias']}, "
+                    f"found {len(specializations)}"
+                )
+            record = specializations[0]
+            fields = collect_fields(record)
+            records[entry["alias"]] = {"record": record, "fields": fields}
+
     lines: list[str] = []
     lines.append("// Generated by tools/gen_debug_state.py. Do not edit by hand.")
     lines.append("// Regenerate with: python tools/gen_debug_state.py")
     lines.append("")
     lines.append("static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;")
+    lines.append("")
+    for entry in TEMPLATE_TYPES.values():
+        lines.append(f"using {entry['alias']} = {entry['using']};")
 
     body: list[str] = []
     for type_name in order_types(records):
@@ -530,6 +620,8 @@ def generate(clang: str) -> str:
     body.append("static DebugStructDesc const *const debug_all_structs[] = {")
     for type_name in TYPES:
         body.append(f"    &debug_struct_{type_name},")
+    for entry in TEMPLATE_TYPES.values():
+        body.append(f"    &debug_struct_{entry['alias']},")
     body.append("};")
     body.append("")
 

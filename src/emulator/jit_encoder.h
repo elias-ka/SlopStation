@@ -201,6 +201,7 @@ public:
     bool has_index;
     u32 base;
     u32 index;
+    u8 shift;
     s64 disp;
   };
 
@@ -210,6 +211,7 @@ public:
     out.has_index = mem.has_index();
     out.base = out.has_base ? mem.base_id() : 0;
     out.index = out.has_index ? mem.index_id() : 0;
+    out.shift = mem.has_shift() ? (u8)mem.shift() : 0;
     out.disp = mem.has_offset() ? mem.offset() : 0;
     return out;
   }
@@ -220,8 +222,8 @@ public:
     return me.has_index ? me.index : 0;
   }
 
-  void emit_modrm_disp(u8 reg, u8 rm, u8 base_low, u8 index_low, bool has_sib,
-                       s64 disp) {
+  void emit_modrm_disp(u8 reg, u8 rm, u8 base_low, u8 index_low, u8 shift,
+                       bool has_sib, s64 disp) {
     u8 mod;
     if (disp == 0 && base_low != 5) {
       mod = 0;
@@ -232,7 +234,7 @@ public:
     }
     modrm(mod, reg, rm);
     if (has_sib) {
-      put8((u8)((index_low << 3) | base_low));
+      put8((u8)(((shift & 3u) << 6) | (index_low << 3) | base_low));
     }
     if (mod == 1) {
       put8((u8)(s8)disp);
@@ -253,9 +255,9 @@ public:
     u8 index = me.has_index ? (u8)(me.index & 7u) : 4u;
     bool const needs_sib = me.has_index || base == 4;
     if (!needs_sib) {
-      emit_modrm_disp(reg, base, base, index, false, me.disp);
+      emit_modrm_disp(reg, base, base, index, 0, false, me.disp);
     } else {
-      emit_modrm_disp(reg, 4, base, index, true, me.disp);
+      emit_modrm_disp(reg, 4, base, index, me.shift, true, me.disp);
     }
   }
 
@@ -491,22 +493,22 @@ public:
     put8(opcode);
     modrm(3, group, (u8)reg.id());
   }
-  void shift(Gp dst, u8 group, Gp /*count*/) {
-    emit_group_op(dst, 0xD3, group);
-  }
+  // Variable shifts always use CL; the API spells that out so a different
+  // count register cannot be silently ignored.
+  void shift_cl(Gp dst, u8 group) { emit_group_op(dst, 0xD3, group); }
   void shift_imm(Gp dst, u8 group, u32 amount) {
     emit_group_op(dst, 0xC1, group);
     put8((u8)amount);
   }
-  void shl(Gp dst, Gp count) { shift(dst, SHIFT_SHL, count); }
+  void shl_cl(Gp dst) { shift_cl(dst, SHIFT_SHL); }
   void shl(Gp dst, Imm amount) {
     shift_imm(dst, SHIFT_SHL, (u32)imm_value(amount));
   }
-  void shr(Gp dst, Gp count) { shift(dst, SHIFT_SHR, count); }
+  void shr_cl(Gp dst) { shift_cl(dst, SHIFT_SHR); }
   void shr(Gp dst, Imm amount) {
     shift_imm(dst, SHIFT_SHR, (u32)imm_value(amount));
   }
-  void sar(Gp dst, Gp count) { shift(dst, SHIFT_SAR, count); }
+  void sar_cl(Gp dst) { shift_cl(dst, SHIFT_SAR); }
   void sar(Gp dst, Imm amount) {
     shift_imm(dst, SHIFT_SAR, (u32)imm_value(amount));
   }

@@ -926,18 +926,18 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       if (id == BlockOp::Lwl) {
         a.mov(x86::ecx, asmjit::imm(JIT_WORD_MERGE_SHIFT));
         a.sub(x86::ecx, x86::esi);
-        a.shl(x86::eax, x86::cl);
+        a.shl_cl(x86::eax);
         a.mov(x86::ecx, x86::esi);
         a.mov(x86::esi, asmjit::imm(JIT_LOW24_MASK));
-        a.shr(x86::esi, x86::cl);
+        a.shr_cl(x86::esi);
         a.and_(x86::edx, x86::esi);
       } else {
         a.mov(x86::ecx, x86::esi);
-        a.shr(x86::eax, x86::cl);
+        a.shr_cl(x86::eax);
         a.mov(x86::ecx, asmjit::imm(JIT_WORD_MERGE_SHIFT));
         a.sub(x86::ecx, x86::esi);
         a.mov(x86::esi, asmjit::imm(JIT_HIGH24_MASK));
-        a.shl(x86::esi, x86::cl);
+        a.shl_cl(x86::esi);
         a.and_(x86::edx, x86::esi);
       }
       a.or_(x86::eax, x86::edx);
@@ -957,18 +957,18 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
       if (id == BlockOp::Swl) {
         a.mov(x86::ecx, asmjit::imm(JIT_WORD_MERGE_SHIFT));
         a.sub(x86::ecx, x86::esi);
-        a.shr(x86::edx, x86::cl);
+        a.shr_cl(x86::edx);
         a.mov(x86::ecx, x86::esi);
         a.mov(x86::esi, asmjit::imm(JIT_HIGH24_MASK));
-        a.shl(x86::esi, x86::cl);
+        a.shl_cl(x86::esi);
         a.and_(x86::eax, x86::esi);
       } else {
         a.mov(x86::ecx, x86::esi);
-        a.shl(x86::edx, x86::cl);
+        a.shl_cl(x86::edx);
         a.mov(x86::ecx, asmjit::imm(JIT_WORD_MERGE_SHIFT));
         a.sub(x86::ecx, x86::esi);
         a.mov(x86::esi, asmjit::imm(JIT_LOW24_MASK));
-        a.shr(x86::esi, x86::cl);
+        a.shr_cl(x86::esi);
         a.and_(x86::eax, x86::esi);
       }
       a.or_(x86::eax, x86::edx);
@@ -1269,7 +1269,7 @@ static void emit_cached_shift(JitEncoder& a, JitRegCache* cache,
   case BlockOp::Sll:
   case BlockOp::Sllv:
     if (variable) {
-      a.shl(x86::eax, x86::cl);
+      a.shl_cl(x86::eax);
     } else {
       a.shl(x86::eax, asmjit::imm((u32)op->sa));
     }
@@ -1277,7 +1277,7 @@ static void emit_cached_shift(JitEncoder& a, JitRegCache* cache,
   case BlockOp::Srl:
   case BlockOp::Srlv:
     if (variable) {
-      a.shr(x86::eax, x86::cl);
+      a.shr_cl(x86::eax);
     } else {
       a.shr(x86::eax, asmjit::imm((u32)op->sa));
     }
@@ -1285,7 +1285,7 @@ static void emit_cached_shift(JitEncoder& a, JitRegCache* cache,
   case BlockOp::Sra:
   case BlockOp::Srav:
     if (variable) {
-      a.sar(x86::eax, x86::cl);
+      a.sar_cl(x86::eax);
     } else {
       a.sar(x86::eax, asmjit::imm((u32)op->sa));
     }

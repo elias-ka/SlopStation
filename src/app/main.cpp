@@ -168,7 +168,6 @@ static bool app_start_session(App* app) {
   app->session.precise = app->options.precise;
   app->session.break_at_entry = app->options.break_at_entry;
   app->session.tag_dump_path = app->options.tag_dump;
-  app->session.tag_dump_field = app->options.trace_field;
   app->session.host = app->host;
 
   frontend_audio_resume(app->frontend);

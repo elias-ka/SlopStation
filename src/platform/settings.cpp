@@ -78,15 +78,15 @@ static bool parse_region(Str value, ConsoleRegion* region, bool* region_set) {
     return true;
   }
   *region_set = true;
-  if (str_equal_fold(value, "america") || str_equal_fold(value, "ntsc-u")) {
+  if (str_equal_fold(value, "america")) {
     *region = ConsoleRegion::America;
     return true;
   }
-  if (str_equal_fold(value, "europe") || str_equal_fold(value, "pal")) {
+  if (str_equal_fold(value, "europe")) {
     *region = ConsoleRegion::Europe;
     return true;
   }
-  if (str_equal_fold(value, "japan") || str_equal_fold(value, "ntsc-j")) {
+  if (str_equal_fold(value, "japan")) {
     *region = ConsoleRegion::Japan;
     return true;
   }

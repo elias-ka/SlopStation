@@ -45,11 +45,6 @@ static bool load_bios(Arena* persistent, Str path, Str* bios_data,
   return true;
 }
 
-static bool read_exe(Arena* persistent, Str path, Str* exe_data,
-                     Launch* launch) {
-  return read_file_or_fail(persistent, path, exe_data, "EXE", launch);
-}
-
 // Returns the BIOS image to run: the original, or a patched copy when fast
 // boot applies. Sets `*patched` when a copy was made.
 static u8 const* apply_fast_boot_patch(Arena* persistent,
@@ -58,8 +53,7 @@ static u8 const* apply_fast_boot_patch(Arena* persistent,
                                        bool* patched) {
   *patched = false;
   u8 const* original = (u8 const*)bios_data.data;
-  if (!options.fast_boot || !disc_present || options.exe.len > 0 ||
-      bios_data.len == 0) {
+  if (!options.fast_boot || !disc_present || options.exe.len > 0) {
     return original;
   }
   KnownBios const* known = bios_identify(original, bios_data.len);
@@ -110,7 +104,7 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   // Read the host EXE first: its header marker can name the console region.
   Str exe_data;
   if (options.exe.len > 0 &&
-      !read_exe(persistent, options.exe, &exe_data, launch)) {
+      !read_file_or_fail(persistent, options.exe, &exe_data, "EXE", launch)) {
     return false;
   }
 
@@ -197,7 +191,6 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
     DebugServerConfig debug_config{
         .address = options.debug_server,
         .wait = options.debug_wait,
-        .break_at_entry = options.break_at_entry,
         .json = options.debug_json,
     };
     launch->debug = debug_server_create(persistent, machine, debug_config);

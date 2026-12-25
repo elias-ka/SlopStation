@@ -90,7 +90,6 @@ static void ack_watch(Machine* machine, SideloadState const* sideload) {
 // One-shot dump of the pixel writer tags and VRAM for the requested field.
 struct TagDump {
   Str path;
-  u32 field = 0;
   bool done = false;
 };
 
@@ -209,7 +208,7 @@ SessionResult session_run(SessionConfig const& config) {
   bool const sideload_started_pending = config.sideload_pending;
   SideloadState sideload{config.exe_data, config.sideload_pending};
   u64 boot_budget = SIDELOAD_BOOT_BUDGET;
-  TagDump dump{config.tag_dump_path, config.tag_dump_field};
+  TagDump dump{config.tag_dump_path};
   u64 fields = 0;
 
   for (;;) {

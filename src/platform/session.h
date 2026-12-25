@@ -24,7 +24,6 @@ struct SessionConfig {
 
   // One-shot tag/VRAM dump for the requested field. Empty path disables it.
   Str tag_dump_path;
-  u32 tag_dump_field = 0;
 };
 
 struct SessionResult {

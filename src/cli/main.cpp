@@ -69,7 +69,6 @@ int main(int argc, char** argv) {
       .precise = options.precise,
       .break_at_entry = options.break_at_entry,
       .tag_dump_path = options.tag_dump,
-      .tag_dump_field = options.trace_field,
   };
 
   SessionResult result = session_run(config);

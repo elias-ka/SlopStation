@@ -80,6 +80,15 @@ static u32 dma_advance_address(u32 address, u32 delta) {
   return (address + delta) & DMA_ADDRESS_MASK;
 }
 
+// SyncMode 1 consumes the block count (and walks MADR) as it transfers.
+static void dma_complete_sync1(DmaChannel* ch, bool sync1, u32 addr,
+                               bool bus_error) {
+  if (sync1 && !bus_error) {
+    ch->madr = addr;
+    ch->bcr &= DMA_BCR_BLOCK_SIZE_MASK;
+  }
+}
+
 static DmaChannel* dma_channel_for_offset(Dma* dma, u32 offset, u32* reg,
                                           u32* channel_index = nullptr) {
   u32 const channel = offset / DMA_CHANNEL_STRIDE;
@@ -437,11 +446,7 @@ static void dma_run_gpu_block(Machine* machine, bool to_device,
     i++;
   }
 
-  if (update_madr && !bus_error) {
-    // SyncMode 1 consumes the block count as it transfers.
-    ch->madr = addr;
-    ch->bcr &= DMA_BCR_BLOCK_SIZE_MASK;
-  }
+  dma_complete_sync1(ch, update_madr, addr, bus_error);
   dma_finish_channel(machine, DMA_CHANNEL_GPU, bus_error,
                      word_count > 0xFFFFFFFFull ? 0xFFFFFFFFu
                                                 : (u32)word_count);
@@ -546,10 +551,7 @@ static void dma_run_cdrom(Machine* machine) {
     words++;
   }
   // SyncMode 0 leaves MADR and BCR as written; SyncMode 1 walks them.
-  if (sync == DMA_SYNC_REQUEST && !bus_error) {
-    ch->madr = addr;
-    ch->bcr &= DMA_BCR_BLOCK_SIZE_MASK;
-  }
+  dma_complete_sync1(ch, sync == DMA_SYNC_REQUEST, addr, bus_error);
   if (machine->cdrom.trace) {
     LOG_DEBUG(Cdrom, "dma {} words -> {:08x}", words, addr);
   }
@@ -634,10 +636,7 @@ static void dma_run_spu(Machine* machine) {
     words++;
     i++;
   }
-  if (sync == DMA_SYNC_REQUEST && !bus_error) {
-    ch->madr = addr;
-    ch->bcr &= DMA_BCR_BLOCK_SIZE_MASK;
-  }
+  dma_complete_sync1(ch, sync == DMA_SYNC_REQUEST, addr, bus_error);
 
   dma_set_pending(dma, DMA_CHANNEL_SPU, false);
   dma->delay_channel = DMA_CHANNEL_SPU;
@@ -694,10 +693,7 @@ static void dma_run_mdec(Machine* machine, bool to_device) {
     words++;
   }
 
-  if (sync == DMA_SYNC_REQUEST && !bus_error) {
-    ch->madr = addr;
-    ch->bcr &= DMA_BCR_BLOCK_SIZE_MASK;
-  }
+  dma_complete_sync1(ch, sync == DMA_SYNC_REQUEST, addr, bus_error);
   dma_finish_channel(machine, channel, bus_error, words);
 }
 

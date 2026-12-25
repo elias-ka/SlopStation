@@ -154,9 +154,14 @@ static bool parse_cue_time(Str text, u32* out) {
   if (second_value > DISC_MAX_SECOND || frame > DISC_MAX_FRAME) {
     return false;
   }
-  *out = (minute * DISC_SECONDS_PER_MINUTE + second_value) *
-             DISC_FRAMES_PER_SECOND +
-         frame;
+  u64 sectors =
+      ((u64)minute * DISC_SECONDS_PER_MINUTE + second_value) *
+          DISC_FRAMES_PER_SECOND +
+      frame;
+  if (sectors > 0xFFFFFFFFu) {
+    return false;
+  }
+  *out = (u32)sectors;
   return true;
 }
 
@@ -457,7 +462,7 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
 
   for (iz i = 0; i < disc->track_count; i++) {
     DiscTrack* track = &disc->tracks[i];
-    u32 end = i + 1 < disc->track_count ? disc->tracks[i + 1].start_lba
+    u32 end = i + 1 < disc->track_count ? disc->tracks[i + 1].index0_lba
                                         : disc->lead_out_lba;
     // A track cannot read past the file that holds its sectors. Per-track
     // rips give each track its own file with an INDEX 00 pregap, so the

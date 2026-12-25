@@ -236,6 +236,10 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   // completes while the handler runs, so both the saved context and the
   // re-executed delay slot observe the loaded value.
   // ps1_docs/cpu/cpuspecifications.md (Caution - Load Delay)
+  if (cpu->previous_load.valid) {
+    set_gpr(cpu, cpu->previous_load.reg, cpu->previous_load.value);
+    cpu->previous_load.valid = false;
+  }
   if (cpu->pending_load.valid) {
     set_gpr(cpu, cpu->pending_load.reg, cpu->pending_load.value);
     cpu->pending_load.valid = false;
@@ -513,6 +517,11 @@ static u32 unaligned_shift(u32 addr) { return (addr & 3u) * 8u; }
 
 static bool read_aligned_word(Cpu* cpu, Bus* bus, u32 addr, u32* word) {
   u32 const aligned = addr & ~3u;
+  if (cpu_in_isolated_mode(cpu)) {
+    bus->fault = false;
+    *word = icache_read(cpu, bus, aligned);
+    return true;
+  }
   bus->fault = false;
   *word = bus_read32(bus, aligned);
   cpu->cycles += bus_data_cycles(bus, aligned) - 1u;

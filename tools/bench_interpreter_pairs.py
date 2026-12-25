@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 RATE_RE = re.compile(r"^\s*scheduled:\s+[0-9.]+\s+s\s+(\d+)\s+cycles/s", re.MULTILINE)
-DEFAULT_ROM = "roms/tests/PeterLemon-PSX/CPUTest/CPU/ADDU/CPUADDU.exe"
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,7 +52,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--path", default="all", help="slopstation_bench --path value (default: all)"
     )
-    parser.add_argument("--rom", default=DEFAULT_ROM, help="PS-EXE workload path")
+    parser.add_argument(
+        "--rom", help="PS-EXE workload path (default: benchmark default)"
+    )
     parser.add_argument(
         "--min-ratio",
         type=float,
@@ -66,13 +67,13 @@ def parse_args() -> argparse.Namespace:
 def run_once(binary: Path, args: argparse.Namespace) -> int:
     command = [
         str(binary),
-        "--rom",
-        args.rom,
         "--path",
         args.path,
         "--cycles",
         str(args.cycles),
     ]
+    if args.rom is not None:
+        command.extend(["--rom", str(args.rom)])
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode != 0:
         sys.stderr.write(result.stdout)
@@ -94,7 +95,10 @@ def describe(label: str, rates: list[int]) -> None:
 
 def main() -> int:
     args = parse_args()
-    for path in (args.baseline, args.candidate, Path(args.rom)):
+    paths = [args.baseline, args.candidate]
+    if args.rom is not None:
+        paths.append(args.rom)
+    for path in paths:
         if not path.exists():
             raise SystemExit(f"missing path: {path}")
     if args.pairs < 5:

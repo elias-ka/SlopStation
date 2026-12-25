@@ -326,15 +326,6 @@ def size_expr(type_name: str, field_name: str, rank: int) -> str:
     return expr
 
 
-def total_count_expr(type_name: str, field_name: str, rank: int) -> str:
-    if rank == 0:
-        return "1"
-    return (
-        f"sizeof((({type_name} *)0)->{field_name}) / "
-        f"({size_expr(type_name, field_name, rank)})"
-    )
-
-
 def field_initializer(type_name: str, field: dict) -> str:
     name = field["name"]
     info = parse_type(field.get("type", {}).get("qualType", ""))

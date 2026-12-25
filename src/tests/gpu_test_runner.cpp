@@ -133,12 +133,8 @@ static RunnerArgExtra gpu_extra_arg(int argc, char** argv, int* index,
 // channel with >>3 recovers the framebuffer value, regardless of whether the
 // generator used <<3 or (<<3)|(>>2) for the expansion.
 static void derive_image(Gpu const* gpu, u32 width, u32 height, u8* rgba) {
-  GpuDisplayArea area{
-      .x = gpu->display_start_x,
-      .y = gpu->display_start_y,
-      .enabled = true,
-      .bpp24 = (gpu->display_mode & 0x10) != 0,
-  };
+  GpuDisplayArea area = gpu_display_area(gpu);
+  area.enabled = true;
 
   for (u32 y = 0; y < height; y++) {
     for (u32 x = 0; x < width; x++) {

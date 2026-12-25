@@ -36,7 +36,6 @@ struct Gte {
   u32 res1;
   s32 mac[4];
   u16 irgb;
-  u16 orgb;
   s32 lzcs;
   s32 lzcr;
 

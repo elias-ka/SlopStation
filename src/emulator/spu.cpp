@@ -223,13 +223,7 @@ static void voice_env_begin(Spu* spu, SpuVoice* voice, u32 index,
     break;
   case SpuEnvPhase::Off:
   default:
-    voice->env_phase = SpuEnvPhase::Off;
-    voice->env_step = 0;
-    voice->env_inc = 0;
-    voice->env_never_steps = false;
-    spu->voice_hot[index].env_base_step = 0;
-    spu->voice_hot[index].env_base_inc = 0;
-    return;
+    NOTREACHED();
   }
 
   // ps1_docs/spu/soundprocessingunitspu.md: an all-ones rate never steps and
@@ -246,9 +240,6 @@ static void voice_env_begin(Spu* spu, SpuVoice* voice, u32 index,
   }
 
   SpuEnvRates rates = env_rates(shift, step_value, decreasing);
-  if (!never && rates.inc == 0u) {
-    rates.inc = 1u;
-  }
 
   voice->env_phase = phase;
   voice->env_shift = shift;
@@ -947,7 +938,7 @@ static void spu_sample_tick(Spu* spu) {
       SpuVoice* voice = &spu->voice[i];
       DCHECK(voice->playing);
       bool noise = ((spu->noise_mask >> i) & 1u) != 0;
-      bool sweep = spu->voice_hot[i].sweep_active;
+      bool sweep = ((spu->sweep_mask >> i) & 1u) != 0;
       bool pmon = i > 0 && ((spu->pmon_mask >> i) & 1u) != 0;
       s16 sample =
           voice_tick(spu, voice, i, noise, sweep, pmon, spu->noise_sample);
@@ -1253,7 +1244,6 @@ u32 spu_read(Spu* spu, u32 offset, u32 width) {
 }
 
 static void spu_set_sweep_active(Spu* spu, u32 index, bool active) {
-  spu->voice_hot[index].sweep_active = active;
   if (active) {
     spu->sweep_mask |= 1u << index;
   } else {
@@ -1290,7 +1280,7 @@ static void voice_apply_volume(Spu* spu, SpuVoice* voice, u32 index, bool left,
 
   SpuSweep* sweep = left ? &voice->sweep_left : &voice->sweep_right;
   sweep->step = rates.step;
-  sweep->inc = never ? 0u : (rates.inc > 0u ? rates.inc : 1u);
+  sweep->inc = never ? 0u : rates.inc;
   sweep->shift = shift_clamped;
   sweep->counter = 0;
   sweep->active = true;
@@ -1339,11 +1329,9 @@ static void spu_write_halfword(Spu* spu, u32 offset, u32 value) {
     SpuVoice* v = &spu->voice[voice];
     switch (sub) {
     case SPU_VOICE_VOLL:
-      v->vol_left_reg = half;
       voice_apply_volume(spu, v, voice, true, half);
       break;
     case SPU_VOICE_VOLR:
-      v->vol_right_reg = half;
       voice_apply_volume(spu, v, voice, false, half);
       break;
     case SPU_VOICE_PITCH:

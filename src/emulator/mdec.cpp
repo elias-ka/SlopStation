@@ -170,7 +170,7 @@ u32 mdec_status(Mdec const* mdec) {
   status |= MDEC_STAT_CURRENT_BLOCK << MDEC_STAT_CURRENT_BLOCK_SHIFT;
   if (mdec->busy) {
     status |= (mdec->remaining - 1u) & MDEC_STAT_REMAINING_MASK;
-  } else if (!mdec->reset_state) {
+  } else {
     status |= mdec->status_low & MDEC_STAT_REMAINING_MASK;
   }
   return status;
@@ -320,9 +320,6 @@ bool rl_decode_block(Mdec const* mdec, iz* cursor, iz half_count, s32* block,
 
 void compose_macroblock(
     Mdec* mdec, s32 const blocks[MDEC_MACROBLOCK_BLOCKS][MDEC_BLOCK_COEFFS]) {
-  if (mdec->depth < 2) {
-    return;
-  }
   bool const bpp24 = mdec->depth == 2;
   bool const signed_output = mdec->signed_output;
   bool const bit15 = mdec->bit15;
@@ -382,12 +379,11 @@ void compose_macroblock(
 
 enum class MdecDrain {
   Progress,
-  Blocked,
   Finished,
 };
 
-// Decodes the macroblock at the drain cursor. On `Blocked` the cursor is left
-// untouched so the macroblock is retried once more input arrives.
+// Decodes the macroblock at the drain cursor. A stream that ends in trailing
+// padding or mid-macroblock drops the partial macroblock.
 MdecDrain mdec_drain_macroblock(Mdec* mdec) {
   iz half_count = mdec->input_words * 2;
   iz cursor = mdec->decode_cursor;
@@ -398,7 +394,7 @@ MdecDrain mdec_drain_macroblock(Mdec* mdec) {
     probe++;
   }
   if (probe >= half_count) {
-    return mdec->input_complete ? MdecDrain::Finished : MdecDrain::Blocked;
+    return MdecDrain::Finished;
   }
   cursor = probe;
 
@@ -406,9 +402,7 @@ MdecDrain mdec_drain_macroblock(Mdec* mdec) {
   for (iz block = 0; block < MDEC_MACROBLOCK_BLOCKS; block++) {
     u16 const* quant = block < 2 ? mdec->quant_uv : mdec->quant_y;
     if (!rl_decode_block(mdec, &cursor, half_count, blocks[block], quant)) {
-      // A stream that ends mid-macroblock with input complete drops the
-      // partial macroblock, as the whole-command decoder did.
-      return mdec->input_complete ? MdecDrain::Finished : MdecDrain::Blocked;
+      return MdecDrain::Finished;
     }
   }
 
@@ -430,18 +424,14 @@ MdecDrain mdec_drain_macroblock(Mdec* mdec) {
 
 void mdec_finish_busy(Mdec* mdec) {
   mdec->busy = false;
-  mdec->reset_state = false;
   mdec->remaining = 0;
   mdec->status_low = 0xFFFF;
   mdec->input_words = 0;
-  mdec->input_capacity = 0;
 }
 
 void mdec_finish_decode(Mdec* mdec) {
   mdec_finish_busy(mdec);
   mdec->decoding = false;
-  mdec->input_complete = false;
-  mdec->drain_waiting = false;
   mdec->decode_cycles = 0;
 }
 
@@ -474,7 +464,6 @@ MdecCommand mdec_command(Mdec const* mdec) {
 
 void mdec_start_input(Mdec* mdec, u32 words) {
   mdec->remaining = words;
-  mdec->input_capacity = (iz)words;
   mdec->input_words = 0;
   mdec->busy = words > 0;
 }
@@ -490,11 +479,9 @@ void finish_command(Mdec* mdec) {
     }
     // The parameter stream is complete; macroblocks now drain over guest
     // cycles and busy clears when the last one is decoded.
-    mdec->input_complete = true;
     mdec->decoding = true;
     mdec->decode_cursor = 0;
     mdec->decode_cycles = 0;
-    mdec->drain_waiting = false;
     return;
   }
   if (command == MdecCommand::SetQuant) {
@@ -520,19 +507,15 @@ void mdec_reset(Mdec* mdec) {
   mdec->remaining = 0;
   mdec->status_low = 0;
   mdec->input_words = 0;
-  mdec->input_capacity = 0;
   mdec->output_bytes = 0;
   mdec->output_read = 0;
   mdec->depth = 0;
   mdec->signed_output = false;
   mdec->bit15 = false;
   mdec->busy = false;
-  mdec->reset_state = true;
   mdec->decode_cursor = 0;
   mdec->decode_cycles = 0;
-  mdec->input_complete = false;
   mdec->decoding = false;
-  mdec->drain_waiting = false;
 }
 
 void mdec_step(Mdec* mdec, u32 cycles) {
@@ -540,20 +523,9 @@ void mdec_step(Mdec* mdec, u32 cycles) {
   if (!mdec->decoding) {
     return;
   }
-  if (mdec->drain_waiting) {
-    // Nothing can advance until more input arrives; hold one macroblock's
-    // worth of budget so decoding resumes immediately after it does.
-    mdec->decode_cycles = MDEC_MB_CYCLES;
-    return;
-  }
   mdec->decode_cycles += cycles;
   while (mdec->decode_cycles >= MDEC_MB_CYCLES) {
     MdecDrain const result = mdec_drain_macroblock(mdec);
-    if (result == MdecDrain::Blocked) {
-      mdec->drain_waiting = true;
-      mdec->decode_cycles = MDEC_MB_CYCLES;
-      return;
-    }
     mdec->decode_cycles -= MDEC_MB_CYCLES;
     if (result == MdecDrain::Finished) {
       mdec_finish_decode(mdec);
@@ -564,7 +536,7 @@ void mdec_step(Mdec* mdec, u32 cycles) {
 
 u32 mdec_next_event_cycles(Mdec const* mdec) {
   DCHECK(mdec);
-  if (!mdec->decoding || mdec->drain_waiting) {
+  if (!mdec->decoding) {
     return MDEC_NO_EVENT;
   }
   if (mdec->decode_cycles >= MDEC_MB_CYCLES) {
@@ -619,11 +591,9 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
       return;
     }
     iz index = mdec->input_words;
-    if (index < mdec->input_capacity && index < (iz)MDEC_INPUT_WORDS) {
+    if (index < (iz)MDEC_INPUT_WORDS) {
       mdec->input[index] = value;
       mdec->input_words = index + 1;
-      // A blocked drain can retry the macroblock that was waiting.
-      mdec->drain_waiting = false;
     }
     mdec->remaining--;
     if (mdec->remaining == 0) {
@@ -632,7 +602,6 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
     return;
   }
 
-  mdec->reset_state = false;
   mdec->command = value;
   MdecCommandBits cmd;
   cmd.value = value;

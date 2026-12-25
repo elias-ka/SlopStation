@@ -84,18 +84,6 @@ static inline u32 gte_abs_s16(s16 value) {
   return (u32)(v < 0 ? -v : v);
 }
 
-static inline u32 count_leading_zeroes_32(u32 value) {
-  return value == 0 ? 32u : (u32)std::countl_zero(value);
-}
-
-// Left shift that normalizes a nonzero 16-bit divisor so bit 15 is set.
-static inline u32 normalization_shift_16(u32 value) {
-  if (value == 0) {
-    return 0;
-  }
-  return (u32)std::countl_zero((u16)value);
-}
-
 static inline void gte_flag_mac_range(u32* flag, u32 index, s64 value) {
   if (value < GTE_MAC_MIN) {
     *flag |= GTE_FLAG_MAC1_NEG >> (index - 1);
@@ -235,12 +223,12 @@ static inline void gte_update_ir(Gte* gte) {
 // Unsigned Newton-Raphson division used by RTPS/RTPT. The result is saturated
 // to 1FFFFh on overflow or division by zero.
 static inline u32 gte_divide_impl(u32 h, u32 sz3, u32* flag) {
-  if (sz3 == 0 || h >= sz3 * 2) {
+  if (h >= sz3 * 2) {
     *flag |= GTE_FLAG_ERROR | GTE_FLAG_DIVIDE;
     return 0x1FFFF;
   }
 
-  u32 shift = normalization_shift_16(sz3);
+  u32 shift = (u32)std::countl_zero((u16)sz3);
   u32 n = h << shift;
   u32 d = sz3 << shift;
   u32 u = (u32)UNR_TABLE[(d - 0x7FC0u) >> 7] + 0x101;
@@ -608,8 +596,8 @@ static bool gte_rtpt_fast(Gte* gte) {
   return true;
 }
 
-// RTPS fast path: same bound as RTPT, but a single vertex can skip the
-// per-term 44-bit range checks when the complete transform fits in range.
+// RTPS fast path: a single vertex can skip the per-term 44-bit range checks
+// when the complete transform fits in range.
 static bool gte_rtps_fast(Gte* gte) {
   s32 vx = gte->v[0].x;
   s32 vy = gte->v[0].y;
@@ -1097,12 +1085,10 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
     break;
   case GteRegWrite::Lzcs:
     gte->lzcs = (s32)value;
-    if (value == 0 || value == 0xFFFFFFFFu) {
-      gte->lzcr = 32;
-    } else if ((value & 0x80000000u) != 0) {
-      gte->lzcr = (s32)count_leading_zeroes_32(~value);
+    if ((value & 0x80000000u) != 0) {
+      gte->lzcr = (s32)std::countl_zero(~value);
     } else {
-      gte->lzcr = (s32)count_leading_zeroes_32(value);
+      gte->lzcr = (s32)std::countl_zero(value);
     }
     break;
   case GteRegWrite::Flag:

@@ -50,21 +50,17 @@ struct Mdec {
   u32 remaining;
   u32 status_low;
   iz input_words;
-  iz input_capacity;
   iz output_bytes;
   iz output_read;
   u8 depth; // 0=4bpp, 1=8bpp, 2=24bpp, 3=15bpp
   bool signed_output;
   bool bit15;
   bool busy;
-  bool reset_state;
   // Incremental decode: macroblocks drain over guest cycles after the last
   // parameter word arrives, instead of all at once in the write callback.
   u32 decode_cursor; // halfword index into the input buffer
   u32 decode_cycles; // cycles accumulated toward the next macroblock
-  bool input_complete;
   bool decoding;
-  bool drain_waiting; // blocked on input; wait for the next parameter word
   // The uploaded scale table is the standard one, so the fast IDCT path
   // (with scalezag pre-multiplication) reproduces the direct transform.
   bool scale_standard;
@@ -75,8 +71,7 @@ void mdec_reset(Mdec* mdec);
 
 // Advances an in-progress decode by `cycles`, producing macroblocks as the
 // per-macroblock budget allows. `mdec_next_event_cycles` reports the cycles
-// until the next macroblock can start, or 0xFFFFFFFFu when idle or blocked on
-// input.
+// until the next macroblock can start, or 0xFFFFFFFFu when idle.
 void mdec_step(Mdec* mdec, u32 cycles);
 u32 mdec_next_event_cycles(Mdec const* mdec);
 

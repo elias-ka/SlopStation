@@ -5,7 +5,7 @@
 
 // Sound Processing Unit. ps1_docs/spu/soundprocessingunitspu.md
 //
-// Register map (halfword offsets from SPU_BASE):
+// Register map (byte offsets from SPU_BASE):
 //   000h + 10h*N  VOLL VOLR PITCH SSA ADSR1 ADSR2 ENVX LSAX
 //   180h          MVOLL MVOLR EVOLL EVOLR
 //   188h          KON0 KON1 KOF0 KOF1
@@ -20,7 +20,7 @@
 //   1AEh          SPUSTAT
 //   1B0h          AVOLL AVOLR BVOLL BVOLR (stored only; CD/PIO input)
 //   1B8h          MVOLXL MVOLXR
-//   1E00h + 4*N   VOLXL VOLXR (current voice volume)
+//   200h + 4*N    VOLXL VOLXR (current voice volume)
 //
 // Timing: the CPU clock is 33,868,800 Hz and the sample rate is 44,100 Hz, so
 // one stereo frame is produced per 768 CPU cycles. The SPU advances from the
@@ -37,7 +37,8 @@
 //     two-sample grid, and the four silent samples after key-on are skipped.
 //   - The noise generator clocks at the documented average rate for a given
 //     shift and step rather than at the exact eighth-of-period positions.
-// `openspec/changes/spu-core/design.md` records the reasoning for each.
+// `openspec/changes/archive/2026-11-19-spu-core/design.md` records the
+// reasoning for each.
 
 // Decoded nibble base value for each block shift, ps1_docs/cdr/cdromformat.md,
 // Sample Data (BRR/SPU-ADPCM): ((s16)(nibble << 12)) >> shift. Shared with the
@@ -139,7 +140,6 @@ enum : u32 {
   SPU_STAT_TRANSFER_REQUEST = 1u << 7,
   SPU_STAT_DMA_READ = 1u << 8,
   SPU_STAT_DMA_WRITE = 1u << 9,
-  SPU_STAT_DMA_READ_REQUEST = 1u << 9,
   SPU_STAT_BUSY = 1u << 10,
 };
 
@@ -170,8 +170,6 @@ struct SpuSweep {
 
 struct SpuVoice {
   // Register images, kept so a read returns what software wrote.
-  u16 vol_left_reg;
-  u16 vol_right_reg;
   u16 pitch_reg;
   u16 start_address; // SSA, in 8-byte units
   // ADSR1/ADSR2 segment fields. ps1_docs/spu/soundprocessingunitspu.md
@@ -235,7 +233,6 @@ struct SpuVoice {
 struct SpuVoiceHot {
   s32 env_base_step;
   u32 env_base_inc;
-  bool sweep_active;
 };
 
 using SpuAudioFn = void (*)(void* ctx, s16 const* frames, u32 frame_count);

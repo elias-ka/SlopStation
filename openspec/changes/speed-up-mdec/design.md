@@ -70,7 +70,8 @@ Make `rl_decode_block` cheaper without altering semantics:
 - replace repeated `half_at` shifts/bounds and per-iteration branches with
   cursor-local arithmetic while preserving `0xFE00` padding skip, `q_scale == 0`
   value rules, `sign10`, clamp `[-0x400, 0x3FF]`, block end when `k > 63`, and
-  partial-stream `Blocked`/`Finished` returns;
+  partial-stream `Finished` returns when a stream ends in trailing padding or
+  mid-macroblock;
 - replace the `/8` rounding division with the compiler-proven equivalent
   truncation sequence (or retain `/8` if the compiler already emits optimal
   code) and branchless clamp where exact.
@@ -79,9 +80,9 @@ Make `rl_decode_block` cheaper without altering semantics:
 
 No new persistent allocation is needed; existing `blocks[6][64]` and
 `pixels[6][64]` stack arrays remain bounded per macroblock. `Mdec` input/output
-buffers and `decode_cycles`/`drain_waiting` state remain unchanged. SIMD paths
-must preserve the same macroblock completion point so `MDEC_MB_CYCLES`
-incremental timing and `mdec_status`/DMA waiting behavior do not change.
+buffers and `decode_cycles` state remain unchanged. SIMD paths must preserve the
+same macroblock completion point so `MDEC_MB_CYCLES` incremental timing and
+`mdec_status`/DMA waiting behavior do not change.
 
 ## Risks / Trade-offs
 

@@ -12,11 +12,9 @@
 
 namespace parse_detail {
 
+// Callers validate `out` and the non-empty text before calling.
 template <typename T>
 [[nodiscard]] inline bool parse_decimal(Str text, T* out) {
-  if (!out || text.len <= 0) {
-    return false;
-  }
   T value = 0;
   char const* first = text.data;
   char const* last = text.data + text.len;
@@ -31,10 +29,7 @@ template <typename T>
 } // namespace parse_detail
 
 [[nodiscard]] inline bool parse_u64(Str text, u64* out) {
-  if (!out || text.len <= 0) {
-    return false;
-  }
-  if (text.data[0] == '+' || text.data[0] == '-') {
+  if (!out || text.len <= 0 || text.data[0] == '+' || text.data[0] == '-') {
     return false;
   }
   return parse_detail::parse_decimal(text, out);

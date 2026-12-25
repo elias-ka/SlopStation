@@ -100,6 +100,9 @@ struct RunnerArgParser {
 // or failed backends. Returns true for JitMode::Off and on success.
 [[nodiscard]] bool runner_enable_jit(Machine* machine, JitMode jit);
 
+// Reads and validates the 512 KiB BIOS image for runners that boot the BIOS.
+[[nodiscard]] bool runner_read_bios(Arena* arena, char const* path, Str* out);
+
 // Runs the scheduled machine for up to `budget` cycles, acknowledging watch
 // points between slices.
 void runner_run_machine_budget(Machine* machine, u32 budget);

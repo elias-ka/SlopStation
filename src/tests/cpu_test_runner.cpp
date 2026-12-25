@@ -87,13 +87,7 @@ int main(int argc, char** argv) {
   DEFER({ arena_destroy(persistent); });
 
   Str bios_data;
-  if (!file_read(persistent, str_from_cstr(options.bios), &bios_data)) {
-    std::println(stderr, "could not read BIOS: {}", options.bios);
-    return 1;
-  }
-  if (bios_data.len != (iz)BUS_BIOS_SIZE) {
-    std::println(stderr, "invalid BIOS size: expected {}, got {}",
-                 (iz)BUS_BIOS_SIZE, bios_data.len);
+  if (!runner_read_bios(persistent, options.bios, &bios_data)) {
     return 1;
   }
 

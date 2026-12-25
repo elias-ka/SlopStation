@@ -145,6 +145,19 @@ bool runner_parse_budget(Str text, u32* budget) {
   return true;
 }
 
+bool runner_read_bios(Arena* arena, char const* path, Str* out) {
+  if (!file_read(arena, str_from_cstr(path), out)) {
+    std::println(stderr, "could not read BIOS: {}", path);
+    return false;
+  }
+  if (out->len != (iz)BUS_BIOS_SIZE) {
+    std::println(stderr, "invalid BIOS size: expected {}, got {}",
+                 (iz)BUS_BIOS_SIZE, out->len);
+    return false;
+  }
+  return true;
+}
+
 void runner_run_machine_budget(Machine* machine, u32 budget) {
   u64 start = machine->cpu.cycles_total;
   while (machine->cpu.cycles_total - start < budget) {

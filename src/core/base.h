@@ -24,7 +24,6 @@ using s16 = std::int16_t;
 using s32 = std::int32_t;
 using s64 = std::int64_t;
 
-using b32 = std::int32_t;
 using f32 = float;
 using f64 = double;
 
@@ -380,8 +379,6 @@ constexpr Str str_cut_head(Str s, iz n) {
 }
 
 constexpr Str str_take_tail(Str s, iz n) { return str_cut_head(s, s.len - n); }
-
-constexpr Str str_cut_tail(Str s, iz n) { return str_take_head(s, s.len - n); }
 
 constexpr bool str_is_empty(Str s) { return s.len == 0; }
 

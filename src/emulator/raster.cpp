@@ -709,20 +709,6 @@ static inline s32 edge_function(RasterVertexEx const& a,
   return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
 }
 
-static s32 gradient_x(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
-                      ExactDiv const& div) {
-  s64 num =
-      (s64)(a0 - a2) * (v[1].y - v[2].y) - (s64)(a1 - a2) * (v[0].y - v[2].y);
-  return (s32)exact_div_trunc(div, num * COLOR_ONE);
-}
-
-static s32 gradient_y(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
-                      ExactDiv const& div) {
-  s64 num =
-      (s64)(a1 - a2) * (v[0].x - v[2].x) - (s64)(a0 - a2) * (v[1].x - v[2].x);
-  return (s32)exact_div_trunc(div, num * COLOR_ONE);
-}
-
 // 16.16 texture-coordinate gradient per pixel. Narrowing to 16.16 before the
 // division keeps the per-pixel truncation below 1/65536 texel, so the sampled
 // texel cannot drift across a long span.
@@ -735,6 +721,18 @@ static s64 plane_numerator_x(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v) {
 static s64 plane_numerator_y(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v) {
   return (s64)(a1 - a2) * (v[0].x - v[2].x) -
          (s64)(a0 - a2) * (v[1].x - v[2].x);
+}
+
+static s32 gradient_x(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
+                      ExactDiv const& div) {
+  s64 const num = plane_numerator_x(a0, a1, a2, v);
+  return (s32)exact_div_trunc(div, num * COLOR_ONE);
+}
+
+static s32 gradient_y(s32 a0, s32 a1, s32 a2, RasterVertexEx const* v,
+                      ExactDiv const& div) {
+  s64 const num = plane_numerator_y(a0, a1, a2, v);
+  return (s32)exact_div_trunc(div, num * COLOR_ONE);
 }
 
 static s64 texture_gradient(s64 num, ExactDiv const& div) {

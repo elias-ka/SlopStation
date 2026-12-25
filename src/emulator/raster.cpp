@@ -433,16 +433,34 @@ static inline void load_clut16(TextureInfo const& tex, u16* clut) {
   }
 }
 
+// Returns the palette index for one wrapped/windowed 4bpp or 8bpp texel,
+// optionally reporting the halfword VRAM address read for destination-feedback
+// detection in the vectorized palette span walkers.
+template <u32 Depth, bool Window>
+static inline u32 sample_index_at(TextureInfo const& tex, s32 u, s32 v,
+                                  u32* read_addr) {
+  s32 x = u & 0xFF;
+  s32 y = v & 0xFF;
+  apply_texture_window<Window>(tex, &x, &y);
+  s32 const ty = texture_row_y(tex, y);
+  s32 const byte_off = Depth == 0 ? texture_byte_offset(tex, x >> 1)
+                                  : texture_byte_offset(tex, x);
+  if (read_addr != nullptr) {
+    *read_addr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
+  }
+  u8 const byte = texture_byte_row_at(tex, ty)[byte_off];
+  if constexpr (Depth == 0) {
+    return (x & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xFu);
+  } else {
+    return (u32)byte;
+  }
+}
+
 // Palette-backed sampling skips the CLUT lookup: these return the palette
 // index only. The wrapping and window rules match the texel samplers below.
 template <bool Window>
 static inline u32 sample_index_4bpp(TextureInfo const& tex, s32 u, s32 v) {
-  u &= 0xFF;
-  v &= 0xFF;
-  apply_texture_window<Window>(tex, &u, &v);
-  u8 const* row = texture_byte_row(tex, v);
-  u8 byte = row[texture_byte_offset(tex, u >> 1)];
-  return (u & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xFu);
+  return sample_index_at<0, Window>(tex, u, v, nullptr);
 }
 
 template <bool Window>
@@ -453,11 +471,7 @@ static inline u16 sample_texel_4bpp_cached(TextureInfo const& tex,
 
 template <bool Window>
 static inline u32 sample_index_8bpp(TextureInfo const& tex, s32 u, s32 v) {
-  s32 x = u & 0xFF;
-  s32 y = v & 0xFF;
-  apply_texture_window<Window>(tex, &x, &y);
-  u8 const* row = texture_byte_row(tex, y);
-  return (u32)row[texture_byte_offset(tex, x)];
+  return sample_index_at<1, Window>(tex, u, v, nullptr);
 }
 
 // Palette-index sampling paired with the halfword VRAM address read, for
@@ -465,24 +479,7 @@ static inline u32 sample_index_8bpp(TextureInfo const& tex, s32 u, s32 v) {
 template <u32 Depth, bool Window>
 static inline u32 sample_index_with_addr(TextureInfo const& tex, s32 u, s32 v,
                                          u32* read_addr) {
-  s32 x = u & 0xFF;
-  s32 y = v & 0xFF;
-  apply_texture_window<Window>(tex, &x, &y);
-  s32 ty = texture_row_y(tex, y);
-  u8 const* row = texture_byte_row_at(tex, ty);
-  s32 byte_off;
-  if constexpr (Depth == 0) {
-    byte_off = texture_byte_offset(tex, x >> 1);
-  } else {
-    byte_off = texture_byte_offset(tex, x);
-  }
-  *read_addr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
-  u8 byte = row[byte_off];
-  if constexpr (Depth == 0) {
-    return (x & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xFu);
-  } else {
-    return (u32)byte;
-  }
+  return sample_index_at<Depth, Window>(tex, u, v, read_addr);
 }
 
 // Like the texel samplers, but also reports the VRAM halfword addresses read
@@ -492,37 +489,28 @@ template <u32 Depth, bool Window>
 static inline u16
 sample_texel_with_addr(TextureInfo const& tex, u16 const* clut, s32 u, s32 v,
                        u32* read_tex_addr, u32* read_clut_addr) {
-  u &= 0xFF;
-  v &= 0xFF;
-  apply_texture_window<Window>(tex, &u, &v);
-  u32 taddr;
   u32 caddr = 0xFFFFFFFFu;
   u16 texel;
-  if constexpr (Depth == 0) {
-    s32 ty = texture_row_y(tex, v);
-    u8 const* row = texture_byte_row_at(tex, ty);
-    s32 byte_off = texture_byte_offset(tex, u >> 1);
-    taddr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
-    u8 byte = row[byte_off];
-    u32 index = (u & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xF);
-    texel = clut[index];
-  } else if constexpr (Depth == 1) {
-    s32 ty = texture_row_y(tex, v);
-    u8 const* row = texture_byte_row_at(tex, ty);
-    s32 byte_off = texture_byte_offset(tex, u);
-    taddr = (u32)((iz)ty * RASTER_WIDTH + (byte_off >> 1));
-    u32 index = (u32)row[byte_off];
-    s32 cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
-    s32 cy = tex.clut_y & (RASTER_HEIGHT - 1);
-    caddr = (u32)((iz)cy * RASTER_WIDTH + cx);
-    texel = tex.vram[caddr];
+  if constexpr (Depth == 2) {
+    s32 x = u & 0xFF;
+    s32 y = v & 0xFF;
+    apply_texture_window<Window>(tex, &x, &y);
+    s32 const ty = texture_row_y(tex, y);
+    s32 const tx = (tex.page_x + x) & (RASTER_WIDTH - 1);
+    *read_tex_addr = (u32)((iz)ty * RASTER_WIDTH + tx);
+    texel = tex.vram[*read_tex_addr];
   } else {
-    s32 ty = texture_row_y(tex, v);
-    s32 tx = (tex.page_x + u) & (RASTER_WIDTH - 1);
-    taddr = (u32)((iz)ty * RASTER_WIDTH + tx);
-    texel = tex.vram[taddr];
+    u32 const index =
+        sample_index_at<Depth, Window>(tex, u, v, read_tex_addr);
+    if constexpr (Depth == 0) {
+      texel = clut[index];
+    } else {
+      s32 const cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
+      s32 const cy = tex.clut_y & (RASTER_HEIGHT - 1);
+      caddr = (u32)((iz)cy * RASTER_WIDTH + cx);
+      texel = tex.vram[caddr];
+    }
   }
-  *read_tex_addr = taddr;
   *read_clut_addr = caddr;
   return texel;
 }
@@ -626,25 +614,17 @@ static void build_flat_palette(TextureInfo const& tex, bool raw, u32 cr, u32 cg,
 
 template <u32 Depth, bool Window>
 static inline u16 sample_texel_depth(TextureInfo const& tex, s32 u, s32 v) {
-  u &= 0xFF;
-  v &= 0xFF;
-  apply_texture_window<Window>(tex, &u, &v);
-
-  if constexpr (Depth == 0) {
-    u8 const* row = texture_byte_row(tex, v);
-    u8 byte = row[texture_byte_offset(tex, u >> 1)];
-    u32 index = (u & 1) ? (u32)(byte >> 4) : (u32)(byte & 0xF);
-    s32 cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
-    return clut_row(tex)[cx];
-  } else if constexpr (Depth == 1) {
-    u8 const* row = texture_byte_row(tex, v);
-    u32 index = row[texture_byte_offset(tex, u)];
-    s32 cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
-    return clut_row(tex)[cx];
-  } else {
-    s32 ty = texture_row_y(tex, v);
-    s32 tx = (tex.page_x + u) & (RASTER_WIDTH - 1);
+  if constexpr (Depth == 2) {
+    s32 x = u & 0xFF;
+    s32 y = v & 0xFF;
+    apply_texture_window<Window>(tex, &x, &y);
+    s32 const ty = texture_row_y(tex, y);
+    s32 const tx = (tex.page_x + x) & (RASTER_WIDTH - 1);
     return tex.vram[(iz)ty * RASTER_WIDTH + tx];
+  } else {
+    u32 const index = sample_index_at<Depth, Window>(tex, u, v, nullptr);
+    s32 const cx = (tex.clut_x + (s32)index) & (RASTER_WIDTH - 1);
+    return clut_row(tex)[cx];
   }
 }
 

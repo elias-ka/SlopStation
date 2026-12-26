@@ -207,8 +207,8 @@ target_include_directories(slopstation_testing PUBLIC
 target_link_libraries(slopstation_testing PUBLIC slopstation_core)
 slopstation_set_compile_options(slopstation_testing)
 
-# Developer check, not part of the default build: regenerate the debug state
-# schema into a temporary file and compare it with the committed output.
+# Developer check, not part of the default build: generate the debug state
+# schema in memory and compare it with the committed output.
 find_program(SLOPSTATION_DEBUG_PYTHON NAMES python python3)
 find_program(SLOPSTATION_DEBUG_CLANGXX NAMES clang++)
 if(SLOPSTATION_DEBUG_PYTHON AND SLOPSTATION_DEBUG_CLANGXX)

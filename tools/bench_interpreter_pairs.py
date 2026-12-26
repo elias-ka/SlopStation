@@ -23,11 +23,7 @@ RATE_RE = re.compile(r"^\s*scheduled:\s+[0-9.]+\s+s\s+(\d+)\s+cycles/s", re.MULT
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    add_common_arguments(
-        parser,
-        pairs_help="counted baseline/candidate pairs (default: 5)",
-        warmup_help="uncounted warmup pairs (default: 1)",
-    )
+    add_common_arguments(parser)
     parser.add_argument(
         "--cycles",
         type=int,
@@ -82,8 +78,6 @@ def main() -> int:
         )
 
     def on_pair(index: int, baseline: int, candidate: int) -> None:
-        # Alternate the order inside each pair so a slow upward or downward
-        # host drift does not land on one side of the comparison.
         print(
             f"pair {index + 1}: baseline {baseline:,}, candidate {candidate:,} cycles/s "
             f"({candidate / baseline:.3f}x)"

@@ -24,7 +24,7 @@
       "name": "x64-windows",
       "inherits": "_root-config",
       "displayName": "Windows x64 Release",
-      "description": "Release optimization flags live on the targets in src/CMakeLists.txt (slopstation_set_compile_options), not here or in the cache. A build tree whose cached compiler or linker paths point at a removed toolset must have CMakeCache.txt deleted instead.",
+      "description": "Windows x64 release build",
       "architecture": {
         "value": "x64",
         "strategy": "external"

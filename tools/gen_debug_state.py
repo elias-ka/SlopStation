@@ -93,7 +93,6 @@ EXCLUDE_TYPES = {
     "SpuAudioFn": "host callback",
     "SpuQueuedFn": "host callback",
     "Str": "host string view",
-    "FILE": "file handle",
 }
 
 # A machine field that is itself a subsystem gets a child view instead of being
@@ -289,7 +288,7 @@ def parse_type(qual_type: str) -> dict:
         name = name + rest[: end + 1]
         rest = rest[end + 1 :].strip()
     dims = [int(value) for value in ARRAY_RE.findall(rest)]
-    if rest.strip() and not re.fullmatch(r"(\s*\[\d+\])+\s*", rest):
+    if rest and not re.fullmatch(r"(\s*\[\d+\])+\s*", rest):
         return {"kind": "unknown", "base": base, "dims": []}
     return {"kind": "value", "base": name, "dims": dims}
 
@@ -339,17 +338,16 @@ def field_initializer(type_name: str, field: dict) -> str:
             f"DebugSubsystem::{child}}},"
         )
 
-    if info["kind"] in {"pointer", "function"}:
-        base = info["base"]
+    base = info["base"]
+    if info["kind"] in {"pointer", "function"} or base in EXCLUDE_TYPES:
         if info["kind"] == "function":
-            value_type = "Function"
-            reason = "host callback"
+            value_type, reason = "Function", "host callback"
         elif base == "FILE":
-            value_type = "File"
-            reason = "file handle"
+            value_type, reason = "File", "file handle"
+        elif info["kind"] == "pointer":
+            value_type, reason = "Pointer", "host pointer"
         else:
-            value_type = "Pointer"
-            reason = "host pointer"
+            value_type, reason = "Struct", EXCLUDE_TYPES[base]
         return (
             f'    {{"{name}", DebugValueType::{value_type}, DebugFieldKind::Excluded, '
             f'DebugFieldCategory::Excluded, DebugDecoder::None, "{reason}", {offset}, '
@@ -357,18 +355,10 @@ def field_initializer(type_name: str, field: dict) -> str:
             f"DebugSubsystem::Count}},"
         )
 
-    base = info["base"]
-    if base in EXCLUDE_TYPES:
-        return (
-            f'    {{"{name}", DebugValueType::Struct, DebugFieldKind::Excluded, '
-            f"DebugFieldCategory::Excluded, DebugDecoder::None, "
-            f'"{EXCLUDE_TYPES[base]}", {offset}, '
-            f"sizeof((({type_name} *)0)->{name}), 1, 0, {{0, 0}}, nullptr, "
-            f"DebugSubsystem::Count}},"
-        )
-
     dims = info["dims"]
     rank = len(dims)
+    d0 = dims[0] if rank > 0 else 0
+    d1 = dims[1] if rank > 1 else 1
 
     if base in TYPES or base in TEMPLATE_TYPES:
         struct_base = canonical_type(base)
@@ -380,8 +370,6 @@ def field_initializer(type_name: str, field: dict) -> str:
                 f"sizeof((({type_name} *)0)->{name}), 1, 0, {{0, 0}}, "
                 f"&debug_struct_{struct_base}, DebugSubsystem::Count}},"
             )
-        d0 = dims[0]
-        d1 = dims[1] if rank > 1 else 1
         return (
             f'    {{"{name}", DebugValueType::Struct, DebugFieldKind::ArrayOfStruct, '
             f"DebugFieldCategory::{category(type_name, name)}, "
@@ -403,8 +391,6 @@ def field_initializer(type_name: str, field: dict) -> str:
             f"DebugSubsystem::Count}},"
         )
 
-    d0 = dims[0]
-    d1 = dims[1] if rank > 1 else 1
     return (
         f'    {{"{name}", DebugValueType::{value_type}, DebugFieldKind::Array, '
         f"DebugFieldCategory::{cat}, DebugDecoder::{dec}, nullptr, {offset}, "
@@ -474,35 +460,37 @@ def collect_fields(record: dict) -> list[dict]:
     return fields
 
 
+def ast_dump(clang: str, shim: Path, filter_name: str) -> list[dict]:
+    command = [
+        clang,
+        "-std=c++23",
+        "-I",
+        str(CORE),
+        "-I",
+        str(EMULATOR),
+        "-I",
+        str(PLATFORM),
+        "-Xclang",
+        "-ast-dump=json",
+        "-Xclang",
+        f"-ast-dump-filter={filter_name}",
+        "-fsyntax-only",
+        str(shim),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"clang failed for {filter_name}:\n{result.stderr[:2000]}")
+    return parse_concat(result.stdout)
+
+
 def generate(clang: str) -> str:
     with tempfile.TemporaryDirectory(prefix="slopstation-debug-state-") as temp_dir:
         shim = Path(temp_dir) / "shim.cpp"
         shim.write_text(SHIM, encoding="utf-8", newline="\n")
         records: dict[str, dict] = {}
         for type_name in TYPES:
-            command = [
-                clang,
-                "-std=c++23",
-                "-I",
-                str(CORE),
-                "-I",
-                str(EMULATOR),
-                "-I",
-                str(PLATFORM),
-                "-Xclang",
-                "-ast-dump=json",
-                "-Xclang",
-                f"-ast-dump-filter={type_name}",
-                "-fsyntax-only",
-                str(shim),
-            ]
-            result = subprocess.run(command, capture_output=True, text=True)
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"clang failed for {type_name}:\n{result.stderr[:2000]}"
-                )
             record = None
-            for obj in parse_concat(result.stdout):
+            for obj in ast_dump(clang, shim, type_name):
                 if (
                     obj.get("kind") == "CXXRecordDecl"
                     and obj.get("name") == type_name
@@ -516,27 +504,6 @@ def generate(clang: str) -> str:
             records[type_name] = {"record": record, "fields": fields}
 
         for entry in TEMPLATE_TYPES.values():
-            command = [
-                clang,
-                "-std=c++23",
-                "-I",
-                str(CORE),
-                "-I",
-                str(EMULATOR),
-                "-I",
-                str(PLATFORM),
-                "-Xclang",
-                "-ast-dump=json",
-                "-Xclang",
-                f"-ast-dump-filter={entry['filter']}",
-                "-fsyntax-only",
-                str(shim),
-            ]
-            result = subprocess.run(command, capture_output=True, text=True)
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"clang failed for {entry['alias']}:\n{result.stderr[:2000]}"
-                )
             specializations: list[dict] = []
 
             def collect_specializations(node: dict | list) -> None:
@@ -553,7 +520,7 @@ def generate(clang: str) -> str:
                     for child in node.get("inner", []):
                         collect_specializations(child)
 
-            for obj in parse_concat(result.stdout):
+            for obj in ast_dump(clang, shim, entry["filter"]):
                 collect_specializations(obj)
             if len(specializations) != 1:
                 raise RuntimeError(
@@ -591,19 +558,12 @@ def generate(clang: str) -> str:
             for field in fields:
                 body.append(field_initializer(type_name, field))
         body.append("};")
-        home = SUBSYSTEMS.get(type_name, None)
-        if home is None:
-            body.append(
-                f"static DebugStructDesc const debug_struct_{type_name} = {{"
-                f'"{type_name}", DebugSubsystem::Count, debug_fields_{type_name}, '
-                f"(u32)countof(debug_fields_{type_name}), sizeof({type_name})}};"
-            )
-        else:
-            body.append(
-                f"static DebugStructDesc const debug_struct_{type_name} = {{"
-                f'"{type_name}", DebugSubsystem::{home}, debug_fields_{type_name}, '
-                f"(u32)countof(debug_fields_{type_name}), sizeof({type_name})}};"
-            )
+        home = SUBSYSTEMS.get(type_name, "Count")
+        body.append(
+            f"static DebugStructDesc const debug_struct_{type_name} = {{"
+            f'"{type_name}", DebugSubsystem::{home}, debug_fields_{type_name}, '
+            f"(u32)countof(debug_fields_{type_name}), sizeof({type_name})}};"
+        )
 
     body.append("")
     body.append("static DebugStructDesc const *const debug_all_structs[] = {")
@@ -635,7 +595,7 @@ def main() -> int:
 
     try:
         generated = generate(args.clang)
-    except Exception as error:  # noqa: BLE001 - developer tool reports the cause
+    except Exception as error:
         print(f"gen_debug_state: {error}", file=sys.stderr)
         return 1
 

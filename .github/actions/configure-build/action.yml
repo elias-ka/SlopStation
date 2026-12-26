@@ -81,19 +81,14 @@ runs:
     - name: Configure
       shell: bash
       run: |
+        version_arg=()
         if [[ -n "${{ inputs.version }}" ]]; then
-          cmake --preset "${{ inputs.configure-preset }}" \
-            -DSLOPSTATION_VERSION="${{ inputs.version }}" \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --version
-          clang++ --version 2>/dev/null | head -n 1 || true
-          clang --version 2>/dev/null | head -n 1 || true
-        else
-          cmake --preset "${{ inputs.configure-preset }}" \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          version_arg=(-DSLOPSTATION_VERSION="${{ inputs.version }}")
         fi
+        cmake --preset "${{ inputs.configure-preset }}" \
+          "${version_arg[@]}" \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
     - name: Build
       shell: bash

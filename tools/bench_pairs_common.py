@@ -15,16 +15,15 @@ Hook = Callable[[int, T, T], None]
 SUBPROCESS_TIMEOUT_SEC = 600
 
 
-def add_common_arguments(
-    parser: argparse.ArgumentParser,
-    *,
-    pairs_help: str = "counted alternating pairs (default: 5)",
-    warmup_help: str = "uncounted warmup pairs (default: 1)",
-) -> None:
+def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
-    parser.add_argument("--pairs", type=int, default=5, help=pairs_help)
-    parser.add_argument("--warmup", type=int, default=1, help=warmup_help)
+    parser.add_argument(
+        "--pairs", type=int, default=5, help="counted alternating pairs (default: 5)"
+    )
+    parser.add_argument(
+        "--warmup", type=int, default=1, help="uncounted warmup pairs (default: 1)"
+    )
 
 
 def run_binary(binary: Path, command: list[str]) -> str:

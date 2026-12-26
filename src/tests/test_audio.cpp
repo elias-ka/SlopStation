@@ -269,6 +269,13 @@ static bool spu_diff_state_equal(Spu const* a, Spu const* b) {
          a->pending_mask == b->pending_mask && a->sweep_mask == b->sweep_mask;
 }
 
+static void spu_advance_frames_scalar(Spu* spu, u32 frames) {
+  for (u32 i = 0; i < frames; i++) {
+    spu_step(spu, SPU_SAMPLE_CYCLES);
+  }
+  spu_flush(spu);
+}
+
 void test_spu_block_differential() {
   Arena* arena = arena_create(8 << 20);
   SpuDiffCapture cap_fast{};
@@ -370,7 +377,7 @@ void test_spu_block_differential() {
 
     u32 frames = 61u + trial * 37u;
     spu_advance_frames(&fast, frames);
-    spu_test_advance_frames_reference(&ref, frames);
+    spu_advance_frames_scalar(&ref, frames);
     check(cap_fast.frames == cap_ref.frames,
           "spu block frame count matches scalar");
     check(memcmp(cap_fast.samples, cap_ref.samples,

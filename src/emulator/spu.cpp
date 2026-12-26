@@ -1125,14 +1125,6 @@ void spu_advance_frames(Spu* spu, u32 frames) {
   spu_flush(spu);
 }
 
-void spu_test_advance_frames_reference(Spu* spu, u32 frames) {
-  DCHECK(spu);
-  for (u32 i = 0; i < frames; i++) {
-    spu_sample_tick(spu);
-  }
-  spu_flush(spu);
-}
-
 u32 spu_next_sample_cycles(Spu const* spu) {
   DCHECK(spu);
   u32 remainder = spu->cycle_accum % SPU_SAMPLE_CYCLES;

@@ -311,9 +311,6 @@ void spu_step(Spu* spu, u32 cycles);
 // the host-clock equivalent of advancing by `frames * SPU_SAMPLE_CYCLES`.
 void spu_advance_frames(Spu* spu, u32 frames);
 
-// Differential-test hook: advances by scalar per-sample ticks and flushes.
-void spu_test_advance_frames_reference(Spu* spu, u32 frames);
-
 // CPU cycles until the next sample boundary.
 u32 spu_next_sample_cycles(Spu const* spu);
 

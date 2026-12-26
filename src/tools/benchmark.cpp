@@ -940,11 +940,12 @@ static bool run_transfers() {
   constexpr u32 READ_TRIALS = 15;
   constexpr u32 COPY_PIXELS = 512 * 256;
 
-  auto start_upload = [](Gpu* g) {
+  auto upload_command = [](Gpu* g, u32 xy, u32 wh) {
     gpu_write(g, 0, 0xA0000000u, 4);
-    gpu_write(g, 0, 0, 4);
-    gpu_write(g, 0, 0, 4);
+    gpu_write(g, 0, xy, 4);
+    gpu_write(g, 0, wh, 4);
   };
+  auto start_upload = [&](Gpu* g) { upload_command(g, 0, 0); };
   auto fill_rect = [](Gpu* g, u32 x, u32 y, u32 w, u32 h) {
     gpu_write(g, 0, 0x0200001Fu, 4);
     gpu_write(g, 0, (y << 16) | x, 4);
@@ -1057,10 +1058,8 @@ static bool run_transfers() {
   // at the start of the next row, so it is held until the following word.
   // The first check exercises the hold-and-flush path; the second ends the
   // transfer with GP1(01) and checks that the held halfword stays unwritten.
-  auto upload_rect = [](Gpu* g, u32 x, u32 y, u32 w, u32 h) {
-    gpu_write(g, 0, 0xA0000000u, 4);
-    gpu_write(g, 0, (y << 16) | x, 4);
-    gpu_write(g, 0, (h << 16) | w, 4);
+  auto upload_rect = [&](Gpu* g, u32 x, u32 y, u32 w, u32 h) {
+    upload_command(g, (y << 16) | x, (h << 16) | w);
   };
   auto check_straddle = [](Gpu* g) {
     u16 const* row0 = g->vram + (iz)16 * GPU_VRAM_WIDTH + 16;
@@ -1649,21 +1648,20 @@ struct SpuBenchCd {
   u32 index;
 };
 
-static void spu_bench_cd_frame(void* ctx, s16* left, s16* right) {
-  SpuBenchCd* cd = (SpuBenchCd*)ctx;
+static void spu_bench_cd_noise(SpuBenchCd* cd, s16* left, s16* right) {
   u32 n = cd->index++;
   *left = spu_bench_noise(n, SPU_BENCH_CD_LEFT_MULT, SPU_BENCH_CD_LEFT_INC);
   *right = spu_bench_noise(n, SPU_BENCH_CD_RIGHT_MULT, SPU_BENCH_CD_RIGHT_INC);
 }
 
+static void spu_bench_cd_frame(void* ctx, s16* left, s16* right) {
+  spu_bench_cd_noise((SpuBenchCd*)ctx, left, right);
+}
+
 static void spu_bench_cd_block(void* ctx, s16* interleaved, u32 frames) {
   SpuBenchCd* cd = (SpuBenchCd*)ctx;
   for (u32 i = 0; i < frames; i++) {
-    u32 n = cd->index++;
-    interleaved[i * 2] =
-        spu_bench_noise(n, SPU_BENCH_CD_LEFT_MULT, SPU_BENCH_CD_LEFT_INC);
-    interleaved[i * 2 + 1] =
-        spu_bench_noise(n, SPU_BENCH_CD_RIGHT_MULT, SPU_BENCH_CD_RIGHT_INC);
+    spu_bench_cd_noise(cd, interleaved + i * 2, interleaved + i * 2 + 1);
   }
 }
 

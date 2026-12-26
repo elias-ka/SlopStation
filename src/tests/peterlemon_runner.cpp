@@ -1,3 +1,4 @@
+#include "color.h"
 #include "gpu.h"
 #include "jit_mode.h"
 #include "machine.h"
@@ -41,6 +42,39 @@ static bool parse_manifest(Str data, PeterManifest* manifest) {
       });
 }
 
+enum class PeterResult : u8 {
+  Unknown,
+  Pass,
+  Fail,
+};
+
+static PeterResult scan_peterlemon(Gpu const* gpu) {
+  // PeterLemon's CPUTest template draws PASS/FAIL at x=280, below the header.
+  constexpr u32 RESULT_X = 280;
+  constexpr u32 RESULT_WIDTH = 40;
+  constexpr u32 RESULT_TOP = 16;
+  bool saw_green = false;
+
+  for (u32 y = RESULT_TOP; y < GPU_VRAM_HEIGHT; y++) {
+    for (u32 x = RESULT_X; x < RESULT_X + RESULT_WIDTH; x++) {
+      u16 pixel = gpu->vram[(iz)y * GPU_VRAM_WIDTH + x];
+      u32 red = color15_red(pixel);
+      u32 green = color15_green(pixel);
+      if (red != 0 && green == 0) {
+        return PeterResult::Fail;
+      }
+      if (green != 0 && red == 0) {
+        saw_green = true;
+      }
+    }
+  }
+
+  if (saw_green) {
+    return PeterResult::Pass;
+  }
+  return PeterResult::Unknown;
+}
+
 static bool run_entry(Str base, PeterEntry const& entry, Machine* machine,
                       u32 budget) {
   machine_reset(machine);
@@ -60,12 +94,12 @@ static bool run_entry(Str base, PeterEntry const& entry, Machine* machine,
 
   runner_run_machine_budget(machine, budget);
 
-  GpuResult result = gpu_scan_peterlemon(&machine->gpu);
-  if (result == GpuResult::Pass) {
+  PeterResult result = scan_peterlemon(&machine->gpu);
+  if (result == PeterResult::Pass) {
     std::println("[{}] PASS", entry.name);
     return true;
   }
-  if (result == GpuResult::Fail) {
+  if (result == PeterResult::Fail) {
     std::println("[{}] FAIL", entry.name);
     return false;
   }

@@ -30,12 +30,6 @@ inline constexpr u32 GPU_PAL_INTERLACED_SHORT_LINES = 312;
 // CPU clock shared by NTSC and PAL consoles. ps1_docs/gpu/timings.md
 inline constexpr u64 GPU_CPU_CLOCK_HZ = 33'868'800;
 
-enum class GpuResult : u8 {
-  Unknown,
-  Pass,
-  Fail,
-};
-
 // Host-side work counters for the GPU device path. They are plain adds on the
 // command and transfer boundaries, not per-pixel work, so they can stay enabled
 // on normal runs. The renderer change uses the same counters for its backend.
@@ -266,7 +260,6 @@ u32 gpu_next_scanline_cycles(Gpu const* gpu);
 // field wrap, or the next scanline when `need_hblank` is true because a timer
 // consumes hblank events.
 u32 gpu_next_deadline_cycles(Gpu const* gpu, bool need_hblank);
-GpuResult gpu_scan_peterlemon(Gpu* gpu);
 
 // Derives the visible rectangle from GP1(03), GP1(05)..GP1(08).
 GpuDisplayArea gpu_display_area(Gpu const* gpu);

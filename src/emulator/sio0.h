@@ -31,12 +31,8 @@ union Sio0ControlBits {
   u16 value;
   BitField<0, 1, u16> tx_enable;
   BitField<1, 1, u16> chip_select;
-  BitField<2, 1, u16> rx_enable;
   BitField<4, 1, u16> ack;
   BitField<6, 1, u16> reset;
-  BitField<10, 1, u16> tx_irq_enable;
-  BitField<11, 1, u16> rx_irq_enable;
-  BitField<12, 1, u16> ack_irq_enable;
   BitField<13, 1, u16> port_select;
 };
 

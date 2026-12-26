@@ -27,8 +27,7 @@ struct MemoryCard {
   bool ack; // device requests another byte after the current one
 };
 
-// Writes the canonical empty-card directory: header, 15 free frames,
-// broken-sector list, unused frames, and the write-test frame.
+// Formats the card image as a canonical empty card.
 void memory_card_format(u8* data);
 
 // Clears packet state only; the image and flag survive a machine reset.

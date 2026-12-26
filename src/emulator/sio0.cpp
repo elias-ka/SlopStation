@@ -77,10 +77,6 @@ static void pad_commit_output(Sio0* sio0, u32 port, Pad* pad, u8 large,
   }
 }
 
-static void pad_sync_output(Sio0* sio0, u32 port, Pad* pad) {
-  pad_commit_output(sio0, port, pad, pad->output.large, pad->output.small);
-}
-
 static void pad_reset_controller(Sio0* sio0, u32 port, Pad* pad) {
   PadOutput previous = pad->output;
   pad->state = {};
@@ -100,7 +96,7 @@ static void pad_reset_controller(Sio0* sio0, u32 port, Pad* pad) {
   pad->seen_generation = 0;
   pad->output = {};
   pad_finish(pad);
-  if (sio0 && sio0->pad_output && !pad_output_equal(previous, pad->output)) {
+  if (sio0->pad_output && !pad_output_equal(previous, pad->output)) {
     sio0->pad_output(sio0->pad_output_ctx, port, pad->output);
   }
 }
@@ -150,7 +146,7 @@ static void pad_latch_host(Sio0* sio0, u32 port, Pad* pad) {
     return;
   }
   pad->mode = pad->mode == PadMode::Analog ? PadMode::Digital : PadMode::Analog;
-  pad_sync_output(sio0, port, pad);
+  pad_commit_output(sio0, port, pad, pad->output.large, pad->output.small);
 }
 
 static void pad_fill_read_reply(Pad* pad) {
@@ -312,7 +308,7 @@ static void pad_config_phase(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
       pad->mode =
           pad->pending_mode == 0x01 ? PadMode::Analog : PadMode::Digital;
       pad->config_lock = pad->pending_lock;
-      pad_sync_output(sio0, port, pad);
+      pad_commit_output(sio0, port, pad, pad->output.large, pad->output.small);
     }
   } else if (command == PAD_CMD_CONFIG) {
     if (pad->config_exit_pending) {
@@ -331,8 +327,6 @@ static void pad_receive(Sio0* sio0, u32 port, Pad* pad, u8 byte) {
     }
     pad_latch_host(sio0, port, pad);
     pad->phase = PAD_PHASE_WAIT_COMMAND;
-    pad->command = 0;
-    pad->config_packet = pad->config_mode;
     pad->tx = pad_id(pad);
     pad->ack = true;
     return;
@@ -454,9 +448,6 @@ void sio0_reset(Sio0* sio0) {
 
 u32 sio0_read(Sio0* sio0, u32 offset, u32 width) {
   DCHECK(sio0);
-  if (width == 0) {
-    return 0;
-  }
 
   // Read handlers see the byte address and the real width. Build the 32-bit
   // bus word for the slot and shift the addressed byte into place, matching
@@ -587,13 +578,12 @@ void sio0_write(Sio0* sio0, u32 offset, u32 value, u32 width) {
   DCHECK(sio0);
 
   // On-die MMIO stores arrive as a 32-bit write shifted into the addressed
-  // byte lane, so recover the source word and dispatch on the exact offset.
-  u32 shift = (offset & 3u) * 8u;
-  u32 data = shift ? value >> shift : value;
+  // byte lane; recover the source word and dispatch on the exact offset.
+  u32 data = value >> ((offset & 3u) * 8u);
 
   switch (offset) {
   case SIO0_OFFSET_DR:
-    // A transfer starts only when TXEN is set (and the port is selected).
+    // A transfer starts only when TXEN is set.
     if (sio0->control.tx_enable != 0) {
       sio0_exchange(sio0, (u8)data);
     }
@@ -628,8 +618,8 @@ bool sio0_step(Sio0* sio0, u32 cycles) {
     }
   }
 
-  // The request stays asserted until software acknowledges it, so it is
-  // re-raised on every service pass.
+  // The request stays asserted until software acknowledges it; sync_sio_irqs
+  // re-raises the machine interrupt on later passes.
   return sio0->irq;
 }
 

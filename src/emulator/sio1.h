@@ -32,7 +32,6 @@ enum : u32 {
 union Sio1ControlBits {
   u16 value;
   BitField<0, 1, u16> tx_enable;
-  BitField<2, 1, u16> rx_enable;
   BitField<4, 1, u16> error_reset;
   BitField<6, 1, u16> intr_reset;
   BitField<10, 1, u16> tx_irq_enable;

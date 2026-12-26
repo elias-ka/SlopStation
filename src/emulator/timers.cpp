@@ -32,11 +32,8 @@ enum : u32 {
 };
 
 static TimerChannel* channel_for(Timers* timers, u32 offset, u32* reg) {
-  if (offset >= TIMERS_SIZE) {
-    return nullptr;
-  }
+  DCHECK(offset < TIMERS_SIZE);
   u32 index = offset / TIMERS_STRIDE;
-  DCHECK(index < TIMERS_COUNT);
   *reg = offset % TIMERS_STRIDE;
   return &timers->channel[index];
 }
@@ -96,14 +93,6 @@ void timers_reset(Timers* timers) {
 u32 timers_read(Timers* timers, u32 offset, u32 width) {
   u32 reg = 0;
   TimerChannel* channel = channel_for(timers, offset, &reg);
-  if (!channel || width == 0) {
-    return 0;
-  }
-  if (width > 4) {
-    width = 4;
-  }
-
-  // The common 16-bit register read needs no block assembly.
   if (width == 2) {
     switch (reg) {
     case TIMER_REG_COUNTER:
@@ -147,9 +136,6 @@ void timers_write(Timers* timers, u32 offset, u32 value, u32 width) {
   u32 word = offset & ~3u;
   u32 reg = 0;
   TimerChannel* channel = channel_for(timers, word, &reg);
-  if (!channel) {
-    return;
-  }
   write_register(channel, reg, (u16)value);
 }
 

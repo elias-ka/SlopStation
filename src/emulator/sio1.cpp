@@ -1,21 +1,5 @@
 #include "sio1.h"
 
-// SIO1 is hardwired to asynchronous mode and has no peer in the emulated
-// console. The transmitter therefore reports ready, the receiver never fills,
-// and the only interrupt the port can raise is the documented TX-ready
-// condition. ps1_docs/sio/serialinterfacessio.md
-
-static u16 status_value(Sio1 const* sio1) {
-  // TXRDY and TXU are set because the (nonexistent) byte leaves in the write
-  // pass. CTS is reported on so TX is permitted; the pin state is not
-  // observable without a remote device.
-  u32 value = SIO1_SR_TX_READY | SIO1_SR_TX_IDLE | SIO1_SR_CTS;
-  if (sio1->irq) {
-    value |= SIO1_SR_IRQ;
-  }
-  return (u16)value;
-}
-
 // CR bit 6 resets the port: MR, CR and BR read back as zero and the interrupt
 // flag clears, but the internal register at 1F80105Ch keeps its value.
 static void sio1_port_reset(Sio1* sio1) {
@@ -33,12 +17,8 @@ void sio1_reset(Sio1* sio1) {
 
 u32 sio1_read(Sio1* sio1, u32 offset, u32 width) {
   DCHECK(sio1);
-  if (width == 0) {
-    return 0;
-  }
-
-  // Read handlers see the byte address and the real width. Build the 32-bit
-  // bus word for the slot and shift the addressed byte into place.
+  // Build the 32-bit bus word for the slot and shift the addressed byte into
+  // place.
   u32 reg = offset & ~3u;
   u32 value = 0;
   switch (reg) {
@@ -46,7 +26,13 @@ u32 sio1_read(Sio1* sio1, u32 offset, u32 width) {
     // The receive FIFO is always empty because no peer can send.
     break;
   case SIO1_OFFSET_SR:
-    value = status_value(sio1);
+    // TXRDY and TXU are set because the (nonexistent) byte leaves in the write
+    // pass. CTS is reported on so TX is permitted; the pin state is not
+    // observable without a remote device.
+    value = SIO1_SR_TX_READY | SIO1_SR_TX_IDLE | SIO1_SR_CTS;
+    if (sio1->irq) {
+      value |= SIO1_SR_IRQ;
+    }
     break;
   case SIO1_OFFSET_MR:
     // MR at 58h and CR at 5Ah, in one bus word.
@@ -90,9 +76,8 @@ void sio1_write(Sio1* sio1, u32 offset, u32 value, u32 width) {
   DCHECK(sio1);
 
   // On-die MMIO stores arrive as a 32-bit write shifted into the addressed
-  // byte lane, so recover the source word and dispatch on the exact offset.
-  u32 shift = (offset & 3u) * 8u;
-  u32 data = shift ? value >> shift : value;
+  // byte lane; recover the source word and dispatch on the exact offset.
+  u32 data = value >> ((offset & 3u) * 8u);
 
   switch (offset) {
   case SIO1_OFFSET_DR:

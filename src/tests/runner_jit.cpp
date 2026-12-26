@@ -14,18 +14,27 @@ bool runner_enable_jit(Machine* machine, JitMode jit) {
   }
 #if SLOP_ENABLE_JIT
   if (!jit_host_supported()) {
-    std::println(stderr, "JIT is not available on this host");
-    return false;
+    if (jit == JitMode::On) {
+      std::println(stderr, "JIT is not available on this host");
+      return false;
+    }
+    return true;
   }
   machine->cache.jit = jit_create(machine->persistent);
   if (machine->cache.jit == nullptr) {
-    std::println(stderr, "could not create the JIT backend");
-    return false;
+    if (jit == JitMode::On) {
+      std::println(stderr, "could not create the JIT backend");
+      return false;
+    }
+    return true;
   }
   return true;
 #else
   (void)machine;
-  std::println(stderr, "this build has no JIT backend");
-  return false;
+  if (jit == JitMode::On) {
+    std::println(stderr, "this build has no JIT backend");
+    return false;
+  }
+  return true;
 #endif
 }

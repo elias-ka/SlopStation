@@ -96,8 +96,8 @@ struct RunnerArgParser {
 [[nodiscard]] RunnerArgResult runner_parse_args(int argc, char** argv,
                                                 RunnerArgParser* parser);
 
-// Creates and installs the JIT backend when requested, reporting unavailable
-// or failed backends. Returns true for JitMode::Off and on success.
+// Creates and installs the JIT backend for JitMode::On or Auto when available;
+// Auto falls back to the interpreter. Returns false only when On cannot be met.
 [[nodiscard]] bool runner_enable_jit(Machine* machine, JitMode jit);
 
 // Reads and validates the 512 KiB BIOS image for runners that boot the BIOS.

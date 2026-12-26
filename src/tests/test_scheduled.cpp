@@ -649,8 +649,9 @@ void test_machine_scheduled_integration() {
             sched->mdec.output_bytes == precise->mdec.output_bytes &&
             sched->mdec.output_read == precise->mdec.output_read,
         "integration mdec completion matches precise");
-  u32 const compare_bytes =
-      (u32)(sched->mdec.output_bytes < 64 ? sched->mdec.output_bytes : 64);
+  check(sched->mdec.output_bytes >= 64,
+        "integration mdec output covers the 64-byte comparison window");
+  u32 const compare_bytes = 64;
   check(memcmp(sched->mdec.output, precise->mdec.output, compare_bytes) == 0,
         "integration mdec output matches precise");
   spu_flush(&sched->spu);

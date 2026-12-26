@@ -172,6 +172,12 @@ static void build_mirror(DebugState* state, DebugSubsystem subsystem) {
   state->dirty_mask &= ~subsystem_bit(subsystem);
 }
 
+static void ensure_mirror(DebugState* state, DebugSubsystem subsystem) {
+  if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
+    build_mirror(state, subsystem);
+  }
+}
+
 static DebugRegionInfo const* region_for_subsystem(DebugSubsystem subsystem) {
   for (u32 i = 0; i < (u32)countof(DEBUG_REGIONS); i++) {
     if (DEBUG_REGIONS[i].subsystem == subsystem) {
@@ -279,9 +285,7 @@ bool debug_state_read(DebugState* state, DebugSubsystem subsystem, u32 offset,
   if (offset > region->size || len > region->size - offset) {
     return false;
   }
-  if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
-    build_mirror(state, subsystem);
-  }
+  ensure_mirror(state, subsystem);
   mem_copy(dst, mirror_at(state, subsystem) + offset, (iz)len);
   return true;
 }
@@ -566,13 +570,13 @@ static iz copy_path(char* dst, iz cap, Str text) {
   if (len > 0) {
     mem_copy(dst, text.data, len);
   }
+  dst[len] = 0;
   return len;
 }
 
 static void set_path(DebugFieldView* view, Str text) {
-  iz len = copy_path(view->path, (iz)sizeof(view->path), text);
-  view->path[len] = 0;
-  view->path_len = (u16)len;
+  view->path_len =
+      (u16)copy_path(view->path, (iz)sizeof(view->path), text);
 }
 
 static void fill_view(DebugState* state, DebugSubsystem subsystem,
@@ -597,9 +601,7 @@ static void fill_view(DebugState* state, DebugSubsystem subsystem,
   }
 
   DCHECK(region_for_subsystem(subsystem) != nullptr);
-  if ((state->dirty_mask & subsystem_bit(subsystem)) != 0) {
-    build_mirror(state, subsystem);
-  }
+  ensure_mirror(state, subsystem);
   view->data = mirror_at(state, subsystem) + offset;
   if (field->kind == DebugFieldKind::ArrayOfStruct && array_element) {
     view->kind = DebugFieldKind::Struct;
@@ -856,13 +858,9 @@ static constexpr char const* PAD_BUTTON_NAMES[] = {
     "select", "l3", "r3", "start", "up",       "right",  "down",  "left",
     "l2",     "r2", "l1", "r1",    "triangle", "circle", "cross", "square",
 };
-static constexpr char const* DMA_CHANNEL_ENABLE_NAMES[] = {
-    "channel0_enable", "channel1_enable", "channel2_enable", "channel3_enable",
-    "channel4_enable", "channel5_enable", "channel6_enable",
-};
-static constexpr char const* DMA_CHANNEL_FLAG_NAMES[] = {
-    "channel0_flag", "channel1_flag", "channel2_flag", "channel3_flag",
-    "channel4_flag", "channel5_flag", "channel6_flag",
+static constexpr char const* DMA_CHANNEL_NAMES[] = {
+    "channel0", "channel1", "channel2", "channel3",
+    "channel4", "channel5", "channel6",
 };
 
 bool debug_state_decode(DebugDecoder decoder, u32 value,
@@ -904,19 +902,23 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "trigger", (value & (1u << 28)) != 0);
     return true;
   case DebugDecoder::DmaDpcr:
-    for (u32 channel = 0; channel < (u32)countof(DMA_CHANNEL_ENABLE_NAMES);
+    for (u32 channel = 0; channel < (u32)countof(DMA_CHANNEL_NAMES);
          channel++) {
-      decode_bit(visitor, ctx, DMA_CHANNEL_ENABLE_NAMES[channel],
+      char name[32];
+      std::snprintf(name, sizeof(name), "%s_enable",
+                    DMA_CHANNEL_NAMES[channel]);
+      decode_bit(visitor, ctx, name,
                  (value & (1u << (channel * 4 + 3))) != 0);
     }
     return true;
   case DebugDecoder::DmaDicr:
     decode_bit(visitor, ctx, "bus_error", (value & (1u << 15)) != 0);
     decode_bit(visitor, ctx, "master_enable", (value & (1u << 23)) != 0);
-    for (u32 channel = 0; channel < (u32)countof(DMA_CHANNEL_FLAG_NAMES);
+    for (u32 channel = 0; channel < (u32)countof(DMA_CHANNEL_NAMES);
          channel++) {
-      decode_bit(visitor, ctx, DMA_CHANNEL_FLAG_NAMES[channel],
-                 (value & (1u << (24 + channel))) != 0);
+      char name[32];
+      std::snprintf(name, sizeof(name), "%s_flag", DMA_CHANNEL_NAMES[channel]);
+      decode_bit(visitor, ctx, name, (value & (1u << (24 + channel))) != 0);
     }
     decode_bit(visitor, ctx, "master_flag", (value & (1u << 31)) != 0);
     return true;
@@ -1025,9 +1027,7 @@ bool debug_state_snapshot_save(DebugState* state, u32 slot,
     if ((mask & subsystem_bit(id)) == 0) {
       continue;
     }
-    if ((state->dirty_mask & subsystem_bit(id)) != 0) {
-      build_mirror(state, id);
-    }
+    ensure_mirror(state, id);
     mem_copy(data + subsystem * DEBUG_MIRROR_STRIDE, mirror_at(state, id),
              DEBUG_MIRROR_STRIDE);
   }
@@ -1050,9 +1050,8 @@ static void emit_diff(DebugDiffVisitor visitor, void* ctx,
                       PathBuffer const& path, u32 offset, u32 size,
                       u8 const* before, u8 const* after) {
   DebugDiffView view;
-  iz len = copy_path(view.path, (iz)sizeof(view.path), {path.data, path.len});
-  view.path[len] = 0;
-  view.path_len = (u16)len;
+  view.path_len = (u16)copy_path(view.path, (iz)sizeof(view.path),
+                                 {path.data, path.len});
   view.offset = offset;
   view.size = size;
   view.before = before;

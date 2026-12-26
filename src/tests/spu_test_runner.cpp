@@ -152,15 +152,15 @@ bool audio_manifest_load(AudioManifest* manifest, Str data) {
       });
 }
 
-void write_u32_le(std::FILE* file, u32 value) {
+bool write_u32_le(std::FILE* file, u32 value) {
   u8 bytes[4] = {(u8)(value & 0xFFu), (u8)((value >> 8) & 0xFFu),
                  (u8)((value >> 16) & 0xFFu), (u8)((value >> 24) & 0xFFu)};
-  std::fwrite(bytes, 1, sizeof(bytes), file);
+  return std::fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes);
 }
 
-void write_u16_le(std::FILE* file, u16 value) {
+bool write_u16_le(std::FILE* file, u16 value) {
   u8 bytes[2] = {(u8)(value & 0xFFu), (u8)((value >> 8) & 0xFFu)};
-  std::fwrite(bytes, 1, sizeof(bytes), file);
+  return std::fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes);
 }
 
 // 44.1 kHz signed 16-bit stereo, so a dump can be compared or listened to.
@@ -174,25 +174,31 @@ bool dump_wav(Arena* arena, Str dir, Str name, Capture const* capture) {
   if (!file) {
     return false;
   }
-  DEFER({ std::fclose(file); });
+  bool ok = true;
+  DEFER({
+    bool closed = std::fclose(file) == 0;
+    ok = ok && closed;
+  });
   u32 data_bytes = (u32)(capture->len * (iz)sizeof(s16));
-  std::fwrite("RIFF", 1, 4, file);
-  write_u32_le(file, WAV_RIFF_HEADER_BYTES + data_bytes);
-  std::fwrite("WAVE", 1, 4, file);
-  std::fwrite("fmt ", 1, 4, file);
-  write_u32_le(file, 16);
-  write_u16_le(file, WAV_FORMAT_PCM);
-  write_u16_le(file, WAV_CHANNEL_COUNT);
-  write_u32_le(file, WAV_SAMPLE_RATE);
-  write_u32_le(file, WAV_SAMPLE_RATE * WAV_BLOCK_ALIGN);
-  write_u16_le(file, WAV_BLOCK_ALIGN);
-  write_u16_le(file, WAV_BITS_PER_SAMPLE);
-  std::fwrite("data", 1, 4, file);
-  write_u32_le(file, data_bytes);
+  ok = std::fwrite("RIFF", 1, 4, file) == 4 && ok;
+  ok = write_u32_le(file, WAV_RIFF_HEADER_BYTES + data_bytes) && ok;
+  ok = std::fwrite("WAVE", 1, 4, file) == 4 && ok;
+  ok = std::fwrite("fmt ", 1, 4, file) == 4 && ok;
+  ok = write_u32_le(file, 16) && ok;
+  ok = write_u16_le(file, WAV_FORMAT_PCM) && ok;
+  ok = write_u16_le(file, WAV_CHANNEL_COUNT) && ok;
+  ok = write_u32_le(file, WAV_SAMPLE_RATE) && ok;
+  ok = write_u32_le(file, WAV_SAMPLE_RATE * WAV_BLOCK_ALIGN) && ok;
+  ok = write_u16_le(file, WAV_BLOCK_ALIGN) && ok;
+  ok = write_u16_le(file, WAV_BITS_PER_SAMPLE) && ok;
+  ok = std::fwrite("data", 1, 4, file) == 4 && ok;
+  ok = write_u32_le(file, data_bytes) && ok;
   if (capture->len > 0) {
-    std::fwrite(capture->samples, sizeof(s16), (uz)capture->len, file);
+    ok = std::fwrite(capture->samples, sizeof(s16), (uz)capture->len, file) ==
+             (uz)capture->len &&
+         ok;
   }
-  return true;
+  return ok;
 }
 
 void usage(char const* program) {

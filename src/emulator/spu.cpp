@@ -145,39 +145,49 @@ static SLOP_FORCEINLINE s16 clamp_s16(s64 value) {
   return (s16)value;
 }
 
-// ps1_docs/spu/soundprocessingunitspu.md, Volume and ADSR Generator. Shift,
-// step, mode and direction are latched when a phase begins; the level-dependent
-// parts of the exponential rule follow the current level, which only changes
-// when the counter steps. env_step/env_inc hold the effective per-sample
-// values; the latched base values live in the hot array and are only read when
-// the envelope level changes.
-static void voice_env_refresh(Spu* spu, SpuVoice* voice, u32 index) {
-  s32 step = spu->voice_hot[index].env_base_step;
-  u32 inc = spu->voice_hot[index].env_base_inc;
-  if (voice->env_exponential && !voice->env_decreasing &&
-      voice->env_level > SPU_ENV_EXP_THRESHOLD) {
-    if (voice->env_shift < 10u) {
-      step /= 4;
-    } else if (voice->env_shift >= 11u) {
-      inc /= 4;
-    } else {
-      step /= 2;
-      inc /= 2;
-    }
-  } else if (voice->env_exponential && voice->env_decreasing) {
-    step = (step * (s32)voice->env_level) / 0x8000;
-  }
-  if (!voice->env_never_steps && inc < 1u) {
-    inc = 1u;
-  }
-  voice->env_step = step;
-  voice->env_inc = inc;
-}
-
 struct SpuEnvRates {
   s32 step;
   u32 inc;
 };
+
+// ps1_docs/spu/soundprocessingunitspu.md, Volume and ADSR Generator.
+// The level-dependent part of the exponential rule is shared by ADSR phases
+// and sweep volume; base_inc_nonzero preserves the all-ones rate clamp.
+static SLOP_FORCEINLINE void
+adjust_exponential_rate(SpuEnvRates* rates, u32 shift, s32 level,
+                        bool base_inc_nonzero, bool increasing) {
+  if (increasing && level > SPU_ENV_EXP_THRESHOLD) {
+    if (shift < 10u) {
+      rates->step /= 4;
+    } else if (shift >= 11u) {
+      rates->inc /= 4;
+    } else {
+      rates->step /= 2;
+      rates->inc /= 2;
+    }
+    if (base_inc_nonzero && rates->inc < 1u) {
+      rates->inc = 1u;
+    }
+  } else if (!increasing) {
+    rates->step = (rates->step * level) / 0x8000;
+  }
+}
+
+// Shift, step, mode and direction are latched when a phase begins; the
+// level-dependent parts of the exponential rule follow the current level,
+// which only changes when the counter steps. env_step/env_inc hold the
+// effective per-sample values; the latched base values live in the hot array
+// and are only read when the envelope level changes.
+static void voice_env_refresh(Spu* spu, SpuVoice* voice, u32 index) {
+  SpuEnvRates rates = {spu->voice_hot[index].env_base_step,
+                       spu->voice_hot[index].env_base_inc};
+  if (voice->env_exponential) {
+    adjust_exponential_rate(&rates, voice->env_shift, voice->env_level,
+                            !voice->env_never_steps, !voice->env_decreasing);
+  }
+  voice->env_step = rates.step;
+  voice->env_inc = rates.inc;
+}
 
 static SpuEnvRates env_rates(u32 shift, u32 step_value, bool decreasing) {
   s32 step = 7 - (s32)step_value;
@@ -670,33 +680,19 @@ static SLOP_FORCEINLINE void voice_sweep_tick(SpuSweep* sweep, s16* level) {
   if (!sweep->active) {
     return;
   }
-  s32 step = sweep->step;
-  u32 inc = sweep->inc;
+  SpuEnvRates rates = {sweep->step, sweep->inc};
   if (sweep->exponential) {
-    if (step > 0 && *level > (s32)SPU_ENV_EXP_THRESHOLD) {
-      if (sweep->shift < 10u) {
-        step /= 4;
-      } else if (sweep->shift >= 11u) {
-        inc /= 4;
-      } else {
-        step /= 2;
-        inc /= 2;
-      }
-      if (sweep->inc != 0u && inc < 1u) {
-        inc = 1u;
-      }
-    } else if (step < 0) {
-      step = (step * (s32)*level) / 0x8000;
-    }
+    adjust_exponential_rate(&rates, sweep->shift, *level, sweep->inc != 0u,
+                            rates.step > 0);
   }
-  sweep->counter += inc;
+  sweep->counter += rates.inc;
   if ((sweep->counter & SPU_ENV_COUNTER_BIT) == 0) {
     return;
   }
   sweep->counter &= SPU_ENV_COUNTER_MASK;
 
-  s32 value = (s32)*level + step;
-  if (step > 0) {
+  s32 value = (s32)*level + rates.step;
+  if (rates.step > 0) {
     if (sweep->negative) {
       // Phase inverted, decreasing: approach zero and stop there.
       *level = value < 0 ? (s16)value : 0;

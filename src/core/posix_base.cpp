@@ -318,15 +318,19 @@ OsSocket os_socket_accept(OsSocket listener, u32 timeout_ms) {
   if (listener == OS_SOCKET_INVALID) {
     return OS_SOCKET_INVALID;
   }
+  int fd = (int)listener;
+  if (fd < 0 || fd >= FD_SETSIZE) {
+    return OS_SOCKET_INVALID;
+  }
   fd_set set;
   FD_ZERO(&set);
-  FD_SET((int)listener, &set);
+  FD_SET(fd, &set);
   timeval timeout = socket_timeout(timeout_ms);
-  int ready = select((int)listener + 1, &set, nullptr, nullptr, &timeout);
+  int ready = select(fd + 1, &set, nullptr, nullptr, &timeout);
   if (ready <= 0) {
     return OS_SOCKET_INVALID;
   }
-  int client = accept((int)listener, nullptr, nullptr);
+  int client = accept(fd, nullptr, nullptr);
   return client < 0 ? OS_SOCKET_INVALID : (OsSocket)client;
 }
 
@@ -334,11 +338,15 @@ bool os_socket_wait_readable(OsSocket socket_handle, u32 timeout_ms) {
   if (socket_handle == OS_SOCKET_INVALID) {
     return false;
   }
+  int fd = (int)socket_handle;
+  if (fd < 0 || fd >= FD_SETSIZE) {
+    return false;
+  }
   fd_set set;
   FD_ZERO(&set);
-  FD_SET((int)socket_handle, &set);
+  FD_SET(fd, &set);
   timeval timeout = socket_timeout(timeout_ms);
-  return select((int)socket_handle + 1, &set, nullptr, nullptr, &timeout) > 0;
+  return select(fd + 1, &set, nullptr, nullptr, &timeout) > 0;
 }
 
 iz os_socket_recv(OsSocket socket_handle, void* data, iz cap) {

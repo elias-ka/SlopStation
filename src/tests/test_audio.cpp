@@ -516,8 +516,9 @@ void test_cdrom_cdda_render() {
   mem_copy(&xa_frame_player, &xa_base, (iz)sizeof(Cdrom));
   Cdrom xa_bulk_player{};
   mem_copy(&xa_bulk_player, &xa_base, (iz)sizeof(Cdrom));
-  // 410 frames consumes the 400-frame queue and renders the silence after it.
-  constexpr u32 XA_FRAMES = 410;
+  // 480 frames consumes the 400-frame queue (resampled to 467 output frames)
+  // and renders the silence after it.
+  constexpr u32 XA_FRAMES = 480;
   s16 xa_bulk[XA_FRAMES * 2];
   cdrom_cdda_render(&xa_bulk_player, xa_bulk, XA_FRAMES);
   bool xa_match = true;

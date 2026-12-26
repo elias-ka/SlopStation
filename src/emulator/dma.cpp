@@ -650,29 +650,36 @@ static void dma_run_spu(Machine* machine) {
   machine->spu.transfer_busy = true;
 }
 
-static void dma_run_mdec(Machine* machine, bool to_device) {
+static void dma_run_mdec(Machine* machine, bool to_device, u32 leftover = 0) {
   u32 channel = to_device ? DMA_CHANNEL_MDEC_IN : DMA_CHANNEL_MDEC_OUT;
   DmaChannel* ch = &machine->dma.channel[channel];
   u32 sync = (u32)ch->chcr_sync;
   u64 word_count = dma_block_words(ch);
 
-  if (!to_device && machine->mdec.decoding) {
-    // The drain has not produced the requested bytes yet. Leave the
-    // channel started and retry shortly instead of moving zeros.
-    u64 available =
-        machine->mdec.output_bytes > machine->mdec.output_read
-            ? (u64)(machine->mdec.output_bytes - machine->mdec.output_read) /
-                  DMA_WORD_BYTES
-            : 0u;
-    if (available < word_count) {
-      machine->dma.mdec_wait_active = true;
-      machine->dma.mdec_wait_cycles = DMA_MDEC_RECHECK_CYCLES;
-      dma_set_pending(&machine->dma, channel, false);
-      return;
+  if (!to_device) {
+    if (machine->mdec.decoding) {
+      // The drain has not produced the requested bytes yet. Leave the
+      // channel started and retry shortly instead of moving zeros.
+      u64 available =
+          machine->mdec.output_bytes > machine->mdec.output_read
+              ? (u64)(machine->mdec.output_bytes - machine->mdec.output_read) /
+                    DMA_WORD_BYTES
+              : 0u;
+      if (available < word_count) {
+        machine->dma.mdec_wait_active = true;
+        machine->dma.mdec_wait_cycles =
+            leftover >= DMA_MDEC_RECHECK_CYCLES
+                ? 0u
+                : DMA_MDEC_RECHECK_CYCLES - leftover;
+        dma_set_pending(&machine->dma, channel, false);
+        return;
+      }
     }
+    // Only clear an in-flight MDEC-out wait when servicing MDEC-out; starting
+    // an MDEC-in transfer must not strand a waiting channel 1.
+    machine->dma.mdec_wait_active = false;
+    machine->dma.mdec_wait_cycles = 0;
   }
-  machine->dma.mdec_wait_active = false;
-  machine->dma.mdec_wait_cycles = 0;
 
   u32 addr = (ch->madr & DMA_ADDRESS_MASK) & ~DMA_WORD_ALIGN_MASK;
   u32 words = 0;
@@ -778,11 +785,15 @@ void dma_tick(Machine* machine, u32 cycles) {
   // A waiting MDEC-out transfer retries as decoded output appears.
   if (dma->mdec_wait_active) {
     if (dma->mdec_wait_cycles <= remaining) {
-      u32 const elapsed = dma->mdec_wait_cycles;
-      remaining -= elapsed;
+      remaining -= dma->mdec_wait_cycles;
       dma->mdec_wait_active = false;
       dma->mdec_wait_cycles = 0;
-      dma_run_mdec(machine, false);
+      dma_run_mdec(machine, false, remaining);
+      if (dma->mdec_wait_active) {
+        // The leftover cycles were folded into the re-armed wait, not the
+        // pending IRQ deadline.
+        remaining = 0;
+      }
     } else {
       dma->mdec_wait_cycles -= remaining;
       remaining = 0;

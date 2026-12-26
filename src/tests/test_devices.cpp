@@ -541,6 +541,7 @@ void test_agent_protocol() {
   len = agent_help_json(help, (iz)sizeof(help));
   check(len > 0 && str_contains({help, len}, "\"name\":\"state\"") &&
             str_contains({help, len}, "\"usage\":\"run-to ADDR") &&
+            str_contains({help, len}, "\"name\":\"cd\"") &&
             str_contains({help, len},
                          "\"example\":\"screenshot --file shot.png\""),
         "agent help table");

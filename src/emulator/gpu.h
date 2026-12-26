@@ -90,7 +90,6 @@ struct Gpu {
   u32 copy_x;
   u32 copy_y;
   u32 copy_w;
-  u32 copy_h;
   u32 copy_pixels;
   u32 copy_cx;
   u32 copy_cy;
@@ -186,7 +185,6 @@ struct Gpu {
   // GP1(0x10) readback value, returned through GPUREAD while no VRAM
   // readback is active. ps1_docs/gpu/display-control-commands-gp1.md
   u32 info_latch;
-  bool info_valid;
 
   // GP0(0x1F) interrupt request and its latched line state.
   bool irq_request;
@@ -198,7 +196,6 @@ struct Gpu {
   u32 read_y;
   u32 read_w;
   u32 read_h;
-  u32 read_count;
   u32 read_cx;
   u32 read_cy;
   u32 read_remaining;

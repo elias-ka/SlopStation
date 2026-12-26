@@ -15,7 +15,7 @@ enum : u32 {
   CDROM_PARAM_SIZE = 16,
   CDROM_RESULT_SIZE = 16,
   CDROM_DATA_SIZE = DISC_DATA_WINDOW_SIZE,
-  CDROM_RESPONSE_QUEUE = 8,
+  CDROM_RESPONSE_QUEUE = 2,
   CDROM_DRIVE_QUEUE = 4,
   // 18 portions x 4 blocks x 2 nibbles x 28 samples is the mono maximum;
   // the stereo buffer is half that.
@@ -131,7 +131,6 @@ struct Cdrom {
   u32 interrupt_spacing;
 
   u8 hintmsk;
-  u8 hchpctl;
   // SetMode parameter byte. ps1_docs/cdr/cdromdrive.md, Setmode command.
   union {
     u8 mode;

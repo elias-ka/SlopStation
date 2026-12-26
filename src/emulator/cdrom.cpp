@@ -290,9 +290,7 @@ static void cdrom_trace_line(char const* label, u8 cause, u8 const* bytes,
 
 static void cdrom_push_response(Cdrom* cdrom, u8 cause, u8 const* bytes,
                                 u8 count) {
-  if (cdrom->pending_count >= CDROM_RESPONSE_QUEUE) {
-    return;
-  }
+  DCHECK(cdrom->pending_count < CDROM_RESPONSE_QUEUE);
   if (cdrom->trace) {
     cdrom_trace_line("response", cause, bytes, count);
   }
@@ -400,7 +398,6 @@ static void cdrom_reset_decoder(Cdrom* cdrom) {
   // ps1_docs/cdr/cdromdrive.md, HCLRCTL.
   cdrom->bank = CDROM_BANK_0;
   cdrom->hintmsk = 0;
-  cdrom->hchpctl = 0;
   cdrom->param_count = 0;
   cdrom->atv[CDROM_ATV_L_TO_L] = CDROM_ATV_UNITY;
   cdrom->atv[CDROM_ATV_L_TO_R] = 0;
@@ -437,7 +434,6 @@ static void cdrom_write_hclrctl(Cdrom* cdrom, u8 value) {
 }
 
 static void cdrom_write_hchpctl(Cdrom* cdrom, u8 value) {
-  cdrom->hchpctl = value;
   if ((value & CDROM_HCHPCTL_BFRD) != 0 && cdrom->data_pending) {
     cdrom->data_pos = 0;
     cdrom->data_request = true;
@@ -1065,8 +1061,6 @@ static bool cdrom_queue_has_cause(CdromResponse const* queue, u8 count,
 
 static bool cdrom_data_cause_pending(Cdrom const* cdrom) {
   return cdrom->cause == CDROM_CAUSE_DATA ||
-         cdrom_queue_has_cause(cdrom->pending, cdrom->pending_count,
-                               CDROM_CAUSE_DATA) ||
          cdrom_queue_has_cause(cdrom->drive_pending, cdrom->drive_pending_count,
                                CDROM_CAUSE_DATA);
 }

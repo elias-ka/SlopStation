@@ -340,10 +340,9 @@ static void begin_read(Gpu* gpu) {
 
   gpu->read_w = w;
   gpu->read_h = h;
-  gpu->read_count = w * h;
   gpu->read_cx = 0;
   gpu->read_cy = 0;
-  gpu->read_remaining = gpu->read_count;
+  gpu->read_remaining = w * h;
   gpu->read_active = true;
   gpu->read_fast = (w & 1u) == 0 && gpu->read_x + w <= GPU_VRAM_WIDTH;
   if (gpu->read_fast) {
@@ -634,7 +633,6 @@ static void begin_upload(Gpu* gpu) {
   decode_transfer_position(gpu->gp0_params[0], &gpu->copy_x, &gpu->copy_y);
 
   gpu->copy_w = w;
-  gpu->copy_h = h;
   gpu->copy_pixels = w * h;
   gpu->copy_cx = 0;
   gpu->copy_cy = 0;
@@ -1348,7 +1346,6 @@ static void gp1_read_info(Gpu* gpu, u32 word) {
     return;
   }
   gpu->info_latch = value;
-  gpu->info_valid = true;
 }
 
 // Latches GP1(08) display mode and mirrors it into GPUSTAT bits 16-22. Shared
@@ -1495,8 +1492,7 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
     if (gpu->read_active) {
       value = gpu->read_fast ? read_fast_word(gpu) : read_slow_word(gpu);
       gpu->info_latch = value;
-      gpu->info_valid = true;
-    }
+        }
     return (value >> shift) & mask;
   }
   u32 const status = gpu_status_value(gpu);
@@ -1624,15 +1620,13 @@ void gpu_gp0_read_words(Gpu* gpu, u32* out, iz count) {
       iz const done = read_fast_words(gpu, out + i, count - i);
       if (done > 0) {
         gpu->info_latch = out[i + done - 1];
-        gpu->info_valid = true;
-      }
+            }
       i += done;
       continue;
     }
     out[i] = read_slow_word(gpu);
     gpu->info_latch = out[i];
-    gpu->info_valid = true;
-    i++;
+      i++;
   }
   u32 const fill = gpu->info_latch;
   for (; i < count; i++) {

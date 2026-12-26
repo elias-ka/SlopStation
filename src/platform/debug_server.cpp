@@ -833,34 +833,54 @@ struct FieldQuery {
 };
 
 // Shared by the RSP monitor and agent `fields` command. `path_index` is the
-// token position of the path when present; options follow it.
-static FieldQuery parse_field_query(char** tokens, u32 token_count,
-                                    u32 path_index) {
-  FieldQuery query{};
+// token position of the path when present; options follow it. Returns false on
+// a missing option value or an invalid option value.
+static bool parse_field_query(char** tokens, u32 token_count, u32 path_index,
+                              FieldQuery* query) {
+  *query = {};
   u32 start = path_index;
   if (start < token_count) {
-    query.path = tokens[start++];
-    if (str_find(str_from_cstr(query.path), ".") >= 0) {
-      query.depth = 2;
+    query->path = tokens[start++];
+    if (str_find(str_from_cstr(query->path), ".") >= 0) {
+      query->depth = 2;
     }
   }
   for (u32 i = start; i < token_count; i++) {
-    if (strcmp(tokens[i], "--depth") == 0 && i + 1 < token_count) {
-      query.depth = parse_dec_u32(tokens[++i], (iz)strlen(tokens[i]));
-    } else if (strcmp(tokens[i], "--limit") == 0 && i + 1 < token_count) {
-      query.limit = parse_dec_u32(tokens[++i], (iz)strlen(tokens[i]));
-    } else if (strcmp(tokens[i], "--category") == 0 && i + 1 < token_count) {
-      debug_category_from_name(str_from_cstr(tokens[++i]), &query.category);
+    char const* option = tokens[i];
+    if (strcmp(option, "--depth") != 0 && strcmp(option, "--limit") != 0 &&
+        strcmp(option, "--category") != 0) {
+      continue;
+    }
+    if (i + 1 >= token_count) {
+      return false;
+    }
+    char const* value = tokens[++i];
+    if (strcmp(option, "--depth") == 0) {
+      if (!parse_u32_auto(value, &query->depth)) {
+        return false;
+      }
+    } else if (strcmp(option, "--limit") == 0) {
+      if (!parse_u32_auto(value, &query->limit)) {
+        return false;
+      }
+    } else if (!debug_category_from_name(str_from_cstr(value),
+                                         &query->category)) {
+      return false;
     }
   }
-  return query;
+  return true;
 }
 
 static void monitor_fields(DebugServer* server, TextBuffer* text, char** tokens,
                            iz token_count) {
   u32 path_index =
       token_count > 0 && strcmp(tokens[0], "fields") == 0 ? 1u : 0u;
-  FieldQuery query = parse_field_query(tokens, (u32)token_count, path_index);
+  FieldQuery query{};
+  if (!parse_field_query(tokens, (u32)token_count, path_index, &query)) {
+    send_console(server, "invalid fields option or value\n");
+    send_ok(server);
+    return;
+  }
   if (!query.path) {
     send_console(server, "missing subsystem or path\n");
     send_ok(server);
@@ -2053,9 +2073,14 @@ static void agent_cmd_fields(DebugServer* server, char const*, char** tokens,
     agent_error(server, "bad_request", "fields needs a path", "");
     return;
   }
-  FieldQuery query = parse_field_query(tokens, count, 1);
+  FieldQuery query{};
+  if (!parse_field_query(tokens, count, 1, &query)) {
+    agent_error(server, "bad_request", "invalid fields option or value",
+                "use --depth N, --limit N, or --category "
+                "guest|emulator|host|excluded");
+    return;
+  }
   agent_fields(server, query.path, query.depth, query.category, query.limit);
-  return;
 }
 
 static void agent_append_breakpoint_json(TextBuffer* text, u32 id, u32 pc,
@@ -2157,18 +2182,37 @@ static void agent_cmd_run(DebugServer* server, char const* command,
   u32 run_to = 0;
   bool run_to_valid = false;
   u32 start = 1;
-  if (strcmp(command, "run-to") == 0 && count >= 2) {
-    run_to = parse_u32_hex(tokens[1]);
+  if (strcmp(command, "run-to") == 0) {
+    if (count < 2) {
+      agent_error(server, "bad_request", "run-to needs an address",
+                  "use run-to 0x80011C18");
+      return;
+    }
+    if (!parse_u32_hex(tokens[1], &run_to)) {
+      agent_error(server, "bad_hex", "invalid run-to address", "");
+      return;
+    }
     run_to_valid = true;
     start = 2;
   }
-  for (u32 i = start; i + 1 < count; i++) {
-    if (strcmp(tokens[i], "--max-cycles") == 0) {
-      max_cycles = parse_u32_auto(tokens[++i]);
-    } else if (strcmp(tokens[i], "--max-frames") == 0) {
-      max_frames = parse_u32_auto(tokens[++i]);
-    } else if (strcmp(tokens[i], "--timeout-ms") == 0) {
-      timeout_ms = parse_u32_auto(tokens[++i]);
+  for (u32 i = start; i < count; i++) {
+    char const* option = tokens[i];
+    if (strcmp(option, "--max-cycles") != 0 &&
+        strcmp(option, "--max-frames") != 0 &&
+        strcmp(option, "--timeout-ms") != 0) {
+      continue;
+    }
+    if (i + 1 >= count) {
+      agent_error(server, "bad_request", "missing value for run option", "");
+      return;
+    }
+    u32* target = strcmp(option, "--max-cycles") == 0
+                      ? &max_cycles
+                      : (strcmp(option, "--max-frames") == 0 ? &max_frames
+                                                             : &timeout_ms);
+    if (!parse_u32_auto(tokens[++i], target)) {
+      agent_error(server, "bad_request", "invalid value for run option", "");
+      return;
     }
   }
   server->agent_step_remaining = 0;
@@ -2313,11 +2357,34 @@ static void agent_trace_last_pcs(DebugServer* server, char** tokens,
 static void agent_trace_device(DebugServer* server, char** tokens, u32 count) {
   char const* filter = nullptr;
   u32 limit = DEBUG_TRACE_RING;
-  for (u32 i = 2; i + 1 < count; i++) {
-    if (strcmp(tokens[i], "--region") == 0) {
-      filter = tokens[++i];
-    } else if (strcmp(tokens[i], "--limit") == 0) {
-      limit = parse_u32_auto(tokens[++i]);
+  for (u32 i = 2; i < count; i++) {
+    char const* option = tokens[i];
+    if (strcmp(option, "--region") != 0 && strcmp(option, "--limit") != 0) {
+      continue;
+    }
+    if (i + 1 >= count) {
+      agent_error(server, "bad_request", "missing value for trace option", "");
+      return;
+    }
+    char const* value = tokens[++i];
+    if (strcmp(option, "--region") == 0) {
+      bool known = false;
+      for (u32 r = 0; r < TRACE_REGION_COUNT; r++) {
+        if (strcmp(value, TRACE_REGIONS[r]) == 0) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        agent_error(server, "bad_request", "unknown trace region", "");
+        return;
+      }
+      filter = value;
+    } else {
+      if (!parse_u32_auto(value, &limit) || limit == 0) {
+        agent_error(server, "bad_request", "invalid trace limit", "");
+        return;
+      }
     }
   }
   if (limit > DEBUG_TRACE_RING) {
@@ -2379,10 +2446,15 @@ static void agent_cmd_screenshot(DebugServer* server, char const*,
                                  char** tokens, u32 count) {
   char const* path = nullptr;
   for (u32 i = 1; i < count; i++) {
-    if (strcmp(tokens[i], "--file") == 0 && i + 1 < count) {
+    if (strcmp(tokens[i], "--file") == 0) {
+      if (i + 1 >= count) {
+        agent_error(server, "bad_request", "screenshot --file needs a path", "");
+        return;
+      }
       path = tokens[++i];
-    } else if (!path) {
-      path = tokens[i];
+    } else {
+      agent_error(server, "bad_request", "screenshot needs --file PATH", "");
+      return;
     }
   }
   if (!path) {

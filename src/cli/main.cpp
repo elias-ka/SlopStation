@@ -5,17 +5,35 @@
 #include "session.h"
 
 #include <cstdio>
+#include <cstring>
 #include <print>
 
 static constexpr iz BIOS_PATH_BUFFER_SIZE = 1024;
 
-static Str prompt_bios_path(char* buffer, iz capacity) {
+enum class BiosPromptResult {
+  Ok,
+  Blank,
+  Eof,
+  TooLong,
+  ReadError,
+};
+
+static BiosPromptResult prompt_bios_path(char* buffer, iz capacity) {
   std::print("BIOS path: ");
   std::fflush(stdout);
   if (!std::fgets(buffer, (int)capacity, stdin)) {
-    return {};
+    return std::feof(stdin) ? BiosPromptResult::Eof
+                            : BiosPromptResult::ReadError;
   }
-  return str_trim(str_from_cstr(buffer));
+  iz len = (iz)std::strlen(buffer);
+  if (len > 0 && buffer[len - 1] != '\n' && !std::feof(stdin)) {
+    int c;
+    while ((c = std::getc(stdin)) != '\n' && c != EOF) {
+    }
+    return BiosPromptResult::TooLong;
+  }
+  return str_trim(str_from_cstr(buffer)).len == 0 ? BiosPromptResult::Blank
+                                                   : BiosPromptResult::Ok;
 }
 
 static bool always_continue(void*) { return true; }
@@ -41,11 +59,21 @@ int main(int argc, char** argv) {
 
   char bios_buffer[BIOS_PATH_BUFFER_SIZE] = {};
   if (options.bios.len == 0 && options.exe.len == 0 && options.cd.len == 0) {
-    options.bios = prompt_bios_path(bios_buffer, (iz)sizeof(bios_buffer));
-    if (options.bios.len == 0) {
-      LOG_ERROR(Host, "no BIOS path provided");
+    BiosPromptResult prompt = prompt_bios_path(bios_buffer, (iz)sizeof(bios_buffer));
+    if (prompt != BiosPromptResult::Ok) {
+      if (prompt == BiosPromptResult::Blank) {
+        LOG_ERROR(Host, "no BIOS path provided");
+      } else if (prompt == BiosPromptResult::TooLong) {
+        LOG_ERROR(Host, "BIOS path exceeds {} characters",
+                  BIOS_PATH_BUFFER_SIZE - 2);
+      } else if (prompt == BiosPromptResult::Eof) {
+        LOG_ERROR(Host, "BIOS path input closed");
+      } else {
+        LOG_ERROR(Host, "could not read BIOS path");
+      }
       return 1;
     }
+    options.bios = str_trim(str_from_cstr(bios_buffer));
   }
 
   Launch launch{};

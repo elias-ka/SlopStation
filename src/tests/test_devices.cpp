@@ -319,7 +319,11 @@ void test_trace_dev() {
   check(trace.pc_entries == 2, "trace tracks distinct PCs");
 
   // The access log stops at the cap but the PC samples continue.
-  trace.lines = TRACE_DEV_MAX_LINES;
+  for (u32 i = 2; i < TRACE_DEV_MAX_LINES; i++) {
+    trace_dev_access(&trace, 7, 101 + i, 0x80001000 + i, "spu", 0, true, 0);
+  }
+  check(trace.lines == TRACE_DEV_MAX_LINES && !trace.cap_hit,
+        "access log reaches the cap");
   trace_dev_access(&trace, 7, 103, 0x80001000, "spu", 0, true, 0);
   check(trace.cap_hit && trace.lines == TRACE_DEV_MAX_LINES,
         "trace caps access lines");

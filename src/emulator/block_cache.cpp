@@ -66,7 +66,6 @@ static bool cop0_writes_sr(u32 rs, u32 rd, u32 funct) {
 
 static void decode_coprocessor(CachedOp* op, BlockOp id, InstFields const& f) {
   op->id = id;
-  op->flags |= BLOCK_OP_CAN_FAULT;
   if (f.rs == 0) {
     set_writes(op, f.rt);
   }
@@ -126,7 +125,7 @@ static u16 block_index(CodeCache const* cache, CachedBlock const* block) {
 
 static bool block_chunk_index(u32 pc, u32* out) {
   u32 const segment = pc >> BLOCK_PC_SEGMENT_SHIFT;
-  u32 segment_index = 0;
+  u32 segment_index;
   if (segment == 0u) {
     segment_index = 0;
   } else if (segment == 4u) {
@@ -309,12 +308,10 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
       break;
     case 0x0C:
       op->id = BlockOp::Syscall;
-      op->flags |= BLOCK_OP_CAN_FAULT;
-      break;
+          break;
     case 0x0D:
       op->id = BlockOp::Break;
-      op->flags |= BLOCK_OP_CAN_FAULT;
-      break;
+          break;
     case 0x10:
       set_rd_op(op, BlockOp::Mfhi);
       break;
@@ -340,13 +337,13 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
       op->id = BlockOp::Divu;
       break;
     case 0x20:
-      set_rd_op(op, BlockOp::Add, BLOCK_OP_CAN_FAULT);
+      set_rd_op(op, BlockOp::Add);
       break;
     case 0x21:
       set_rd_op(op, BlockOp::Addu);
       break;
     case 0x22:
-      set_rd_op(op, BlockOp::Sub, BLOCK_OP_CAN_FAULT);
+      set_rd_op(op, BlockOp::Sub);
       break;
     case 0x23:
       set_rd_op(op, BlockOp::Subu);
@@ -370,7 +367,6 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
       set_rd_op(op, BlockOp::Sltu);
       break;
     default:
-      op->flags |= BLOCK_OP_CAN_FAULT;
       break;
     }
     break;
@@ -422,7 +418,7 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
     break;
 
   case 0x08:
-    set_rt_op(op, BlockOp::Addi, imm_se(f), BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Addi, imm_se(f));
     break;
 
   case 0x09:
@@ -472,8 +468,7 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
       *control = true;
     } else {
       op->id = BlockOp::Cop2;
-      op->flags |= BLOCK_OP_CAN_FAULT;
-      if (gte_reads_reg(f.rs)) {
+          if (gte_reads_reg(f.rs)) {
         set_writes(op, f.rt);
         // A GTE register read has the same load-delay behavior as an
         // integer load.
@@ -490,77 +485,76 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
     break;
 
   case 0x20:
-    set_rt_op(op, BlockOp::Lb, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lb, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x21:
-    set_rt_op(op, BlockOp::Lh, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lh, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x22:
-    set_rt_op(op, BlockOp::Lwl, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lwl, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x23:
-    set_rt_op(op, BlockOp::Lw, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lw, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x24:
-    set_rt_op(op, BlockOp::Lbu, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lbu, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x25:
-    set_rt_op(op, BlockOp::Lhu, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lhu, imm_se(f), BLOCK_OP_LOADS);
     break;
   case 0x26:
-    set_rt_op(op, BlockOp::Lwr, imm_se(f), BLOCK_OP_LOADS | BLOCK_OP_CAN_FAULT);
+    set_rt_op(op, BlockOp::Lwr, imm_se(f), BLOCK_OP_LOADS);
     break;
 
   case 0x28:
-    set_imm_op(op, BlockOp::Sb, imm_se(f), BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Sb, imm_se(f), BLOCK_OP_STORE);
     break;
   case 0x29:
-    set_imm_op(op, BlockOp::Sh, imm_se(f), BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Sh, imm_se(f), BLOCK_OP_STORE);
     break;
   case 0x2A:
     set_imm_op(op, BlockOp::Swl, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
   case 0x2B:
-    set_imm_op(op, BlockOp::Sw, imm_se(f), BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Sw, imm_se(f), BLOCK_OP_STORE);
     break;
   case 0x2E:
     set_imm_op(op, BlockOp::Swr, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
 
   case 0x30:
-    set_imm_op(op, BlockOp::Lwc0, imm_se(f), BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Lwc0, imm_se(f));
     break;
   case 0x31:
-    set_imm_op(op, BlockOp::Lwc1, imm_se(f), BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Lwc1, imm_se(f));
     break;
   case 0x32:
-    set_imm_op(op, BlockOp::Lwc2, imm_se(f), BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Lwc2, imm_se(f));
     break;
   case 0x33:
-    set_imm_op(op, BlockOp::Lwc3, imm_se(f), BLOCK_OP_CAN_FAULT);
+    set_imm_op(op, BlockOp::Lwc3, imm_se(f));
     break;
 
   case 0x38:
     set_imm_op(op, BlockOp::Swc0, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
   case 0x39:
     set_imm_op(op, BlockOp::Swc1, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
   case 0x3A:
     set_imm_op(op, BlockOp::Swc2, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
   case 0x3B:
     set_imm_op(op, BlockOp::Swc3, imm_se(f),
-               BLOCK_OP_STORE | BLOCK_OP_CAN_FAULT);
+               BLOCK_OP_STORE);
     break;
 
   default:
-    op->flags |= BLOCK_OP_CAN_FAULT;
     break;
   }
 
@@ -736,9 +730,6 @@ void code_cache_clear_jit_state(CachedBlock* block) {
 }
 
 static void compiled_list_add(CodeCache* cache, CachedBlock* block) {
-  if (block->compiled_index != BLOCK_NO_INDEX) {
-    return;
-  }
   DCHECK(cache->compiled_count < cache->block_count);
   u16 const index = block_index(cache, block);
   block->compiled_index = (u16)cache->compiled_count;
@@ -889,7 +880,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
 
   assign_load_modes(block->ops, (u32)n);
 
-  if (block->slot_index != BLOCK_NO_SLOT && block->slot_index > 0) {
+  if (block->slot_index > 0) {
     BlockOp const branch = (BlockOp)block->ops[block->slot_index - 1].id;
     if (branch == BlockOp::Jal || branch == BlockOp::Jalr) {
       block->flags |= BLOCK_FLAG_ENDS_CALL;
@@ -965,26 +956,11 @@ bool code_cache_words_match(CachedBlock const* block, Bus* bus) {
   return true;
 }
 
-void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address) {
-  DCHECK(cache);
-  DCHECK(bus);
-  DCHECK(cache->ram_code_bits);
-  u32 const word = ram_code_word_index(address);
-  if (!ram_code_bit_set(cache, word)) {
-    return;
-  }
-  bus->code_generation++;
-  bus->immediate = true;
-}
-
 void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
                                    u32 words) {
   DCHECK(cache);
   DCHECK(bus);
   DCHECK(cache->ram_code_bits);
-  if (words == 0) {
-    return;
-  }
   // Callers pass a contiguous physical-RAM run, so the covered bits are a
   // single span within ram_code_bits.
   u32 const first_word = ram_code_word_index(address);
@@ -1128,9 +1104,6 @@ bool code_cache_compile_jit(CodeCache* cache, Bus* bus, CachedBlock* block) {
   }
   if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
     block->hot++;
-  }
-  if (block->hot < BLOCK_JIT_HOT_THRESHOLD) {
-    return false;
   }
   block->jit_entry = cache->jit->compile(cache->jit->ctx, bus, block);
   block->jit_state = block->jit_entry ? JitState::Compiled : JitState::Rejected;

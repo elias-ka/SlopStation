@@ -298,7 +298,7 @@ static u32 dma_ram_read_word(Machine* machine, u32 address) {
 
 static void dma_ram_write_word(Machine* machine, u32 address, u32 value) {
   mem_copy(dma_ram_byte(machine, address), &value, (iz)sizeof(value));
-  code_cache_note_dma_ram_write(&machine->cache, &machine->bus, address);
+  code_cache_note_dma_ram_range(&machine->cache, &machine->bus, address, 1);
 }
 
 static bool dma_trace_active(Machine const* machine) {

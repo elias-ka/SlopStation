@@ -6,9 +6,9 @@
 
 struct Bus;
 
-// Straight-line instruction blocks decoded from main RAM. The block runner
+// Straight-line instruction blocks decoded from guest memory. The block runner
 // keeps the per-instruction architectural semantics of `cpu_step`; only the
-// fetch and decode are cached. ps1_docs/cpu/cpuspecifications.md
+// fetch and decode are cached.
 enum : u32 {
   BLOCK_CACHE_BLOCKS = 16384,
   BLOCK_MAX_OPS = 24,
@@ -109,7 +109,6 @@ enum : u8 {
   BLOCK_OP_DELAY_SLOT = 1u << 0,
   BLOCK_OP_STORE = 1u << 1,
   BLOCK_OP_LOADS = 1u << 2,
-  BLOCK_OP_CAN_FAULT = 1u << 3,
   // The op is a delay slot whose taken branch leaves the extended block.
   BLOCK_OP_SIDE_EXIT = 1u << 4,
   // The block runner can execute this op with BlockState bookkeeping alone.
@@ -170,7 +169,7 @@ enum : u8 {
   BLOCK_FLAG_TRACE = 1u << 0,     // built with the extended fall-through policy
   BLOCK_FLAG_LOW_RAM = 1u << 1,   // revalidated from low RAM on every lookup
   BLOCK_FLAG_WRITES_SR = 1u << 2, // can change COP0 SR (mtc0 SR or RFE)
-  BLOCK_FLAG_RESIDENT = 1u << 3,  // linked into CodeCache::block_pages
+  BLOCK_FLAG_RESIDENT = 1u << 3,  // has a slot in the per-chunk LUT
   BLOCK_FLAG_ENDS_CALL = 1u << 4, // terminal control is Jal/Jalr
   BLOCK_FLAG_ENDS_RETURN = 1u << 5, // terminal control is Jr
 };
@@ -185,7 +184,7 @@ struct CachedBlock {
   u8 slot_index;
   u8 side_exit_count;
   u8 flags;      // BLOCK_FLAG_*
-  u16 page_next; // next block index in the same page, or BLOCK_NO_INDEX
+  u16 page_next; // next free block index, or BLOCK_NO_INDEX
   CachedOp ops[BLOCK_MAX_OPS];
   u32 words[BLOCK_MAX_OPS]; // flush revalidation
 
@@ -249,8 +248,8 @@ struct CodeCache {
   bool no_chain;
   JitBackend* jit;
 
-  // JIT bookkeeping shared with chained blocks. `jit_generation` retires all
-  // compiled spans when the bus mapping or guest flush changes; the watch
+  // JIT bookkeeping shared with chained blocks. `jit_generation` mirrors the
+  // bus code generation and `jit_map_generation` the map generation; the watch
   // list lets the chain resolver refuse an observation PC.
   u32 jit_generation;
   u32 jit_map_generation;
@@ -284,21 +283,18 @@ struct CodeCache {
   u8* ram_code_bits;
 };
 
-// True when `op` reads guest register `reg` (register 0 never counts). Used
-// by the builder's load-delay pass and by JIT liveness at compile time.
+// True when `op` reads guest register `reg`. Used by the builder's load-delay
+// pass and by JIT liveness at compile time.
 bool op_reads_reg(CachedOp const* op, u32 reg);
 
 void code_cache_init(CodeCache* cache, Arena* arena);
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count);
 
-// A DMA transfer writes RAM behind the CPU's instruction path. If the written
-// word belonged to an executed cached block, advance the code generation so
-// the block revalidates or rebuilds instead of serving cleared code forever.
-void code_cache_note_dma_ram_write(CodeCache* cache, Bus* bus, u32 address);
-
-// Range form for a contiguous run of `words` 32-bit physical-RAM words. Bumps
-// the generation at most once when any word is covered by cached code.
+// A DMA transfer writes RAM behind the CPU's instruction path. If any word in
+// this contiguous run of `words` 32-bit physical-RAM words belonged to an
+// executed cached block, advance the code generation so the block revalidates
+// or rebuilds instead of serving cleared code forever.
 void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
                                    u32 words);
 

@@ -117,14 +117,43 @@ void test_log() {
   second.join();
   slop::log::shutdown();
   text = read_test_log(arena);
-  u32 ends = 0;
-  for (iz i = 0; i < text.len; i++) {
-    if (text.data[i] == '=') {
-      ends++;
+  bool seen[2][TEST_LOG_THREAD_WRITES] = {};
+  iz lines = 0;
+  Str rest = text;
+  while (rest.len > 0) {
+    Cut cut = str_cut(rest, '\n');
+    rest = cut.tail;
+    Str line = cut.head;
+    if (line.len == 0) {
+      continue;
     }
+    lines++;
+    check(str_starts_with(line, str_from_cstr("[machine] <info> test_base.cpp:")),
+          "concurrent line has the record header");
+    iz a_tag = str_find(line, str_from_cstr("thread a "));
+    iz b_tag = str_find(line, str_from_cstr("thread b "));
+    check((a_tag >= 0) != (b_tag >= 0),
+          "concurrent line names exactly one writer");
+    iz tag = a_tag >= 0 ? a_tag : b_tag;
+    u32 writer = a_tag >= 0 ? 0 : 1;
+    Str body{line.data + tag, line.len - tag};
+    check(body.len > 9 + 4 && str_ends_with(body, str_from_cstr("=end")),
+          "concurrent line ends with one complete record");
+    u32 id = 0;
+    for (iz i = 9; i < body.len - 4; i++) {
+      char c = body[i];
+      check(c >= '0' && c <= '9', "concurrent record id is decimal");
+      id = id * 10 + (u32)(c - '0');
+    }
+    check(id < TEST_LOG_THREAD_WRITES && !seen[writer][id],
+          "concurrent record appears once with a valid id");
+    seen[writer][id] = true;
   }
-  check(ends == 2 * TEST_LOG_THREAD_WRITES,
+  check(lines == 2 * TEST_LOG_THREAD_WRITES,
         "every concurrent record is one line");
+  for (u32 i = 0; i < TEST_LOG_THREAD_WRITES; i++) {
+    check(seen[0][i] && seen[1][i], "both writers emit every record");
+  }
 
   // A record larger than the format buffer keeps only the truncated bytes.
   std::remove(TEST_LOG_PATH);

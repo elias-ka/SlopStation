@@ -152,6 +152,8 @@ struct DebugServer {
   u32 agent_frames_run;
   char agent_line[DEBUG_AGENT_LINE_MAX];
   iz agent_line_len;
+  bool agent_line_too_long;
+  char const* agent_command;
   char snapshot_names[DEBUG_SNAPSHOT_SLOTS][DEBUG_AGENT_LINE_MAX];
   u32 trace_pc[DEBUG_TRACE_RING];
   u32 trace_pc_head;
@@ -1488,9 +1490,12 @@ static void agent_error(DebugServer* server, char const* code,
   agent_send(server, {server->text, len});
 }
 
-static bool agent_read_line(DebugServer* server, u32 timeout_ms, char* line,
-                            iz cap) {
+enum class AgentLineStatus : u8 { Timeout, Ok, TooLong };
+
+static AgentLineStatus agent_read_line(DebugServer* server, u32 timeout_ms,
+                                       char* line, iz cap) {
   iz at = 0;
+  bool too_long = server->agent_line_too_long;
   if (server->agent_line_len > 0) {
     at = server->agent_line_len;
     mem_copy(line, server->agent_line, at);
@@ -1498,19 +1503,27 @@ static bool agent_read_line(DebugServer* server, u32 timeout_ms, char* line,
   for (;;) {
     char c = 0;
     if (!read_byte(server, &c, timeout_ms)) {
-      server->agent_line_len = at;
-      if (at > 0) {
+      server->agent_line_len = too_long ? 0 : at;
+      server->agent_line_too_long = too_long;
+      if (at > 0 && !too_long) {
         mem_copy(server->agent_line, line, at);
       }
-      return false;
+      return AgentLineStatus::Timeout;
     }
     if (c == '\n') {
       server->agent_line_len = 0;
+      server->agent_line_too_long = false;
       line[at] = 0;
-      return true;
+      return too_long ? AgentLineStatus::TooLong : AgentLineStatus::Ok;
     }
-    if (c != '\r' && at < cap - 1) {
+    if (c == '\r' || too_long) {
+      continue;
+    }
+    if (at < cap - 1) {
       line[at++] = c;
+    } else {
+      too_long = true;
+      at = 0;
     }
   }
 }
@@ -2702,8 +2715,11 @@ static bool agent_should_step(DebugServer* server) {
   if (server->halted) {
     debug_server_reject_pending_clients(server);
     char line[DEBUG_AGENT_LINE_MAX];
-    if (agent_read_line(server, DEBUG_POLL_TIMEOUT_MS, line,
-                        (iz)sizeof(line))) {
+    AgentLineStatus status =
+        agent_read_line(server, DEBUG_POLL_TIMEOUT_MS, line, (iz)sizeof(line));
+    if (status == AgentLineStatus::TooLong) {
+      agent_error(server, "bad_request", "request line is too long", "");
+    } else if (status == AgentLineStatus::Ok) {
       if (strcmp(line, AGENT_INTERRUPT_COMMAND) == 0) {
         agent_stop(server, "interrupt", 0);
       } else {
@@ -2736,7 +2752,11 @@ static bool agent_should_step(DebugServer* server) {
   }
   if (os_socket_wait_readable(server->client, 0)) {
     char line[DEBUG_AGENT_LINE_MAX];
-    if (agent_read_line(server, 0, line, (iz)sizeof(line))) {
+    AgentLineStatus status =
+        agent_read_line(server, 0, line, (iz)sizeof(line));
+    if (status == AgentLineStatus::TooLong) {
+      agent_error(server, "bad_request", "request line is too long", "");
+    } else if (status == AgentLineStatus::Ok) {
       if (strcmp(line, AGENT_INTERRUPT_COMMAND) == 0) {
         agent_stop(server, "interrupt", 0);
         return false;

@@ -723,7 +723,9 @@ int main(int argc, char** argv) {
   if (os_executable_dir(arena, &log_directory)) {
     Str log_path =
         str_join(arena, log_directory, str_from_cstr("slopstation.log"));
-    (void)slop::log::add_file_sink(log_path, LOG_FILE_LIMIT_BYTES);
+    if (!slop::log::add_file_sink(log_path, LOG_FILE_LIMIT_BYTES)) {
+      LOG_ERROR(Shell, "could not open {} for logging", log_path);
+    }
   }
   LOG_INFO(Shell, "slopstation started");
 

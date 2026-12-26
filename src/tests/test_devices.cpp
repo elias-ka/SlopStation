@@ -2,6 +2,7 @@
 #include "base.h"
 #include "debug_server.h"
 #include "machine.h"
+#include "mips_constants.h"
 #include "mips_disasm.h"
 #include "rsp.h"
 #include "test_support.h"
@@ -464,6 +465,38 @@ void test_mips_disasm() {
   check(str_contains(str_from_cstr(text), "addu"), "disasm addu registers");
   mips_disasm_word(0x80010000, 0xFFFFFFFF, text, (iz)sizeof(text));
   check(str_contains(str_from_cstr(text), ".word"), "disasm unknown");
+
+  u32 const rfe = (OP_COP0 << INST_OPCODE_SHIFT) |
+                  (COP0_RS_CO << INST_RS_SHIFT) | COP0_FUNCT_RFE;
+  mips_disasm_word(0x80010000, rfe, text, (iz)sizeof(text));
+  check(str_compare(str_from_cstr(text), "rfe") == 0, "disasm cop0 rfe");
+
+  u32 const cop0_other =
+      (OP_COP0 << INST_OPCODE_SHIFT) | (COP0_RS_CO << INST_RS_SHIFT);
+  mips_disasm_word(0x80010000, cop0_other, text, (iz)sizeof(text));
+  check(str_contains(str_from_cstr(text), ".word"),
+        "disasm cop0 non-rfe funct");
+
+  u32 const bc0f =
+      (OP_COP0 << INST_OPCODE_SHIFT) | (COP0_RS_BC0 << INST_RS_SHIFT) | 2u;
+  mips_disasm_word(0x80010000, bc0f, text, (iz)sizeof(text));
+  check(str_contains(str_from_cstr(text), "bc0f 0x8001000C"), "disasm bc0f");
+
+  u32 const bc0t = (OP_COP0 << INST_OPCODE_SHIFT) |
+                   (COP0_RS_BC0 << INST_RS_SHIFT) | (1u << INST_RT_SHIFT) | 2u;
+  mips_disasm_word(0x80010000, bc0t, text, (iz)sizeof(text));
+  check(str_contains(str_from_cstr(text), "bc0t 0x8001000C"), "disasm bc0t");
+
+  u32 const mfc1 = (OP_COP1 << INST_OPCODE_SHIFT) |
+                   (COP_RS_MFC << INST_RS_SHIFT) | (8u << INST_RT_SHIFT) |
+                   (4u << INST_RD_SHIFT);
+  mips_disasm_word(0x80010000, mfc1, text, (iz)sizeof(text));
+  check(str_contains(str_from_cstr(text), "mfc1 $t0, $4"), "disasm mfc1");
+
+  u32 const bc2t = (OP_COP2 << INST_OPCODE_SHIFT) |
+                   (COP2_RS_BC2 << INST_RS_SHIFT) | (1u << INST_RT_SHIFT) | 2u;
+  mips_disasm_word(0x80010000, bc2t, text, (iz)sizeof(text));
+  check(str_contains(str_from_cstr(text), "bc2t 0x8001000C"), "disasm bc2t");
 }
 
 void test_agent_protocol() {

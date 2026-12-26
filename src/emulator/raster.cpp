@@ -9,11 +9,6 @@
 #include <intrin.h>
 #endif
 
-// The rasterizer targets the hardware frame buffer directly.
-// ps1_docs/gpu/video-memory-vram.md
-inline constexpr s32 RASTER_WIDTH = 1024;
-inline constexpr s32 RASTER_HEIGHT = 512;
-
 // Color and texture-coordinate fixed-point scales used by the span walkers.
 inline constexpr s32 COLOR_ONE = 256;
 inline constexpr s64 TEXTURE_ONE = (s64)1 << 16;

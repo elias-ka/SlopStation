@@ -2,6 +2,7 @@
 
 #include "base.h"
 #include "bit_field.h"
+#include "bus.h"
 #include "memory_card.h"
 #include "pad.h"
 
@@ -9,7 +10,9 @@
 enum : u32 {
   SIO0_BASE = 0x1F801040,
   SIO0_SIZE = 0x10,
-  SIO0_IO_OFFSET = SIO0_BASE - 0x1F801000,
+  SIO0_IO_OFFSET = SIO0_BASE - BUS_IO_REGION_BASE,
+
+  SIO0_PORT_COUNT = 2,
 
   SIO0_OFFSET_DR = 0x0,
   SIO0_OFFSET_STAT = 0x4,
@@ -101,7 +104,7 @@ struct Sio0 {
   void* pad_output_ctx;
 
   Sio0Device active;
-  Sio0Port port[2];
+  Sio0Port port[SIO0_PORT_COUNT];
 };
 
 void sio0_reset(Sio0* sio0);

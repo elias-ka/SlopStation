@@ -3,7 +3,6 @@
 #include "cpu.h"
 
 enum : u32 {
-  BIOS_PHYS_ADDRESS_MASK = 0x1FFFFFFFu,
   BIOS_TTY_CALL_PUTC = 0x3Cu,
   BIOS_TTY_CALL_PUTCHAR = 0x3Du,
   BIOS_TTY_ARG_REG = 4u,
@@ -48,7 +47,7 @@ bool tty_contains_from(Tty* tty, Str needle, iz* cursor) {
 void tty_poll_bios(Tty* tty, Cpu* cpu) {
   // BIOS TTY output captures the character argument at the putchar hook
   // entries A0h/3Ch and B0h/3Dh.
-  u32 const pc = cpu->pc & BIOS_PHYS_ADDRESS_MASK;
+  u32 const pc = cpu->pc & BUS_PHYSICAL_MASK;
   u32 const call = cpu->gpr[BIOS_TTY_CALL_REG];
   bool const putc = (pc == BIOS_TTY_ENTRY_A && call == BIOS_TTY_CALL_PUTC) ||
                     (pc == BIOS_TTY_ENTRY_B && call == BIOS_TTY_CALL_PUTCHAR);

@@ -7,8 +7,8 @@
 
 #include <cstdio>
 
-inline constexpr u32 GPU_VRAM_WIDTH = 1024;
-inline constexpr u32 GPU_VRAM_HEIGHT = 512;
+inline constexpr u32 GPU_VRAM_WIDTH = (u32)RASTER_WIDTH;
+inline constexpr u32 GPU_VRAM_HEIGHT = (u32)RASTER_HEIGHT;
 inline constexpr iz GPU_VRAM_PIXELS = (iz)GPU_VRAM_WIDTH * GPU_VRAM_HEIGHT;
 
 // Largest GP0 rendering packet: a textured Gouraud quad carries 11 parameter

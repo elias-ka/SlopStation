@@ -4,7 +4,6 @@
 
 enum : u32 {
   RETURN_ADDRESS_OFFSET = 8u,
-  PHYSICAL_ADDRESS_MASK = 0x1FFFFFFFu,
   WATCH_HASH_MULTIPLIER = 0x9E3779B1u,
   WATCH_HASH_SHIFT = 26u,
   SHIFT_AMOUNT_MASK = 31u,
@@ -154,7 +153,8 @@ static void execute(Cpu* cpu, Bus* bus, u32 inst);
 // still points at it so the BIOS handler can advance past it.
 static bool is_gte_command(u32 inst) {
   u32 const rs = (inst >> INST_RS_SHIFT) & INST_REG_MASK;
-  return (inst >> 26) == OP_COP2 && rs >= COP2_RS_COMMAND_BASE;
+  return (inst >> INST_OPCODE_SHIFT) == OP_COP2 &&
+         rs >= COP2_RS_COMMAND_BASE;
 }
 
 static void check_interrupt(Cpu* cpu, Bus* bus) {
@@ -977,7 +977,7 @@ static void op_swc2(Cpu* cpu, Bus* bus, InstFields f) {
 
 static void execute(Cpu* cpu, Bus* bus, u32 inst) {
   InstFields const f = decode_fields(inst);
-  switch (inst >> 26) {
+  switch (inst >> INST_OPCODE_SHIFT) {
   case OP_SPECIAL:
     op_special(cpu, bus, f);
     break;
@@ -1694,7 +1694,7 @@ static void stats_record(ExecutionStats* stats, u64* tier_ticks,
   } else if (bus_fetch_is_bios(bus, pc)) {
     stats->bios_cycles += cycles;
   } else {
-    u32 const paddr = pc & PHYSICAL_ADDRESS_MASK;
+    u32 const paddr = pc & BUS_PHYSICAL_MASK;
     if (paddr < BUS_LOW_RAM_SIZE) {
       stats->low_ram_cycles += cycles;
     } else if (paddr >= BUS_SCRATCH_BASE &&

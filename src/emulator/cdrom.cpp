@@ -98,7 +98,6 @@ enum : u32 {
   CDROM_XA_FULL_RATE = 37800,
   CDROM_XA_HALF_RATE = 18900,
   CDROM_XA_OUTPUT_RATE = 44100,
-  CDROM_INVALID_LBA = 0xFFFFFFFFu,
   CDROM_DMA_WORD_SIZE = 4,
 };
 
@@ -527,7 +526,7 @@ void cdrom_reset(Cdrom* cdrom) {
   iz const state_offset = (iz)((u8*)&cdrom->bank - (u8*)cdrom);
   mem_zero(&cdrom->bank, (iz)sizeof(*cdrom) - state_offset);
   cdrom->trace = trace;
-  cdrom->last_data_lba = CDROM_INVALID_LBA;
+  cdrom->last_data_lba = DISC_LBA_UNSET;
   cdrom->atv[CDROM_ATV_L_TO_L] = CDROM_ATV_UNITY;
   cdrom->atv[CDROM_ATV_R_TO_R] = CDROM_ATV_UNITY;
 }
@@ -750,7 +749,7 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
       cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_CANNOT_EXECUTE);
       break;
     }
-    u32 lba = (cdrom->reading && cdrom->last_data_lba != CDROM_INVALID_LBA)
+    u32 lba = (cdrom->reading && cdrom->last_data_lba != DISC_LBA_UNSET)
                   ? cdrom->last_data_lba
                   : cdrom->position_lba;
     DiscSector sector;

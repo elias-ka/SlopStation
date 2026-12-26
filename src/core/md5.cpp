@@ -35,7 +35,6 @@ static constexpr iz MD5_WORD_COUNT = 16;
 static constexpr iz MD5_LENGTH_OFFSET = 56;
 static constexpr u8 MD5_PADDING_BYTE = 0x80;
 static constexpr iz MD5_DIGEST_BYTES = 16;
-static constexpr iz MD5_HEX_LENGTH = 32;
 
 static void md5_block(u32 state[4], u8 const* block) {
   u32 words[MD5_WORD_COUNT];
@@ -107,7 +106,7 @@ Md5Digest md5_hash(u8 const* data, iz size) {
   return digest;
 }
 
-void md5_hex(Md5Digest digest, char out[33]) {
+void md5_hex(Md5Digest digest, char out[MD5_HEX_LENGTH + 1]) {
   static constexpr char HEX[] = "0123456789abcdef";
   for (iz i = 0; i < MD5_DIGEST_BYTES; i++) {
     u8 value = digest.bytes[i];

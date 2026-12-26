@@ -176,7 +176,7 @@ struct Machine {
   u64 trace_last_cycle;
   bool scheduler_started;
   bool watch_ack;
-  u8 io_regs[0x1000];
+  u8 io_regs[BUS_IO_REGION_SIZE];
 };
 
 Machine* machine_create(Arena* persistent, MachineConfig const& config);

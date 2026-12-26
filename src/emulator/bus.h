@@ -3,6 +3,7 @@
 #include "base.h"
 
 enum : u32 {
+  BUS_PHYSICAL_MASK = 0x1FFFFFFFu,
   BUS_RAM_BASE = 0x00000000,
   BUS_RAM_SIZE = 0x200000,
   BUS_RAM_MIRROR_SIZE = 0x800000,
@@ -16,6 +17,11 @@ enum : u32 {
   BUS_BIOS_BASE = 0x1FC00000,
   BUS_BIOS_SIZE = 0x80000,
   BUS_BIOS_MIRROR_END = 0x20000000,
+  // ps1_docs/system/memorymap.md: on-die I/O block.
+  BUS_IO_REGION_BASE = 0x1F801000u,
+  BUS_IO_REGION_SIZE = 0x1000u,
+  // CPU data-cycle cost of a main-RAM access. ps1_docs/cpu/cpuspecifications.md
+  BUS_RAM_CYCLES = 7u,
 };
 
 // Software fast path. Pages are indexed by the full virtual address, so segment

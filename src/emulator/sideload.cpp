@@ -6,7 +6,6 @@ bool sideload_at_hook(u32 pc) { return pc == SIDELOAD_HOOK_PC; }
 
 // PS-X EXE header layout. ps1_docs/cdr/cdromfileformats/executables.md
 enum : iz {
-  EXE_HEADER_SIZE = 0x800,
   EXE_MAGIC_SIZE = 8,
   EXE_ENTRY_OFFSET = 0x10,
   EXE_GP_OFFSET = 0x14,
@@ -17,7 +16,6 @@ enum : iz {
 };
 
 enum : u32 {
-  EXE_ADDRESS_MASK = 0x1FFFFFFF,
   EXE_DEFAULT_STACK = 0x801FFFF0,
 };
 
@@ -36,7 +34,7 @@ bool slop_exe_load(Machine* machine, Str exe_data, SlopExe* out) {
   u32 sp_base = read_u32le(exe_data.data + EXE_SP_BASE_OFFSET);
   u32 sp_offset = read_u32le(exe_data.data + EXE_SP_OFFSET_OFFSET);
 
-  u32 physical = load_address & EXE_ADDRESS_MASK;
+  u32 physical = load_address & BUS_PHYSICAL_MASK;
   if (physical >= BUS_RAM_SIZE || size > BUS_RAM_SIZE - physical) {
     return false;
   }

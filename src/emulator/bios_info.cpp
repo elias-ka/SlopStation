@@ -58,17 +58,14 @@ static constexpr KnownBios KNOWN_PS1_BIOS[] = {
      BiosFastBootType::Type1, "476d68a94ccec3b9c8303bbd1daf2810"},
 };
 
-// md5_hex emits 32 lowercase hex digits and a terminator.
-static constexpr iz BIOS_MD5_HEX_LENGTH = 32;
-
 KnownBios const* bios_identify(u8 const* image, iz size) {
   if (!image || size != (iz)BUS_BIOS_SIZE) {
     return nullptr;
   }
-  char digest[BIOS_MD5_HEX_LENGTH + 1];
+  char digest[MD5_HEX_LENGTH + 1];
   md5_hex(md5_hash(image, size), digest);
   for (KnownBios const& entry : KNOWN_PS1_BIOS) {
-    if (memcmp(digest, entry.md5, BIOS_MD5_HEX_LENGTH) == 0) {
+    if (memcmp(digest, entry.md5, MD5_HEX_LENGTH) == 0) {
       return &entry;
     }
   }

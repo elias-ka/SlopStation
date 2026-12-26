@@ -1554,7 +1554,7 @@ void test_jit_overflow_differential() {
     u32 pc = 0x00168000u + i * 0x60u;
     u32 pos = pc;
     emit_test_load_imm(bus, &pos, 8, item.rs);
-    if ((item.op_inst >> 26) == 0) {
+    if ((item.op_inst >> INST_OPCODE_SHIFT) == 0) {
       emit_test_load_imm(bus, &pos, 9, item.rt);
     }
     bus_write32(bus, pos, encode_i(0x04, 0, 0, 1)); // beq zero, zero, +1

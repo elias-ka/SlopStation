@@ -2,6 +2,10 @@
 
 #include "base.h"
 
+// Size of the PS-X EXE header, including the marker and padding.
+// ps1_docs/cdr/cdromfileformats/executables.md
+inline constexpr iz EXE_HEADER_SIZE = 0x800;
+
 // Console and media region. The PS-X EXE header marker and the CD-ROM license
 // area each name one of these, and the machine presents one console region to
 // software. The name avoids `Region`, which is the bus I/O map entry.

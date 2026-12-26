@@ -1,15 +1,14 @@
 #include "region.h"
 
 ConsoleRegion region_from_exe(Str exe_data, ConsoleRegion fallback) {
-  constexpr iz HEADER_SIZE = 0x800;
   constexpr iz MARKER_OFFSET = 0x4C;
-  if (exe_data.len < HEADER_SIZE) {
+  if (exe_data.len < EXE_HEADER_SIZE) {
     return fallback;
   }
 
   // The documented PS-X EXE marker starts at offset 4Ch with one of these
   // exact case-sensitive strings. ps1_docs/cdr/cdromfileformats/executables.md
-  Str marker{exe_data.data + MARKER_OFFSET, HEADER_SIZE - MARKER_OFFSET};
+  Str marker{exe_data.data + MARKER_OFFSET, EXE_HEADER_SIZE - MARKER_OFFSET};
   struct RegionMarker {
     Str prefix;
     ConsoleRegion region;

@@ -6,7 +6,6 @@
 enum : u32 {
   BLOCK_INSTRUCTION_BYTES = INST_BYTES,
   BLOCK_WORD_SHIFT = 2u,
-  BLOCK_PHYSICAL_MASK = 0x1FFFFFFFu,
   BLOCK_PC_SEGMENT_SHIFT = 29,
   BLOCK_PC_JUMP_MASK = 0xF0000000u,
   BLOCK_NO_REGISTER = 32,
@@ -135,7 +134,7 @@ static bool block_chunk_index(u32 pc, u32* out) {
   } else {
     return false;
   }
-  u32 const paddr = pc & BLOCK_PHYSICAL_MASK;
+  u32 const paddr = pc & BUS_PHYSICAL_MASK;
   u32 page;
   if (paddr < BUS_RAM_MIRROR_MAX) {
     page = paddr >> BLOCK_CHUNK_SHIFT;
@@ -272,7 +271,7 @@ static void decode_cached_op(Bus* bus, u32 pc, u32 inst, CachedOp* op,
   *control = false;
   *ends = false;
 
-  u32 opcode = inst >> 26;
+  u32 opcode = inst >> INST_OPCODE_SHIFT;
   switch (opcode) {
   case 0x00:
     switch (f.funct) {

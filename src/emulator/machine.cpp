@@ -36,7 +36,6 @@ enum : u32 {
   MACHINE_MAX_CHUNK_CYCLES = 0x7FFFFFFFu,
   MACHINE_MAX_DEVICE_DELTA = 0xFFFFFFFFu,
   MACHINE_NO_EVENT_CYCLES = 0xFFFFFFFFu,
-  MACHINE_PHYSICAL_ADDRESS_MASK = 0x1FFFFFFFu,
 
   // Watch aliases for the two low-RAM BIOS TTY call sites.
   MACHINE_TTY_SITE_COUNT = 2,
@@ -632,8 +631,9 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
                      machine_spu_write, machine, RegionKind::Sbus16));
   CHECK(bus_register(&machine->bus, MDEC_BASE, MDEC_SIZE, machine_mdec_read,
                      machine_mdec_write, machine, RegionKind::OnDie));
-  CHECK(bus_register(&machine->bus, 0x1F801000, 0x1000, machine_io_read,
-                     machine_io_write, machine, RegionKind::OnDie));
+  CHECK(bus_register(&machine->bus, BUS_IO_REGION_BASE, BUS_IO_REGION_SIZE,
+                     machine_io_read, machine_io_write, machine,
+                     RegionKind::OnDie));
   CHECK(bus_register(&machine->bus, 0x1F802000, 0x2000, machine_dummy_read,
                      machine_dummy_write, nullptr, RegionKind::OnDie));
   CHECK(bus_register(&machine->bus, 0x1F000000, 0x800000, machine_dummy_read,
@@ -1213,7 +1213,7 @@ u32 machine_step(Machine* machine) {
     } else if (bus_fetch_is_bios(&machine->bus, stats_pc)) {
       stats->bios_cycles += cycles;
     } else {
-      u32 const paddr = stats_pc & MACHINE_PHYSICAL_ADDRESS_MASK;
+      u32 const paddr = stats_pc & BUS_PHYSICAL_MASK;
       if (paddr < BUS_LOW_RAM_SIZE) {
         stats->low_ram_cycles += cycles;
       } else if (paddr >= BUS_SCRATCH_BASE &&

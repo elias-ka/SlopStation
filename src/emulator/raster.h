@@ -3,6 +3,11 @@
 #include "base.h"
 #include "bit_field.h"
 
+// The rasterizer targets the hardware frame buffer directly.
+// ps1_docs/gpu/video-memory-vram.md
+inline constexpr s32 RASTER_WIDTH = 1024;
+inline constexpr s32 RASTER_HEIGHT = 512;
+
 // GP0(E1h) draw mode ("TPage") and GP0(E2h) texture window layouts.
 // ps1_docs/gpu/rendering-attributes.md. Bit 11 (page_y2) selects the second
 // VRAM bank on 2 MB models; the 1 MB model here ignores it. Bits 12-13 are

@@ -77,14 +77,10 @@ inline constexpr u32 JIT_RAS_SLOT_MASK = JIT_RETURN_STACK_SLOTS - 1u;
 
 // Scratchpad: KUSEG 1F800000h and its KSEG0 mirror 9F800000h, first 1 KiB.
 // ps1_docs/system/memorymap.md
-inline constexpr u32 JIT_SCRATCHPAD_BASE = 0x1F800000u;
-inline constexpr u32 JIT_SCRATCHPAD_RANGE_MASK = 0x7FFFFC00u;
-inline constexpr u32 JIT_SCRATCHPAD_OFFSET_MASK = 0x3FFu;
+inline constexpr u32 JIT_SCRATCHPAD_RANGE_MASK = 0x7FFFFFFFu & ~(BUS_SCRATCH_SIZE - 1u);
 
 // BIOS is the only fastmem region that charges bus-dependent data cycles.
 inline constexpr u32 JIT_BIOS_REGION_MASK = 0x1F000000u;
-// RAM data costs 7 cycles; emit_add_cycles already charged the 1-cycle fetch.
-inline constexpr u32 JIT_RAM_DATA_CYCLE_ADJUST = 6u;
 
 inline constexpr u32 JIT_SLOW_PC_HASH_MUL = 0x9E3779B1u;
 inline constexpr u32 JIT_LOW24_MASK = 0x00FFFFFFu;
@@ -654,7 +650,7 @@ static void emit_reload_cache(JitEncoder& a, JitRegCache const* cache) {
 // remain invalid and route through the checked bus path.
 // ps1_docs/system/memorymap.md
 static bool is_scratchpad_guest_va(u32 guest_va) {
-  return (guest_va & JIT_SCRATCHPAD_RANGE_MASK) == JIT_SCRATCHPAD_BASE;
+  return (guest_va & JIT_SCRATCHPAD_RANGE_MASK) == BUS_SCRATCH_BASE;
 }
 
 // A checked memory access that cannot use the direct fastmem path. The helper
@@ -728,7 +724,7 @@ static void emit_data_cost_branch(JitEncoder& a, x86::Gp addr_reg,
   emit_bios_data_cost(a);
   a.jmp(done);
   a.bind(ram_cost);
-  emit_add_cycles(a, JIT_RAM_DATA_CYCLE_ADJUST);
+  emit_add_cycles(a, (BUS_RAM_CYCLES - 1u));
   a.bind(done);
 }
 
@@ -752,10 +748,10 @@ static void emit_scratch_stub(JitEncoder& a, JitStub const& stub,
   // different base value; invalid addresses fall back to the checked slow
   // stub, which raises the documented bus fault.
   a.mov(x86::ecx, x86::edx);
-  a.sub(x86::ecx, asmjit::imm(JIT_SCRATCHPAD_BASE));
+  a.sub(x86::ecx, asmjit::imm(BUS_SCRATCH_BASE));
   a.test(x86::ecx, asmjit::imm(JIT_SCRATCHPAD_RANGE_MASK));
   a.jnz(stub.label);
-  a.and_(x86::edx, asmjit::imm(JIT_SCRATCHPAD_OFFSET_MASK));
+  a.and_(x86::edx, asmjit::imm((BUS_SCRATCH_SIZE - 1u)));
   if (stub.is_store) {
     JitRegCache cache{};
     cache_restore_mapping(&cache, stub.cache_guest, stub.cache_dirty);
@@ -945,7 +941,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     // invalid tail, so only the valid offset window is ever direct.
     if (!slow_pc && (addr & (width - 1u)) == 0 &&
         is_scratchpad_guest_va(addr)) {
-      u32 scratch_offset = addr & JIT_SCRATCHPAD_OFFSET_MASK;
+      u32 scratch_offset = addr & (BUS_SCRATCH_SIZE - 1u);
       if (is_store) {
         emit_scratch_store(a, &emit->cache, op, width,
                            x86::ptr(x86::rax, (s64)scratch_offset));
@@ -968,7 +964,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
         if ((addr & JIT_BIOS_REGION_MASK) != 0) {
           emit_bios_data_cost(a);
         } else {
-          emit_add_cycles(a, JIT_RAM_DATA_CYCLE_ADJUST);
+          emit_add_cycles(a, (BUS_RAM_CYCLES - 1u));
         }
         emit_memory_load_commit(a, op, &emit->cache, emit->future_reads[index]);
       }
@@ -1076,7 +1072,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
 
   a.bind(segment_ok);
   a.mov(x86::edx, x86::eax);
-  a.and_(x86::edx, asmjit::imm(0x1FFFFFFFu));
+  a.and_(x86::edx, asmjit::imm(BUS_PHYSICAL_MASK));
   a.cmp(x86::edx, asmjit::imm(bus->ram_mirror_size));
   a.jae(slow);
 
@@ -1092,7 +1088,7 @@ void emit_memory(JitEncoder& a, Bus const* bus, CachedOp const* op, u32 pc,
     // Fall through to the resume point.
   } else {
     emit_load_mem(a, x86::ptr(x86::r12, x86::rdx), width, sign);
-    emit_add_cycles(a, JIT_RAM_DATA_CYCLE_ADJUST);
+    emit_add_cycles(a, (BUS_RAM_CYCLES - 1u));
     a.jmp(commit);
   }
 

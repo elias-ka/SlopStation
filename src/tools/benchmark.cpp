@@ -499,13 +499,13 @@ static bool parse_game_presses(Str text, GameInput* input) {
     }
     Str button{item.data, at};
     Str frame_text{item.data + at + 1, item.len - at - 1};
-    u64 frame = 0;
+    u32 frame = 0;
     u16 bits = 0;
     if (!parse_pad_button(str_trim(button), &bits) ||
-        !parse_u64(str_trim(frame_text), &frame)) {
+        !parse_u32(str_trim(frame_text), &frame)) {
       return false;
     }
-    input->entries[input->count++] = {(u32)frame, bits};
+    input->entries[input->count++] = {frame, bits};
     pos = comma + 1;
   }
   return true;
@@ -519,8 +519,8 @@ static PadState game_pad_input(void* ctx, u32 port) {
   GameInput* input = (GameInput*)ctx;
   for (u32 i = 0; i < input->count; i++) {
     GamePress const& press = input->entries[i];
-    if (input->frame >= press.frame &&
-        input->frame < press.frame + GAME_PRESS_HOLD_FIELDS) {
+    if ((u64)input->frame >= press.frame &&
+        (u64)input->frame < (u64)press.frame + GAME_PRESS_HOLD_FIELDS) {
       state.buttons &= (u16)~press.buttons;
     }
   }
@@ -695,22 +695,34 @@ static bool run_game(Options const& options, RunResult* out) {
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
 
+  bool shot_ok = true;
   if (options.shot.len > 0) {
     Arena* scratch = arena_create(8 << 20);
     GpuDisplayArea area = gpu_display_area(&machine->gpu);
     u32* row = push_array(scratch, u32, area.width > 0 ? area.width : 1);
     char* path = str_to_cstr(scratch, options.shot);
+    shot_ok = false;
     if (FILE* file = std::fopen(path, "wb")) {
-      std::fprintf(file, "P6\n%u %u\n255\n", area.width, area.height);
-      for (u32 y = 0; y < area.height; y++) {
+      shot_ok = std::fprintf(file, "P6\n%u %u\n255\n", area.width,
+                             area.height) > 0;
+      for (u32 y = 0; y < area.height && shot_ok; y++) {
         gpu_display_row(&machine->gpu, area, y, row);
         for (u32 x = 0; x < area.width; x++) {
           u8 rgb[3] = {(u8)((row[x] >> 16) & 0xFF), (u8)((row[x] >> 8) & 0xFF),
                        (u8)(row[x] & 0xFF)};
-          std::fwrite(rgb, 1, 3, file);
+          if (std::fwrite(rgb, 1, 3, file) != 3) {
+            shot_ok = false;
+            break;
+          }
         }
       }
-      std::fclose(file);
+      if (std::fclose(file) != 0) {
+        shot_ok = false;
+      }
+    }
+    if (!shot_ok) {
+      std::println(stderr, "could not write shot: {}", options.shot);
+    } else {
       std::println("shot:      {} {}x{} (pc {:08x})", options.shot, area.width,
                    area.height, machine->cpu.pc);
     }
@@ -718,7 +730,7 @@ static bool run_game(Options const& options, RunResult* out) {
   }
 
   machine_destroy(machine);
-  return true;
+  return shot_ok;
 }
 
 static void print_profile(MachineProfile const& profile, f64 seconds,

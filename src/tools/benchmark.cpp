@@ -204,66 +204,65 @@ static bool parse_bench_path(std::string_view mode, BenchPath* out) {
   return true;
 }
 
-static bool parse_options(int argc, char** argv, Options* options) {
+// Returns 1 to continue, 0 when help was printed, and -1 on error.
+static int parse_options(int argc, char** argv, Options* options) {
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
     if (arg == "--rom") {
       if (i + 1 >= argc) {
         std::println(stderr, "--rom requires a path");
-        return false;
+        return -1;
       }
       options->rom = str_from_cstr(argv[++i]);
       options->rom_set = true;
     } else if (arg == "--bios") {
       if (i + 1 >= argc) {
         std::println(stderr, "--bios requires a path");
-        return false;
+        return -1;
       }
       options->bios = str_from_cstr(argv[++i]);
     } else if (arg == "--cd") {
       if (i + 1 >= argc) {
         std::println(stderr, "--cd requires a path");
-        return false;
+        return -1;
       }
       options->cd = str_from_cstr(argv[++i]);
     } else if (arg == "--shot") {
       if (i + 1 >= argc) {
         std::println(stderr, "--shot requires a path");
-        return false;
+        return -1;
       }
       options->shot = str_from_cstr(argv[++i]);
     } else if (arg == "--press") {
       if (i + 1 >= argc) {
         std::println(stderr, "--press requires a button@frame list");
-        return false;
+        return -1;
       }
       options->press = str_from_cstr(argv[++i]);
     } else if (arg == "--report") {
-      u64 report = 0;
-      if (i + 1 >= argc || !parse_u64(str_from_cstr(argv[++i]), &report)) {
+      if (i + 1 >= argc ||
+          !parse_u32(str_from_cstr(argv[++i]), &options->report)) {
         std::println(stderr, "invalid --report value, expected a field count");
-        return false;
+        return -1;
       }
-      options->report = (u32)report;
     } else if (arg == "--frames") {
-      u64 frames = 0;
-      if (i + 1 >= argc || !parse_u64(str_from_cstr(argv[++i]), &frames)) {
+      if (i + 1 >= argc ||
+          !parse_u32(str_from_cstr(argv[++i]), &options->frames)) {
         std::println(stderr,
                      "invalid --frames value, expected a non-negative integer");
-        return false;
+        return -1;
       }
-      options->frames = (u32)frames;
     } else if (arg == "--cycles") {
       if (i + 1 >= argc ||
           !parse_u64(str_from_cstr(argv[++i]), &options->cycles)) {
         std::println(stderr,
                      "invalid --cycles value, expected a non-negative integer");
-        return false;
+        return -1;
       }
     } else if (arg == "--path") {
       if (i + 1 >= argc) {
         std::println(stderr, "--path requires a mode");
-        return false;
+        return -1;
       }
       if (!parse_bench_path(argv[++i], &options->path)) {
         std::println(
@@ -271,7 +270,7 @@ static bool parse_options(int argc, char** argv, Options* options) {
             "invalid --path mode, expected precise, scheduled, both, nocache, "
             "jit, jit-gpu, jit-codegen, all, game, raster, transfers, gte, or "
             "spu");
-        return false;
+        return -1;
       }
     } else if (arg == "--profile") {
       options->profile = true;
@@ -290,32 +289,32 @@ static bool parse_options(int argc, char** argv, Options* options) {
     } else if (arg == "--jit") {
       if (i + 1 >= argc) {
         std::println(stderr, "--jit requires a mode (off, on, or auto)");
-        return false;
+        return -1;
       }
       if (!jit_mode_parse(str_from_cstr(argv[++i]), &options->jit)) {
         std::println(stderr, "invalid --jit mode, expected off, on, or auto");
-        return false;
+        return -1;
       }
     } else if (arg == "--fastmem") {
       if (i + 1 >= argc) {
         std::println(stderr, "--fastmem requires a mode (off, on, or auto)");
-        return false;
+        return -1;
       }
       if (!fastmem_mode_parse(str_from_cstr(argv[++i]), &options->fastmem)) {
         std::println(stderr,
                      "invalid --fastmem mode, expected off, on, or auto");
-        return false;
+        return -1;
       }
     } else if (arg == "--help" || arg == "-h") {
       usage(argv[0]);
-      return false;
+      return 0;
     } else {
       std::println(stderr, "unknown option: {}", arg);
       usage(argv[0]);
-      return false;
+      return -1;
     }
   }
-  return true;
+  return 1;
 }
 
 struct RunResult {
@@ -1805,7 +1804,11 @@ int main(int argc, char** argv) {
   DEFER({ slop::log::shutdown(); });
 
   Options options;
-  if (!parse_options(argc, argv, &options)) {
+  int parsed = parse_options(argc, argv, &options);
+  if (parsed == 0) {
+    return 0;
+  }
+  if (parsed < 0) {
     return 1;
   }
 

@@ -272,12 +272,12 @@ void test_disc_title_serial() {
   Str error;
   bool loaded =
       disc_load(&disc, str_from_cstr(path), DiscRegion::America, &error);
-  Str title = disc_title(&disc);
+  bool title_ok = disc_title(&disc) == Str{stem, stem_len};
+  disc_unload(&disc);
   bool removed = std::remove(path) == 0;
   check(loaded, "title image loads");
-  check(title == Str{stem, stem_len}, "path title beats serial");
+  check(title_ok, "path title beats serial");
   check(removed, "title image removed");
-  disc_unload(&disc);
 }
 void test_disc_sector() {
   u8 raw[DISC_SECTOR_SIZE];

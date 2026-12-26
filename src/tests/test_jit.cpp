@@ -1136,10 +1136,10 @@ void test_jit_memory_differential() {
   check(block != nullptr, "jit BIOS store block built");
   check_jit_block(machine, block, bios_store, "jit BIOS store discards");
 
-  // The DEV2 mirror keeps the same direct BIOS path through 0x1FF00000.
+  // The DEV2 mirror maps BIOS offset 0x70000 through 0x1FF70000.
   bus_write32(bus, 0x1F801010, 0x0016243Fu);
   u32 bios_mirror = 0x00100C00;
-  bus_write32(bus, bios_mirror + 0, 0x3C081FF0); // lui t0, 0x1FF0
+  bus_write32(bus, bios_mirror + 0, 0x3C081FF7); // lui t0, 0x1FF7
   bus_write32(bus, bios_mirror + 4, 0x8D090000); // lw t1, 0(t0)
   block = code_cache_lookup(cache, bus, bios_mirror, nullptr, 0);
   check(block != nullptr, "jit BIOS mirror block built");

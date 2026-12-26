@@ -810,6 +810,8 @@ void test_cdrom_command_edges() {
   cdrom_send_command(machine, CDROM_CMD_GETQ);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ERROR, "getq non-bcd point errors");
+  check((cdrom_result(machine) & CDROM_STAT_ERROR) != 0,
+        "getq non-bcd error status");
   check(cdrom_result(machine) == 0x10, "getq non-bcd error byte 10h");
   cdrom_clear_cause(machine);
   machine_step(machine);

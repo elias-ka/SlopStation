@@ -224,8 +224,13 @@ static void text_append_json_string(TextBuffer* text, char const* value) {
   }
 }
 
-static u32 parse_hex_u32(char const* text, iz len) {
-  u32 value = 0;
+// Strict base-10/base-16 parsers: reject bad characters, empty strings, and
+// values above u32 so overflow never turns a bound or address into 0.
+static bool parse_hex_u32(char const* text, iz len, u32* out) {
+  if (!out || !text || len <= 0) {
+    return false;
+  }
+  u64 value = 0;
   for (iz i = 0; i < len; i++) {
     char c = text[i];
     u32 digit = 0;
@@ -236,30 +241,48 @@ static u32 parse_hex_u32(char const* text, iz len) {
     } else if (c >= 'A' && c <= 'F') {
       digit = (u32)(c - 'A' + 10);
     } else {
-      break;
+      return false;
     }
     value = value * 16u + digit;
-  }
-  return value;
-}
-
-static u32 parse_dec_u32(char const* text, iz len) {
-  u32 value = 0;
-  for (iz i = 0; i < len; i++) {
-    if (text[i] < '0' || text[i] > '9') {
-      break;
+    if (value > 0xFFFFFFFFu) {
+      return false;
     }
-    value = value * 10u + (u32)(text[i] - '0');
   }
-  return value;
+  *out = (u32)value;
+  return true;
 }
 
-static u32 parse_u32_hex(char const* text) {
-  return (u32)std::strtoul(text, nullptr, 16);
+static bool parse_dec_u32(char const* text, iz len, u32* out) {
+  if (!out || !text || len <= 0) {
+    return false;
+  }
+  u64 value = 0;
+  for (iz i = 0; i < len; i++) {
+    char c = text[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    value = value * 10u + (u32)(c - '0');
+    if (value > 0xFFFFFFFFu) {
+      return false;
+    }
+  }
+  *out = (u32)value;
+  return true;
 }
 
-static u32 parse_u32_auto(char const* text) {
-  return (u32)std::strtoul(text, nullptr, 0);
+static bool parse_u32_hex(char const* text, u32* out) {
+  return parse_hex_u32(text, text ? (iz)strlen(text) : 0, out);
+}
+
+static bool parse_u32_auto(char const* text, u32* out) {
+  if (!out || !text || !text[0]) {
+    return false;
+  }
+  if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    return parse_hex_u32(text + 2, (iz)strlen(text + 2), out);
+  }
+  return parse_dec_u32(text, (iz)strlen(text), out);
 }
 
 static void init_registers(DebugServer* server) {
@@ -501,8 +524,9 @@ static bool receive_packet(DebugServer* server, char* payload, iz cap, iz* len,
         !read_byte(server, &checksum_text[1], timeout_ms)) {
       return false;
     }
-    u32 expected = parse_hex_u32(checksum_text, 2);
-    if (rsp_checksum(payload, body_len) != (u8)expected) {
+    u32 expected = 0;
+    if (!parse_hex_u32(checksum_text, 2, &expected) ||
+        rsp_checksum(payload, body_len) != (u8)expected) {
       if (!server->no_ack) {
         send_all(server, "-", 1);
       }
@@ -768,10 +792,21 @@ static bool debug_category_from_name(Str name, DebugFieldCategory* out) {
 
 static void monitor_disas(DebugServer* server, TextBuffer* text, char** tokens,
                           iz token_count) {
-  u32 address =
-      token_count >= 2 ? parse_u32_hex(tokens[1]) : server->machine->cpu.pc;
-  u32 instructions =
-      token_count >= 3 ? parse_u32_auto(tokens[2]) : DEBUG_DISAS_DEFAULT_COUNT;
+  u32 address = server->machine->cpu.pc;
+  if (token_count >= 2 &&
+      !parse_u32_hex(tokens[1], &address)) {
+    text_append(text, "invalid disassembly address\n");
+    send_console(server, {text->data, text->len});
+    send_ok(server);
+    return;
+  }
+  u32 instructions = DEBUG_DISAS_DEFAULT_COUNT;
+  if (token_count >= 3 && !parse_u32_auto(tokens[2], &instructions)) {
+    text_append(text, "invalid instruction count\n");
+    send_console(server, {text->data, text->len});
+    send_ok(server);
+    return;
+  }
   if (instructions > DEBUG_DISAS_MAX_COUNT) {
     instructions = DEBUG_DISAS_MAX_COUNT;
   }
@@ -974,8 +1009,13 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       send_empty(server);
       return;
     }
-    u32 offset = parse_hex_u32(range, (iz)strlen(range));
-    u32 count = parse_hex_u32(comma + 1, (iz)strlen(comma + 1));
+    u32 offset = 0;
+    u32 count = 0;
+    if (!parse_hex_u32(range, (iz)strlen(range), &offset) ||
+        !parse_hex_u32(comma + 1, (iz)strlen(comma + 1), &count)) {
+      send_empty(server);
+      return;
+    }
     char chunk_data[RSP_PACKET_MAX];
     iz chunk = rsp_xfer_chunk(chunk_data, (iz)sizeof(chunk_data), server->xml,
                               (iz)server->xml_len, offset, count);
@@ -984,8 +1024,9 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   }
   if (str_starts_with({payload, len}, QREGISTER_INFO_PREFIX)) {
     iz prefix_len = (iz)sizeof(QREGISTER_INFO_PREFIX) - 1;
-    u32 index = parse_hex_u32(payload + prefix_len, len - prefix_len);
-    if (index >= server->reg_count) {
+    u32 index = 0;
+    if (!parse_hex_u32(payload + prefix_len, len - prefix_len, &index) ||
+        index >= server->reg_count) {
       send_empty(server);
       return;
     }
@@ -1063,8 +1104,9 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
     return;
   }
   if (payload[0] == 'p') {
-    u32 index = parse_hex_u32(payload + 1, len - 1);
-    if (index >= server->reg_count) {
+    u32 index = 0;
+    if (!parse_hex_u32(payload + 1, len - 1, &index) ||
+        index >= server->reg_count) {
       send_error(server);
       return;
     }
@@ -1080,8 +1122,9 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       send_error(server);
       return;
     }
-    u32 index = parse_hex_u32(payload + 1, (iz)(equals - (payload + 1)));
-    if (index >= server->reg_count) {
+    u32 index = 0;
+    if (!parse_hex_u32(payload + 1, (iz)(equals - (payload + 1)), &index) ||
+        index >= server->reg_count) {
       send_error(server);
       return;
     }
@@ -1105,9 +1148,11 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       send_error(server);
       return;
     }
-    u32 address = parse_hex_u32(payload + 1, (iz)(comma - (payload + 1)));
-    u32 count = parse_hex_u32(comma + 1, (iz)(payload + len - comma - 1));
-    if (count > DEBUG_RSP_MEMORY_BLOCK_MAX) {
+    u32 address = 0;
+    u32 count = 0;
+    if (!parse_hex_u32(payload + 1, (iz)(comma - (payload + 1)), &address) ||
+        !parse_hex_u32(comma + 1, (iz)(payload + len - comma - 1), &count) ||
+        count > DEBUG_RSP_MEMORY_BLOCK_MAX) {
       send_error(server);
       return;
     }
@@ -1135,13 +1180,18 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       send_error(server);
       return;
     }
-    u32 address = parse_hex_u32(payload + 1, (iz)(comma - (payload + 1)));
-    char* colon = find_byte(comma + 1, (iz)(payload + len - comma - 1), ':');
-    if (!colon) {
+    u32 address = 0;
+    u32 count = 0;
+    char* colon = nullptr;
+    if (!parse_hex_u32(payload + 1, (iz)(comma - (payload + 1)), &address)) {
       send_error(server);
       return;
     }
-    u32 count = parse_hex_u32(comma + 1, (iz)(colon - comma - 1));
+    colon = find_byte(comma + 1, (iz)(payload + len - comma - 1), ':');
+    if (!colon || !parse_hex_u32(comma + 1, (iz)(colon - comma - 1), &count)) {
+      send_error(server);
+      return;
+    }
     u8 bytes[DEBUG_RSP_MEMORY_BLOCK_MAX];
     if (count > (u32)sizeof(bytes)) {
       send_error(server);
@@ -1176,9 +1226,14 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       return;
     }
     char* second = find_byte(first + 1, (iz)(payload + len - first - 1), ',');
-    u32 address =
-        parse_hex_u32(first + 1, (iz)(second ? second - first - 1
-                                             : payload + len - first - 1));
+    u32 address = 0;
+    if (!parse_hex_u32(first + 1,
+                       (iz)(second ? second - first - 1
+                                   : payload + len - first - 1),
+                       &address)) {
+      send_error(server);
+      return;
+    }
     if (breakpoint_add(server, address)) {
       send_ok(server);
     } else {
@@ -1189,8 +1244,10 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   if (payload[0] == 'z' && len > 1 && payload[1] == '0') {
     char* comma = find_byte(payload, len, ',');
     if (comma) {
-      u32 address = parse_hex_u32(comma + 1, (iz)(payload + len - comma - 1));
-      breakpoint_remove(server, address);
+      u32 address = 0;
+      if (parse_hex_u32(comma + 1, (iz)(payload + len - comma - 1), &address)) {
+        breakpoint_remove(server, address);
+      }
     }
     send_ok(server);
     return;
@@ -1935,12 +1992,23 @@ static void agent_cmd_read(DebugServer* server, char const*, char** tokens,
     agent_error(server, "bad_request", "read needs an address", "");
     return;
   }
-  u32 address = parse_u32_hex(tokens[1]);
-  u32 length =
-      count >= 3 ? parse_u32_auto(tokens[2]) : DEBUG_READ_DEFAULT_LENGTH;
+  u32 address = 0;
+  if (!parse_u32_hex(tokens[1], &address)) {
+    agent_error(server, "bad_hex", "invalid address", "use read 0x80010000");
+    return;
+  }
+  u32 length = DEBUG_READ_DEFAULT_LENGTH;
+  if (count >= 3 && !parse_u32_auto(tokens[2], &length)) {
+    agent_error(server, "bad_request", "invalid read length", "");
+    return;
+  }
   char const* path = nullptr;
-  for (u32 i = 3; i + 1 < count; i++) {
+  for (u32 i = 3; i < count; i++) {
     if (strcmp(tokens[i], "--file") == 0) {
+      if (i + 1 >= count) {
+        agent_error(server, "bad_request", "--file requires a path", "");
+        return;
+      }
       path = tokens[++i];
     }
   }
@@ -1958,7 +2026,11 @@ static void agent_cmd_write(DebugServer* server, char const*, char** tokens,
                 "");
     return;
   }
-  u32 address = parse_u32_hex(tokens[1]);
+  u32 address = 0;
+  if (!parse_u32_hex(tokens[1], &address)) {
+    agent_error(server, "bad_hex", "invalid address", "");
+    return;
+  }
   u8 bytes[DEBUG_WRITE_MAX_BYTES];
   iz length = 0;
   if (!rsp_hex_decode(tokens[2], (iz)strlen(tokens[2]), bytes,
@@ -1997,7 +2069,11 @@ static void agent_append_breakpoint_json(TextBuffer* text, u32 id, u32 pc,
 static void agent_cmd_bp(DebugServer* server, char const*, char** tokens,
                          u32 count) {
   if (count >= 3 && strcmp(tokens[1], "add") == 0) {
-    u32 address = parse_u32_hex(tokens[2]);
+    u32 address = 0;
+    if (!parse_u32_hex(tokens[2], &address)) {
+      agent_error(server, "bad_hex", "invalid breakpoint address", "");
+      return;
+    }
     if (!breakpoint_add(server, address)) {
       agent_error(server, "breakpoint_limit", "breakpoint table is full", "");
       return;
@@ -2012,7 +2088,11 @@ static void agent_cmd_bp(DebugServer* server, char const*, char** tokens,
     return;
   }
   if (count >= 3 && strcmp(tokens[1], "del") == 0) {
-    u32 id = parse_u32_auto(tokens[2]);
+    u32 id = 0;
+    if (!parse_u32_auto(tokens[2], &id)) {
+      agent_error(server, "bad_request", "invalid breakpoint id", "");
+      return;
+    }
     if (breakpoint_remove_id(server, id)) {
       agent_ok(server);
     } else {
@@ -2055,7 +2135,11 @@ static void agent_begin_run(DebugServer* server) {
 
 static void agent_cmd_step(DebugServer* server, char const*, char** tokens,
                            u32 count) {
-  u32 steps = count >= 2 ? parse_u32_auto(tokens[1]) : 1;
+  u32 steps = 1;
+  if (count >= 2 && !parse_u32_auto(tokens[1], &steps)) {
+    agent_error(server, "bad_request", "invalid step count", "");
+    return;
+  }
   server->agent_step_remaining = steps ? steps : 1;
   server->agent_cycles_remaining = 0;
   server->agent_frames_remaining = 0;
@@ -2132,9 +2216,16 @@ static bool agent_hit_tracked(DebugServer const* server, u32 pc) {
 
 static void agent_cmd_disas(DebugServer* server, char const*, char** tokens,
                             u32 count) {
-  u32 address = count >= 2 ? parse_u32_hex(tokens[1]) : server->machine->cpu.pc;
-  u32 instructions =
-      count >= 3 ? parse_u32_auto(tokens[2]) : DEBUG_DISAS_DEFAULT_COUNT;
+  u32 address = server->machine->cpu.pc;
+  if (count >= 2 && !parse_u32_hex(tokens[1], &address)) {
+    agent_error(server, "bad_hex", "invalid disassembly address", "");
+    return;
+  }
+  u32 instructions = DEBUG_DISAS_DEFAULT_COUNT;
+  if (count >= 3 && !parse_u32_auto(tokens[2], &instructions)) {
+    agent_error(server, "bad_request", "invalid instruction count", "");
+    return;
+  }
   if (instructions > DEBUG_DISAS_MAX_COUNT) {
     agent_error(server, "too_many", "disassembly is limited to 64 instructions",
                 "");
@@ -2167,7 +2258,11 @@ static void agent_trace_hits(DebugServer* server, char** tokens, u32 count) {
   } else if (count >= 3 && strcmp(tokens[2], "show") != 0) {
     server->hit_slots = 0;
     for (u32 i = 2; i < count && server->hit_slots < DEBUG_HIT_COUNT; i++) {
-      u32 pc = parse_u32_hex(tokens[i]);
+      u32 pc = 0;
+      if (!parse_u32_hex(tokens[i], &pc)) {
+        agent_error(server, "bad_hex", "invalid trace address", "");
+        return;
+      }
       if (agent_hit_tracked(server, pc)) {
         continue;
       }
@@ -2192,7 +2287,11 @@ static u32 trace_ring_start(u32 head, u32 count) {
 
 static void agent_trace_last_pcs(DebugServer* server, char** tokens,
                                  u32 count) {
-  u32 wanted = count >= 3 ? parse_u32_auto(tokens[2]) : AGENT_TRACE_DEFAULT_PCS;
+  u32 wanted = AGENT_TRACE_DEFAULT_PCS;
+  if (count >= 3 && !parse_u32_auto(tokens[2], &wanted)) {
+    agent_error(server, "bad_request", "invalid last-pcs count", "");
+    return;
+  }
   if (wanted > DEBUG_TRACE_RING) {
     wanted = DEBUG_TRACE_RING;
   }

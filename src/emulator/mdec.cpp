@@ -139,6 +139,12 @@ u8 input_byte(Mdec const* mdec, iz index) {
   return (u8)(mdec->input[index >> 2] >> ((index & 3) * 8));
 }
 
+// The decoder cannot accept more parameter words while its output buffer
+// cannot hold another macroblock. ps1_docs/cpu/mdec/macroblockdecodermdec.md:53-56
+static bool mdec_output_blocked(Mdec const* mdec) {
+  return mdec->output_bytes + MDEC_MACROBLOCK_MIN_BYTES > MDEC_OUTPUT_BYTES;
+}
+
 u32 mdec_status(Mdec const* mdec) {
   u32 status = 0;
   if (mdec->output_read >= mdec->output_bytes) {
@@ -147,13 +153,15 @@ u32 mdec_status(Mdec const* mdec) {
   if (mdec->busy) {
     status |= MDEC_STAT_BUSY;
   }
-  // Data-in FIFO full, or the command's last word received. The FIFO holds
-  // 32 words. ps1_docs/cpu/mdec/macroblockdecodermdec.md, MDEC status.
-  if (mdec->busy &&
-      (mdec->input_words >= MDEC_INPUT_FIFO_WORDS || mdec->remaining == 0)) {
+  // The Data-In FIFO holds 32 words. Bit 30 sets on the 32nd word only while
+  // the decoder is blocked by an undrained output; otherwise it sets on the
+  // command's last word. ps1_docs/cpu/mdec/macroblockdecodermdec.md:36,53-56
+  bool const input_stalled = mdec->busy && mdec_output_blocked(mdec) &&
+                             mdec->input_words >= MDEC_INPUT_FIFO_WORDS;
+  if (mdec->busy && (input_stalled || mdec->remaining == 0)) {
     status |= MDEC_STAT_INPUT_FULL;
   }
-  if (mdec->control_data_in_enable != 0 && mdec->busy) {
+  if (mdec->control_data_in_enable != 0 && mdec->busy && !input_stalled) {
     status |= MDEC_STAT_DATA_IN_REQUEST;
   }
   if (mdec->control_data_out_enable != 0 &&
@@ -588,6 +596,12 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
     if (mdec->remaining == 0) {
       // The parameter stream is already complete and the command is
       // processing; later writes must not re-run its completion.
+      return;
+    }
+    // ps1_docs/cpu/mdec/macroblockdecodermdec.md:53-56: when the input FIFO
+    // is stalled behind undrained output, a 33rd word is lost.
+    if (mdec_output_blocked(mdec) &&
+        mdec->input_words >= MDEC_INPUT_FIFO_WORDS) {
       return;
     }
     iz index = mdec->input_words;

@@ -121,7 +121,7 @@ inline constexpr u32 DEBUG_RSP_CONSOLE_PAYLOAD_MAX =
 struct DebugServer {
   Machine* machine;
   DebugState* state;
-  char host[64];
+  char host[AGENT_ADDRESS_HOST_MAX];
   u16 port;
   u16 bound_port;
   OsSocket listener;
@@ -167,8 +167,7 @@ struct DebugServer {
   u64 trace_access_total;
 
   RegDef regs[DEBUG_REG_COUNT];
-  u32 reg_count;
-  char xml[16384];
+  char xml[DEBUG_RESPONSE_TEXT_MAX];
   u32 xml_len;
   Breakpoint breakpoints[DEBUG_MAX_BREAKPOINTS];
 
@@ -326,7 +325,7 @@ static void init_registers(DebugServer* server) {
     reg.index = (u8)i;
     reg.writable = true;
   }
-  server->reg_count = at;
+  CHECK(at == DEBUG_REG_COUNT);
 }
 
 static void build_xml(DebugServer* server) {
@@ -335,7 +334,7 @@ static void build_xml(DebugServer* server) {
                "<?xml version=\"1.0\"?>\n<target version=\"1.0\">\n"
                "<architecture>mips</architecture>\n"
                "<feature name=\"org.gnu.gdb.mips.cpu\">\n");
-  for (u32 i = 0; i < server->reg_count; i++) {
+  for (u32 i = 0; i < DEBUG_REG_COUNT; i++) {
     if (i == DEBUG_REG_COP0_START) {
       text_appendf(&text,
                    "</feature>\n<feature name=\"slopstation.cop0\">\n");
@@ -375,7 +374,7 @@ static u32 read_reg(DebugServer* server, RegDef const& reg) {
   case RegKind::GteCtrl:
     return gte_read_control(&machine->cpu.gte, reg.index);
   }
-  return 0;
+  NOTREACHED();
 }
 
 static void write_reg(DebugServer* server, RegDef const& reg, u32 value) {
@@ -385,9 +384,7 @@ static void write_reg(DebugServer* server, RegDef const& reg, u32 value) {
   }
   switch (reg.kind) {
   case RegKind::Gpr:
-    if (reg.index != 0) {
-      machine->cpu.gpr[reg.index] = value;
-    }
+    machine->cpu.gpr[reg.index] = value;
     break;
   case RegKind::Lo:
     machine->cpu.lo = value;
@@ -433,7 +430,6 @@ static void reset_client_state(DebugServer* server) {
   server->skip_valid = false;
   server->skip_pc = 0;
   server->agent_line_len = 0;
-  mem_zero(server->agent_line, (iz)sizeof(server->agent_line));
 }
 
 static bool send_all(DebugServer* server, char const* data, iz len) {
@@ -574,16 +570,17 @@ static u32 breakpoint_next_id(DebugServer* server) {
   return next_id;
 }
 
-static bool breakpoint_add(DebugServer* server, u32 pc) {
-  if (breakpoint_find(server, pc)) {
-    return true;
+static Breakpoint* breakpoint_add(DebugServer* server, u32 pc) {
+  Breakpoint* entry = breakpoint_find_entry(server, pc);
+  if (entry) {
+    return entry;
   }
-  Breakpoint* entry = breakpoint_free_slot(server);
+  entry = breakpoint_free_slot(server);
   if (!entry) {
-    return false;
+    return nullptr;
   }
   *entry = {pc, breakpoint_next_id(server), 0, true};
-  return true;
+  return entry;
 }
 
 static bool breakpoint_remove(DebugServer* server, u32 pc) {
@@ -908,14 +905,15 @@ static void monitor_command(DebugServer* server, char* command,
   }
   command[command_len] = 0;
   if (str_compare(str_from_cstr(command), "help") == 0) {
-    text_append(
+    text_appendf(
         &text,
         "commands: fields <path> [--depth N] [--limit N] [--category "
         "guest|emulator|host|excluded]\n"
         "          <subsystem> (machine, bus, cache, cpu, gpu, timers, dma, "
         "interrupts, spu, cdrom, mdec, sio0, disc, gte)\n"
         "          disas [ADDR] [COUNT] (defaults to the current PC, count <= "
-        "64)\n");
+        "%u)\n",
+        AGENT_DISAS_MAX);
     send_console(server, {text.data, text.len});
     send_ok(server);
     return;
@@ -940,15 +938,6 @@ static char* find_byte(char* data, iz len, char target) {
   return nullptr;
 }
 
-static char* find_cstr_byte(char* text, char target) {
-  for (char* p = text; *p; p++) {
-    if (*p == target) {
-      return p;
-    }
-  }
-  return nullptr;
-}
-
 static void encode_target_triple(char* out, iz cap) {
   rsp_hex_encode(out, cap, TARGET_TRIPLE, (iz)sizeof(TARGET_TRIPLE) - 1);
 }
@@ -967,7 +956,7 @@ static char const* register_set_name(RegKind kind) {
   case RegKind::Pc:
     return "cpu";
   }
-  return "cpu";
+  NOTREACHED();
 }
 
 static void set_rsp_run_state(DebugServer* server, bool single_step) {
@@ -1014,14 +1003,14 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   }
   if (str_starts_with({payload, len}, QXFER_FEATURES_PREFIX)) {
     char* annex = payload + sizeof(QXFER_FEATURES_PREFIX) - 1;
-    char* colon = find_cstr_byte(annex, ':');
+    char* colon = strchr(annex, ':');
     if (!colon) {
       send_empty(server);
       return;
     }
     *colon = 0;
     char* range = colon + 1;
-    char* comma = find_cstr_byte(range, ',');
+    char* comma = strchr(range, ',');
     if (!comma) {
       send_empty(server);
       return;
@@ -1048,7 +1037,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
     iz prefix_len = (iz)sizeof(QREGISTER_INFO_PREFIX) - 1;
     u32 index = 0;
     if (!parse_hex_u32(payload + prefix_len, len - prefix_len, &index) ||
-        index >= server->reg_count) {
+        index >= DEBUG_REG_COUNT) {
       send_empty(server);
       return;
     }
@@ -1100,7 +1089,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   if (payload[0] == 'g') {
     char out[DEBUG_REG_COUNT * 8 + 1];
     iz at = 0;
-    for (u32 i = 0; i < server->reg_count; i++) {
+    for (u32 i = 0; i < DEBUG_REG_COUNT; i++) {
       u32 value = read_reg(server, server->regs[i]);
       rsp_hex_encode(out + at, 8, &value, 4);
       at += 8;
@@ -1117,7 +1106,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
       send_error(server);
       return;
     }
-    for (u32 i = 0; i < server->reg_count; i++) {
+    for (u32 i = 0; i < DEBUG_REG_COUNT; i++) {
       u32 value = 0;
       mem_copy(&value, values + i * 4, 4);
       write_reg(server, server->regs[i], value);
@@ -1128,7 +1117,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   if (payload[0] == 'p') {
     u32 index = 0;
     if (!parse_hex_u32(payload + 1, len - 1, &index) ||
-        index >= server->reg_count) {
+        index >= DEBUG_REG_COUNT) {
       send_error(server);
       return;
     }
@@ -1146,7 +1135,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
     }
     u32 index = 0;
     if (!parse_hex_u32(payload + 1, (iz)(equals - (payload + 1)), &index) ||
-        index >= server->reg_count) {
+        index >= DEBUG_REG_COUNT) {
       send_error(server);
       return;
     }
@@ -1296,8 +1285,7 @@ static void handle_packet(DebugServer* server, char* payload, iz len) {
   }
   if (str_starts_with({payload, len}, QRCMD_PREFIX)) {
     static constexpr iz PREFIX_LEN = (iz)sizeof(QRCMD_PREFIX) - 1;
-    static constexpr iz MONITOR_COMMAND_MAX = 1024;
-    u8 command[MONITOR_COMMAND_MAX] = {};
+    u8 command[DEBUG_AGENT_LINE_MAX] = {};
     iz decoded = 0;
     if (!rsp_hex_decode(payload + PREFIX_LEN, len - PREFIX_LEN, command,
                         (iz)sizeof(command) - 1, &decoded)) {
@@ -1370,7 +1358,7 @@ void debug_server_destroy(DebugServer* server) {
   }
   close_socket(&server->client);
   close_socket(&server->listener);
-  if (server->machine && server->machine->debug_trace_ctx == server) {
+  if (server->machine->debug_trace_ctx == server) {
     server->machine->debug_trace = nullptr;
     server->machine->debug_trace_ctx = nullptr;
   }
@@ -1425,9 +1413,6 @@ bool debug_server_requires_control(DebugServer const* server) {
   if (server->ram_entry_armed) {
     return true;
   }
-  if (server->halted && !server->had_client) {
-    return true;
-  }
   if (!server->had_client) {
     for (u32 i = 0; i < DEBUG_MAX_BREAKPOINTS; i++) {
       if (server->breakpoints[i].used) {
@@ -1442,7 +1427,7 @@ u32 debug_server_register_count() { return DEBUG_REG_COUNT; }
 
 char const* debug_server_register_name(DebugServer const* server, u32 index) {
   CHECK(server);
-  return index < server->reg_count ? server->regs[index].name : nullptr;
+  return index < DEBUG_REG_COUNT ? server->regs[index].name : nullptr;
 }
 
 u32 debug_server_register_offset(u32 index) {
@@ -1896,7 +1881,6 @@ static void agent_cmd_state(DebugServer* server, char const*, char** tokens,
                server->machine->gpu.status, server->machine->interrupts.status,
                server->machine->interrupts.mask);
   agent_send_text(server, &text);
-  return;
 }
 
 static void agent_cmd_regs(DebugServer* server, char const*, char** tokens,
@@ -1942,7 +1926,6 @@ static void agent_cmd_regs(DebugServer* server, char const*, char** tokens,
   }
   text_append(&text, "}}");
   agent_send_text(server, &text);
-  return;
 }
 
 static void agent_read_file(DebugServer* server, u32 address, u32 length,
@@ -1953,8 +1936,10 @@ static void agent_read_file(DebugServer* server, u32 address, u32 length,
     return;
   }
   if (length > DEBUG_FILE_READ_MAX) {
-    agent_error(server, "read_too_large",
-                "file reads are limited to 1048576 bytes",
+    char message[96];
+    std::snprintf(message, sizeof(message), "file reads are limited to %u bytes",
+                  DEBUG_FILE_READ_MAX);
+    agent_error(server, "read_too_large", message,
                 "split the range into smaller requests");
     return;
   }
@@ -2006,8 +1991,11 @@ static void agent_read_file(DebugServer* server, u32 address, u32 length,
 
 static void agent_read_inline(DebugServer* server, u32 address, u32 length) {
   if (length > DEBUG_INLINE_READ_MAX) {
-    agent_error(server, "read_too_large",
-                "inline reads are limited to 4096 bytes",
+    char message[96];
+    std::snprintf(message, sizeof(message),
+                  "inline reads are limited to %u bytes",
+                  DEBUG_INLINE_READ_MAX);
+    agent_error(server, "read_too_large", message,
                 "add --file PATH or use a smaller count");
     return;
   }
@@ -2087,7 +2075,6 @@ static void agent_cmd_write(DebugServer* server, char const*, char** tokens,
     return;
   }
   agent_ok(server);
-  return;
 }
 
 static void agent_cmd_fields(DebugServer* server, char const*, char** tokens,
@@ -2122,15 +2109,14 @@ static void agent_cmd_bp(DebugServer* server, char const*, char** tokens,
       agent_error(server, "bad_hex", "invalid breakpoint address", "");
       return;
     }
-    if (!breakpoint_add(server, address)) {
+    Breakpoint* entry = breakpoint_add(server, address);
+    if (!entry) {
       agent_error(server, "breakpoint_limit", "breakpoint table is full", "");
       return;
     }
-    Breakpoint* entry = breakpoint_find_entry(server, address);
     TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
     text_append(&text, "{\"ok\":true,\"proto\":1,\"breakpoint\":");
-    agent_append_breakpoint_json(&text, entry ? entry->id : 0, address,
-                                 entry ? entry->hits : 0);
+    agent_append_breakpoint_json(&text, entry->id, address, entry->hits);
     text_append(&text, "}");
     agent_send_text(server, &text);
     return;
@@ -2170,7 +2156,6 @@ static void agent_cmd_bp(DebugServer* server, char const*, char** tokens,
     return;
   }
   agent_error(server, "bad_request", "use bp add/del/list", "");
-  return;
 }
 
 static void agent_begin_run(DebugServer* server) {
@@ -2194,7 +2179,6 @@ static void agent_cmd_step(DebugServer* server, char const*, char** tokens,
   server->agent_run_to_valid = false;
   server->agent_timeout_ns = 0;
   agent_begin_run(server);
-  return;
 }
 
 static void agent_cmd_run(DebugServer* server, char const* command,
@@ -2245,7 +2229,6 @@ static void agent_cmd_run(DebugServer* server, char const* command,
   server->agent_run_to_valid = run_to_valid;
   server->agent_timeout_ns = (u64)timeout_ms * AGENT_NS_PER_MS;
   agent_begin_run(server);
-  return;
 }
 
 static void agent_cmd_snapshot(DebugServer* server, char const*, char** tokens,
@@ -2259,7 +2242,6 @@ static void agent_cmd_snapshot(DebugServer* server, char const*, char** tokens,
   } else {
     agent_error(server, "bad_request", "use snapshot save/list/drop", "");
   }
-  return;
 }
 
 static void agent_cmd_diff(DebugServer* server, char const*, char** tokens,
@@ -2269,7 +2251,6 @@ static void agent_cmd_diff(DebugServer* server, char const*, char** tokens,
   } else {
     agent_error(server, "bad_request", "diff needs two snapshot names", "");
   }
-  return;
 }
 
 static bool agent_hit_tracked(DebugServer const* server, u32 pc) {
@@ -2314,7 +2295,6 @@ static void agent_cmd_disas(DebugServer* server, char const*, char** tokens,
   }
   text_append(&text, "]}");
   agent_send_text(server, &text);
-  return;
 }
 
 static void agent_trace_hits(DebugServer* server, char** tokens, u32 count) {
@@ -2626,7 +2606,6 @@ static void agent_cmd_subsystem(DebugServer* server, char const* command,
   }
   agent_fields(server, path, depth, DebugFieldCategory::Count,
                DEBUG_FIELD_DEFAULT_LIMIT);
-  return;
 }
 
 static void agent_cmd_help(DebugServer* server, char const*, char**, u32) {

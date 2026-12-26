@@ -398,6 +398,7 @@ void test_settings_vsync() {
   Options loaded{};
   Str warnings;
   settings_load(arena, path, &loaded, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0, "vsync settings removed");
   check(!loaded.vsync, "stored vsync off survives a restart");
   check(str_compare(loaded.controller[0], saved.controller[0]) == 0,
         "stored port 1 controller identity survives a restart");
@@ -409,6 +410,8 @@ void test_settings_vsync() {
   check(write_test_file(path, damaged_text), "damaged settings written");
   Options damaged{};
   settings_load(arena, path, &damaged, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0,
+        "damaged vsync settings removed");
   check(damaged.vsync, "damaged vsync value keeps the default");
   check(warnings.len > 0, "damaged vsync value warns");
 
@@ -417,13 +420,14 @@ void test_settings_vsync() {
         "damaged controller settings written");
   Options damaged_ctrl{};
   settings_load(arena, path, &damaged_ctrl, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0,
+        "damaged controller settings removed");
   check(damaged_ctrl.controller[0].len == 0,
         "damaged controller identity keeps automatic assignment");
   check(damaged_ctrl.rumble_enabled,
         "damaged controller section keeps rumble enabled");
   check(warnings.len > 0, "damaged controller identity warns");
 
-  std::remove(str_to_cstr(arena, path));
   arena_destroy(arena);
 }
 
@@ -442,6 +446,8 @@ void test_settings_fast_boot() {
   Options loaded{};
   Str warnings;
   settings_load(arena, path, &loaded, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0,
+        "fast boot on settings removed");
   check(loaded.fast_boot, "stored fast boot on survives a restart");
 
   saved.fast_boot = false;
@@ -450,6 +456,8 @@ void test_settings_fast_boot() {
   Options loaded_off{};
   loaded_off.fast_boot = true;
   settings_load(arena, path, &loaded_off, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0,
+        "fast boot off settings removed");
   check(!loaded_off.fast_boot, "stored fast boot off survives a restart");
 
   Str damaged_text = "[emulation]\nfast_boot = banana\n";
@@ -457,10 +465,11 @@ void test_settings_fast_boot() {
         "damaged fast boot settings written");
   Options damaged{};
   settings_load(arena, path, &damaged, &recent, &warnings);
+  check(std::remove(str_to_cstr(arena, path)) == 0,
+        "damaged fast boot settings removed");
   check(!damaged.fast_boot, "damaged fast boot value keeps the default");
   check(warnings.len > 0, "damaged fast boot value warns");
 
-  std::remove(str_to_cstr(arena, path));
   arena_destroy(arena);
 }
 void test_md5() {
@@ -529,18 +538,34 @@ void test_bios_scan_directory() {
   Str small_path = "slopstation_test_bios_small.bin";
   u8* data = push_array(arena, u8, BUS_BIOS_SIZE);
   mem_zero(data, BUS_BIOS_SIZE);
-  check(file_write(a_path, data, BUS_BIOS_SIZE), "512 KiB BIOS a written");
-  check(file_write(b_path, data, BUS_BIOS_SIZE), "512 KiB BIOS b written");
-  check(file_write(small_path, data, 16), "small non-BIOS written");
+  bool wrote_a = file_write(a_path, data, BUS_BIOS_SIZE);
+  bool wrote_b = file_write(b_path, data, BUS_BIOS_SIZE);
+  bool wrote_small = file_write(small_path, data, 16);
+  if (!wrote_a || !wrote_b || !wrote_small) {
+    if (wrote_a) {
+      std::remove(str_to_cstr(arena, a_path));
+    }
+    if (wrote_b) {
+      std::remove(str_to_cstr(arena, b_path));
+    }
+    if (wrote_small) {
+      std::remove(str_to_cstr(arena, small_path));
+    }
+    check(false, "BIOS scan scratch files written");
+  }
 
   BiosFileList list{};
   bios_find_in_directory(arena, ".", &list);
   bool found_a = false;
   bool found_b = false;
   bool found_small = false;
+  bool paths_exist = true;
+  bool sorted = true;
   for (u32 i = 0; i < list.count; i++) {
     BiosFile const& entry = list.entries[i];
-    check(file_exists(entry.path), "found BIOS path exists");
+    if (!file_exists(entry.path)) {
+      paths_exist = false;
+    }
     if (str_compare(entry.name, a_path) == 0) {
       found_a = true;
     } else if (str_compare(entry.name, b_path) == 0) {
@@ -548,37 +573,46 @@ void test_bios_scan_directory() {
     } else if (str_compare(entry.name, small_path) == 0) {
       found_small = true;
     }
-    if (i > 0) {
-      check(str_compare(list.entries[i - 1].name, entry.name) <= 0,
-            "BIOS candidates sorted by name");
+    if (i > 0 && str_compare(list.entries[i - 1].name, entry.name) > 0) {
+      sorted = false;
     }
   }
-  check(found_a && found_b, "512 KiB files found beside the directory scan");
-  check(!found_small, "non-512 KiB file ignored");
 
+  bool beside_written = false;
+  bool found_beside = false;
+  bool beside_path_exists = false;
   Str exe_dir;
   if (os_executable_dir(arena, &exe_dir)) {
     Str beside_name = "slopstation_test_beside_bios.bin";
     Str beside = str_join(arena, exe_dir, beside_name);
-    check(file_write(beside, data, BUS_BIOS_SIZE),
-          "512 KiB BIOS beside executable written");
-    BiosFileList beside_list{};
-    bios_find_beside_executable(arena, &beside_list);
-    bool found_beside = false;
-    for (u32 i = 0; i < beside_list.count; i++) {
-      if (str_compare(beside_list.entries[i].name, beside_name) == 0) {
-        found_beside = true;
-        check(file_exists(beside_list.entries[i].path),
-              "beside-executable BIOS path exists");
+    beside_written = file_write(beside, data, BUS_BIOS_SIZE);
+    if (beside_written) {
+      BiosFileList beside_list{};
+      bios_find_beside_executable(arena, &beside_list);
+      for (u32 i = 0; i < beside_list.count; i++) {
+        if (str_compare(beside_list.entries[i].name, beside_name) == 0) {
+          found_beside = true;
+          if (file_exists(beside_list.entries[i].path)) {
+            beside_path_exists = true;
+          }
+        }
       }
+      check(std::remove(str_to_cstr(arena, beside)) == 0,
+            "beside-executable BIOS removed");
     }
-    check(found_beside, "512 KiB file beside executable found");
-    std::remove(str_to_cstr(arena, beside));
   }
 
-  std::remove(str_to_cstr(arena, a_path));
-  std::remove(str_to_cstr(arena, b_path));
-  std::remove(str_to_cstr(arena, small_path));
+  check(std::remove(str_to_cstr(arena, a_path)) == 0, "BIOS a removed");
+  check(std::remove(str_to_cstr(arena, b_path)) == 0, "BIOS b removed");
+  check(std::remove(str_to_cstr(arena, small_path)) == 0,
+        "small non-BIOS removed");
+  check(paths_exist, "found BIOS path exists");
+  check(sorted, "BIOS candidates sorted by name");
+  check(found_a && found_b, "512 KiB files found beside the directory scan");
+  check(!found_small, "non-512 KiB file ignored");
+  check(beside_written, "512 KiB BIOS beside executable written");
+  check(found_beside, "512 KiB file beside executable found");
+  check(beside_path_exists, "beside-executable BIOS path exists");
   arena_destroy(arena);
 }
 void test_fast_boot_options() {

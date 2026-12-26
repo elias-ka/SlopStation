@@ -362,7 +362,6 @@ int main(int argc, char** argv) {
       .extra = gpu_extra_arg,
       .extra_ctx = &options,
       .unknown_prints_usage = true,
-      .silent_missing_budget = true,
   };
   RunnerArgResult parsed = runner_parse_args(argc, argv, &parser);
   if (parsed == RunnerArgResult::Help) {

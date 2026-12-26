@@ -98,10 +98,8 @@ RunnerArgResult runner_parse_args(int argc, char** argv,
       options->manifest = argv[++i];
     } else if (arg == "--budget") {
       if (i + 1 >= argc) {
-        if (!parser->silent_missing_budget) {
-          std::println(stderr,
-                       "invalid --budget value, expected a non-negative integer");
-        }
+        std::println(stderr,
+                     "invalid --budget value, expected a non-negative integer");
         return RunnerArgResult::Error;
       }
       if (!runner_parse_budget(str_from_cstr(argv[++i]), &options->budget)) {

@@ -87,7 +87,6 @@ struct RunnerArgParser {
   bool allow_bios = false;
   bool require_bios = false;
   bool unknown_prints_usage = false;
-  bool silent_missing_budget = false;
 };
 
 // Shared runner command-line loop for the common --bios/--manifest/--budget/

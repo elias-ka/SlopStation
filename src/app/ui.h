@@ -45,9 +45,9 @@ struct UiControllers {
 
 // Live performance readouts shown in the bottom status bar.
 struct UiStats {
-  f32 fps = 0.0f;
-  f32 frame_ms = 0.0f;
-  f32 audio_ms = 0.0f;
+  f32 fps;
+  f32 frame_ms;
+  f32 audio_ms;
 };
 
 // Everything the shell reads and edits. `options` and `recent` are mutated in
@@ -61,8 +61,8 @@ struct UiModel {
   UiControllers const* controllers;
   bool settings_locked; // a machine is running: boot-time settings wait
   UiStats stats;
-  u32 window_scale_current = 1; // whole multiple currently shown
-  u32 window_scale_limit = 1;   // largest multiple that fits the display
+  u32 window_scale_current; // whole multiple currently shown
+  u32 window_scale_limit;   // largest multiple that fits the display
 };
 
 // What the shell asked for this frame. main.cpp clears the struct and then
@@ -90,7 +90,7 @@ struct UiCommand {
   bool controller_assign = false;
   s32 controller_assign_port = 0;
   u32 controller_assign_device = 0;
-  bool controller_assign_detach = false; // assign device 0 = free the port
+  bool controller_assign_detach = false;
   bool controller_analog_request = false;
   s32 controller_analog_port = 0;
 };

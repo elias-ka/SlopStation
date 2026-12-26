@@ -7,8 +7,7 @@ struct Ui {
   bool about_open;
   bool settings_open;
   int settings_page; // active Settings category, 0 = Video
-  int window_size_current =
-      -1; // last Window Size dropdown choice, display-only state
+  int window_size_current; // last Window Size dropdown choice, display-only state
 };
 
 static constexpr f32 UI_FONT_SIZE = 16.0f;
@@ -67,7 +66,7 @@ void ui_load_fonts(Arena* arena, f32 scale) {
 
   ImFont* ui_font = nullptr;
   Str directory;
-  if (arena && os_executable_dir(arena, &directory)) {
+  if (os_executable_dir(arena, &directory)) {
     Str bundled =
         str_join(arena, directory, str_from_cstr("fonts/Inter-Regular.ttf"));
     if (file_exists(bundled)) {
@@ -123,11 +122,8 @@ Ui* ui_create(Arena* arena) {
 void ui_apply_style() {
   ImGuiStyle& style = ImGui::GetStyle();
 
-  // Plain charcoal surfaces with a saturated blue accent, closer to a modern
-  // tool panel than to ImGui's default theme.
+  // Plain charcoal surfaces with a saturated blue accent.
   ImVec4* c = style.Colors;
-  // Neutral charcoal surfaces: every channel of a grey is identical, so the
-  // only colour in the theme is the accent.
   c[ImGuiCol_Text] = ImVec4(0.90f, 0.90f, 0.90f, 1.00f);
   c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.50f, 0.50f, 1.00f);
   c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.09f, 0.09f, 1.00f);
@@ -171,8 +167,6 @@ void ui_apply_style() {
   c[ImGuiCol_NavCursor] = ImVec4(0.000f, 0.439f, 0.878f, 1.00f);
   c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
 
-  // Subtle 2 px corners everywhere: enough to soften edges without the
-  // pill-shaped look of the old theme.
   style.WindowRounding = 2.0f;
   style.ChildRounding = 2.0f;
   style.FrameRounding = 2.0f;
@@ -206,22 +200,11 @@ static bool media_ready(UiMedia const& media) {
   return media.bios.len > 0 && (media.disc.len > 0 || media.exe.len > 0);
 }
 
+// The ICON_LUCIDE_* glyphs are all 3-byte UTF-8 sequences.
 static ImWchar first_codepoint(char const* text) {
   u8 const* p = (u8 const*)text;
-  if (!p || p[0] == 0) {
-    return 0;
-  }
-  if (p[0] < 0x80) {
-    return p[0];
-  }
-  if ((p[0] & 0xE0) == 0xC0 && p[1]) {
-    return (ImWchar)(((p[0] & 0x1F) << 6) | (p[1] & 0x3F));
-  }
-  if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
-    return (ImWchar)(((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) |
-                     (p[2] & 0x3F));
-  }
-  return 0;
+  return (ImWchar)(((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) |
+                   (p[2] & 0x3F));
 }
 
 static f32 round_to_pixel(f32 value) { return (f32)(int)(value + 0.5f); }
@@ -261,11 +244,6 @@ static bool icon_button(char const* id, char const* icon, ImVec2 size,
 
 static f32 status_bar_height() {
   return ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y;
-}
-
-static f32 ui_style_scale() {
-  f32 scale = ImGui::GetStyle().FontScaleMain;
-  return scale < 1.0f ? 1.0f : scale;
 }
 
 static void dialog_close_button() {
@@ -387,8 +365,6 @@ static void begin_control_row(char const* label) {
   begin_control_row_width(label, ROW_CONTROL_WIDTH);
 }
 
-static void end_control_row() { ImGui::PopID(); }
-
 static bool combo_row(char const* label, int* current, char const* const* items,
                       int count, bool locked) {
   begin_control_row(label);
@@ -400,7 +376,7 @@ static bool combo_row(char const* label, int* current, char const* const* items,
   if (locked) {
     ImGui::EndDisabled();
   }
-  end_control_row();
+  ImGui::PopID();
   return changed;
 }
 
@@ -409,7 +385,7 @@ static bool slider_row(char const* label, int* value, int minimum, int maximum,
   begin_control_row(label);
   ImGui::SetNextItemWidth(ROW_CONTROL_WIDTH);
   bool changed = ImGui::SliderInt("##value", value, minimum, maximum, format);
-  end_control_row();
+  ImGui::PopID();
   return changed;
 }
 
@@ -535,9 +511,6 @@ static void draw_about(Ui* ui) {
 // full path in a hover tooltip.
 static void path_short_label(Str path, char* out, iz out_capacity,
                              iz max_chars) {
-  if (!out || out_capacity <= 0) {
-    return;
-  }
   out[0] = '\0';
   if (!path.data || path.len <= 0) {
     return;
@@ -688,7 +661,7 @@ static void draw_status_bar(UiModel const& model, UiCommand* command) {
     ImGui::SameLine();
     ImGui::TextDisabled("audio %.0f ms", model.stats.audio_ms);
 
-    f32 scale = ui_style_scale();
+    f32 scale = ImGui::GetStyle().FontScaleMain;
     f32 spacing = style.ItemSpacing.x;
     f32 button_size = ImGui::GetFrameHeight();
     f32 slider_width = 130.0f * scale;
@@ -774,7 +747,7 @@ static void controller_port_row(UiControllers const* controllers, u32 port,
     }
     ImGui::EndCombo();
   }
-  end_control_row();
+  ImGui::PopID();
 
   char const* analog_label =
       port_state.mode_locked ? "Analog (locked)" : "Analog";
@@ -929,8 +902,8 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
         toggle_item("Rumble", &options->rumble_enabled, false);
     break;
   }
-  case SETTINGS_PAGE_COUNT:
-    break;
+  default:
+    NOTREACHED();
   }
 }
 
@@ -944,7 +917,7 @@ static void draw_settings(Ui* ui, UiModel const& model, UiCommand* command) {
       ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
              viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
       ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  f32 scale = ui_style_scale();
+  f32 scale = ImGui::GetStyle().FontScaleMain;
   ImGui::SetNextWindowSize(ImVec2(720.0f * scale, 460.0f * scale),
                            ImGuiCond_Appearing);
   if (!ImGui::BeginPopupModal("Settings##dialog", nullptr,

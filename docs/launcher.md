@@ -50,9 +50,12 @@ exe  =
 0 = roms/tests/bin/cpu/cop.exe
 
 [video]
-scale      = 0
-fullscreen = 0
-bilinear   = 0
+window_x     = 0
+window_y     = 0
+window_width = 960
+window_height = 720
+fullscreen   = 0
+vsync        = 1
 
 [audio]
 enabled = 1
@@ -79,9 +82,14 @@ rumble = 1
 | --- | --- | --- |
 | `[paths]` | `bios`, `disc`, `exe` | file paths, empty for none |
 | `[recent]` | `0` .. `7` | newest first |
-| `[video]` | `scale` | `0` = fit the desktop, `1` .. `8` = whole multiples (default `2`) |
+| `[video]` | `window_x`, `window_y` | saved windowed position (only after a user move or resize) |
+| | `window_width`, `window_height` | saved windowed size; when present, `--scale` overrides it for that run only |
 | | `fullscreen` | `0` or `1` |
-| | `bilinear` | `0` or `1` |
+| | `vsync` | `0` or `1` |
+
+A legacy `[video] scale` key is still read to size the first window when no
+window geometry is saved; it is not written back. One-shot window size choices
+(`--scale`, the Window Size menu, `Ctrl +`/`Ctrl -`) are not stored.
 | `[audio]` | `enabled` | `0` or `1` |
 | | `volume` | `0` .. `100` percent |
 | `[emulation]` | `region` | `auto`, `america`, `europe`, `japan` |
@@ -158,8 +166,9 @@ setting. Keypad plus and minus work as well.
 
 ## What applies when
 
-Video and audio changes take effect immediately: scale, fullscreen, bilinear
-filtering, and volume. Controller assignment, the Analog control, and the
+Video and audio changes take effect immediately: fullscreen, presentation sync,
+and volume; a Window Size choice resizes once without being stored. Controller
+assignment, the Analog control, and the
 Rumble toggle also apply immediately; the controller identities and Rumble
 choice persist, while a pad's current analog mode resets at the next boot.
 Emulation settings and the memory-card slots are marked **restart required**

@@ -3,7 +3,7 @@
 #include "base.h"
 
 // GDB Remote Serial Protocol packet helpers. The server owns the socket state
-// machine; this file only frames, checksums, escapes, and chunks packets.
+// machine; this file provides framing, checksums, hex encoding, and unescaping.
 inline constexpr iz RSP_PACKET_MAX = 0x4000;
 inline constexpr iz RSP_ENCODED_MAX = RSP_PACKET_MAX * 2 + 8;
 

@@ -36,10 +36,6 @@ static char const* take_value(int argc, char** argv, int* index,
   return argv[++(*index)];
 }
 
-static bool parse_scale(char const* text, u32* out) {
-  return parse_u32_range(str_from_cstr(text), 0, OPTIONS_SCALE_MAX, out);
-}
-
 static bool valid_debug_address(char const* text) {
   char host[AGENT_ADDRESS_HOST_MAX];
   u16 port = 0;
@@ -66,8 +62,10 @@ void options_print_version(FrontendKind frontend) {
 
 static void print_help(char const* program, bool app) {
   if (app) {
-    std::println("Usage: {} [--no-audio] [--audio-stats] [--scale N] {}",
-                 program, COMMON_USAGE);
+    std::println(
+        "Usage: {} [--no-audio] [--audio-stats] [--scale N] [--vsync] "
+        "[--no-vsync] {}",
+        program, COMMON_USAGE);
     std::println("  --no-audio     run without opening an audio device");
     std::println("  --audio-stats  print host audio queue health when the "
                  "window closes");
@@ -192,9 +190,9 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         return -1;
       }
       options->trace_dev = str_from_cstr(value);
-    } else if (arg == "--debug-server") {
-      char const* value =
-          take_value(argc, argv, &i, "--debug-server", "[ADDR:]PORT");
+    } else if (arg == "--debug-server" || arg == "--debug-json") {
+      bool json = arg == "--debug-json";
+      char const* value = take_value(argc, argv, &i, argv[i], "[ADDR:]PORT");
       if (!value) {
         return -1;
       }
@@ -207,22 +205,7 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         return -1;
       }
       options->debug_server = str_from_cstr(value);
-    } else if (arg == "--debug-json") {
-      char const* value =
-          take_value(argc, argv, &i, "--debug-json", "[ADDR:]PORT");
-      if (!value) {
-        return -1;
-      }
-      if (options->debug_server.len > 0) {
-        std::println(stderr, "only one debug endpoint can be enabled per run");
-        return -1;
-      }
-      if (!valid_debug_address(value)) {
-        std::println(stderr, "invalid {} address, expected [IPv4:]PORT", arg);
-        return -1;
-      }
-      options->debug_server = str_from_cstr(value);
-      options->debug_json = true;
+      options->debug_json = json;
     } else if (arg == "--debug-wait") {
       options->debug_wait = true;
     } else if (arg == "--break-at-entry") {
@@ -236,7 +219,9 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         return -1;
       }
     } else if (app && arg == "--scale") {
-      if (i + 1 >= argc || !parse_scale(argv[++i], &options->scale)) {
+      if (i + 1 >= argc ||
+          !parse_u32_range(str_from_cstr(argv[++i]), 0, OPTIONS_SCALE_MAX,
+                           &options->scale)) {
         std::println(stderr, "invalid --scale value, expected 0-8");
         return -1;
       }

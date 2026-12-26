@@ -231,10 +231,11 @@ static bool apply_value(Arena* arena, Options* options, RecentMedia* recent,
 
 void settings_load(Arena* arena, Str path, Options* options,
                    RecentMedia* recent, Str* warnings) {
-  if (warnings) {
-    *warnings = {};
-  }
-  if (!options || !recent || !warnings || path.len == 0 || !file_exists(path)) {
+  CHECK(options);
+  CHECK(recent);
+  CHECK(warnings);
+  *warnings = {};
+  if (path.len == 0 || !file_exists(path)) {
     return;
   }
 
@@ -296,7 +297,7 @@ static char const* region_text(Options const& options) {
   case ConsoleRegion::Japan:
     return "japan";
   }
-  return "auto";
+  NOTREACHED();
 }
 
 template <class T>
@@ -321,7 +322,7 @@ bool settings_save(Arena* arena, Str path, Options const& options,
     *error = {};
   }
   if (path.len == 0) {
-    return false;
+    return settings_save_fail(error, "no settings path");
   }
 
   std::string text;
@@ -378,7 +379,8 @@ bool settings_save(Arena* arena, Str path, Options const& options,
 }
 
 void settings_recent_add(Arena* arena, RecentMedia* recent, Str path) {
-  if (!recent || path.len == 0) {
+  CHECK(recent);
+  if (path.len == 0) {
     return;
   }
   Str stored = clone_cstr(arena, path);

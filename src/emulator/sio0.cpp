@@ -618,8 +618,8 @@ bool sio0_step(Sio0* sio0, u32 cycles) {
     }
   }
 
-  // The request stays asserted until software acknowledges it; sync_sio_irqs
-  // re-raises the machine interrupt on later passes.
+  // The sticky irq latch stays asserted until software acknowledges it;
+  // sync_sio_irqs re-latches the machine interrupt level from this return value.
   return sio0->irq;
 }
 

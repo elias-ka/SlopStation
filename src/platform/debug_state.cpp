@@ -1076,18 +1076,37 @@ static void diff_struct(u8 const* before, u8 const* after,
                   before_field, after_field);
       }
     } else if (field->kind == DebugFieldKind::Array) {
+      u32 rank = field->rank > 0 ? field->rank : 1;
+      DCHECK(rank <= 2);
       for (u32 element = 0; element < field->count; element++) {
         u32 element_base = field_base + element * field->size;
         u8 const* before_field = before + element_base;
         u8 const* after_field = after + element_base;
-        if (std::memcmp(before_field, after_field, field->size) != 0) {
-          PathBuffer element_path = child_path;
-          if (!path_append_index(&element_path, element)) {
+        if (std::memcmp(before_field, after_field, field->size) == 0) {
+          continue;
+        }
+        // Multi-dimensional scalar arrays emit one bracketed index per
+        // dimension so resolve_path accepts the emitted path.
+        u32 indices[2] = {};
+        u32 remaining = element;
+        for (u32 d = rank; d > 0; d--) {
+          u32 dim = field->dims[d - 1] > 0 ? field->dims[d - 1] : 1;
+          indices[d - 1] = remaining % dim;
+          remaining /= dim;
+        }
+        PathBuffer element_path = child_path;
+        bool path_ok = true;
+        for (u32 d = 0; d < rank; d++) {
+          if (!path_append_index(&element_path, indices[d])) {
+            path_ok = false;
             break;
           }
-          emit_diff(visitor, ctx, element_path, element_base, field->size,
-                    before_field, after_field);
         }
+        if (!path_ok) {
+          break;
+        }
+        emit_diff(visitor, ctx, element_path, element_base, field->size,
+                  before_field, after_field);
       }
     } else if (field->kind == DebugFieldKind::Struct) {
       diff_struct(before, after, field->element, field_base, &child_path,

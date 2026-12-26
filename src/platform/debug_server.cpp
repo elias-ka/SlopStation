@@ -432,11 +432,16 @@ static void reset_client_state(DebugServer* server) {
   server->agent_line_len = 0;
 }
 
+// A short or failed send closes the client so a broken socket cannot leave
+// the request/response stream silently desynchronized.
 static bool send_all(DebugServer* server, char const* data, iz len) {
   iz sent = 0;
   while (sent < len) {
     iz n = os_socket_send(server->client, data + sent, len - sent);
     if (n <= 0) {
+      LOG_ERROR(Host, "debug connection send failed");
+      close_socket(&server->client);
+      server->halted = server->wait;
       return false;
     }
     sent += n;
@@ -447,9 +452,13 @@ static bool send_all(DebugServer* server, char const* data, iz len) {
 static void send_packet(DebugServer* server, char const* payload, iz len) {
   iz encoded = rsp_encode_packet(server->response, (iz)sizeof(server->response),
                                  payload, len);
-  if (encoded > 0) {
-    send_all(server, server->response, encoded);
+  if (encoded <= 0) {
+    LOG_ERROR(Host, "debug response could not be encoded");
+    close_socket(&server->client);
+    server->halted = server->wait;
+    return;
   }
+  send_all(server, server->response, encoded);
 }
 
 static void send_empty(DebugServer* server) { send_packet(server, "", 0); }
@@ -525,13 +534,13 @@ static bool receive_packet(DebugServer* server, char* payload, iz cap, iz* len,
     u32 expected = 0;
     if (!parse_hex_u32(checksum_text, 2, &expected) ||
         rsp_checksum(payload, body_len) != (u8)expected) {
-      if (!server->no_ack) {
-        send_all(server, "-", 1);
+      if (!server->no_ack && !send_all(server, "-", 1)) {
+        return false;
       }
       continue;
     }
-    if (!server->no_ack) {
-      send_all(server, "+", 1);
+    if (!server->no_ack && !send_all(server, "+", 1)) {
+      return false;
     }
     *len = rsp_unescape(payload, body_len);
     return true;
@@ -1446,8 +1455,9 @@ static void agent_send(DebugServer* server, Str text) {
   if (server->client == OS_SOCKET_INVALID) {
     return;
   }
-  send_all(server, text.data, text.len);
-  send_all(server, "\n", 1);
+  if (send_all(server, text.data, text.len)) {
+    send_all(server, "\n", 1);
+  }
 }
 
 static void agent_error(DebugServer* server, char const* code,

@@ -7,7 +7,7 @@
 JitBackend* jit_create(Arena* arena);
 
 // True when this host has an x86-64 code generator. The CLI uses this to
-// resolve --jit=auto; a false result leaves the interpreter in place.
+// resolve `--jit auto`; a false result leaves the interpreter in place.
 bool jit_host_supported();
 
 // Number of blocks successfully compiled by this backend.

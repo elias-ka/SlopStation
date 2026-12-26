@@ -89,8 +89,7 @@ public:
   }
 
   u8 const* data() const { return buffer; }
-  u32 code_size() const { return size_; }
-  size_t offset() const { return size_; }
+  u32 offset() const { return size_; }
 
   asmjit::Label new_label() {
     u32 id = next_label_++;
@@ -117,7 +116,7 @@ public:
     }
     for (u32 i = 0; i < fixup_count_; i++) {
       Fixup const& fixup = fixups_[i];
-      if (fixup.label_id >= MAX_LABELS || !label_bound_[fixup.label_id]) {
+      if (!label_bound_[fixup.label_id]) {
         return false;
       }
       s64 delta =
@@ -188,10 +187,10 @@ public:
     }
   }
 
-  void emit_rex(bool w, u32 reg, u32 index, u32 rm, bool force = false) {
+  void emit_rex(bool w, u32 reg, u32 index, u32 rm) {
     u8 rex = (u8)((w ? REX_W : 0u) | (reg >= 8 ? REX_R : 0u) |
                   (index >= 8 ? REX_X : 0u) | (rm >= 8 ? REX_B : 0u));
-    if (rex != 0 || force) {
+    if (rex != 0) {
       put8((u8)(REX_BASE | rex));
     }
   }
@@ -201,17 +200,16 @@ public:
     bool has_index;
     u32 base;
     u32 index;
-    u8 shift;
     s64 disp;
   };
 
   static MemEnc decode_mem(asmjit::x86::Mem const& mem) {
+    CHECK(!mem.has_shift() || mem.shift() == 0);
     MemEnc out{};
     out.has_base = mem.has_base();
     out.has_index = mem.has_index();
     out.base = out.has_base ? mem.base_id() : 0;
     out.index = out.has_index ? mem.index_id() : 0;
-    out.shift = mem.has_shift() ? (u8)mem.shift() : 0;
     out.disp = mem.has_offset() ? mem.offset() : 0;
     return out;
   }
@@ -222,8 +220,8 @@ public:
     return me.has_index ? me.index : 0;
   }
 
-  void emit_modrm_disp(u8 reg, u8 rm, u8 base_low, u8 index_low, u8 shift,
-                       bool has_sib, s64 disp) {
+  void emit_modrm_disp(u8 reg, u8 rm, u8 base_low, u8 index_low, bool has_sib,
+                       s64 disp) {
     u8 mod;
     if (disp == 0 && base_low != 5) {
       mod = 0;
@@ -234,7 +232,7 @@ public:
     }
     modrm(mod, reg, rm);
     if (has_sib) {
-      put8((u8)(((shift & 3u) << 6) | (index_low << 3) | base_low));
+      put8((u8)((index_low << 3) | base_low));
     }
     if (mod == 1) {
       put8((u8)(s8)disp);
@@ -255,9 +253,9 @@ public:
     u8 index = me.has_index ? (u8)(me.index & 7u) : 4u;
     bool const needs_sib = me.has_index || base == 4;
     if (!needs_sib) {
-      emit_modrm_disp(reg, base, base, index, 0, false, me.disp);
+      emit_modrm_disp(reg, base, base, index, false, me.disp);
     } else {
-      emit_modrm_disp(reg, 4, base, index, me.shift, true, me.disp);
+      emit_modrm_disp(reg, 4, base, index, true, me.disp);
     }
   }
 
@@ -615,11 +613,10 @@ public:
     put8((u8)(0x40 + cc));
     modrm(3, (u8)dst.id(), (u8)src.id());
   }
-  void cmove(Gp dst, Gp src) { cmovcc(CC_E, dst, src); }
   void cmovne(Gp dst, Gp src) { cmovcc(CC_NE, dst, src); }
   void cmova(Gp dst, Gp src) { cmovcc(CC_A, dst, src); }
   void cmovbe(Gp dst, Gp src) { cmovcc(CC_BE, dst, src); }
-  void cmovz(Gp dst, Gp src) { cmove(dst, src); }
+  void cmovz(Gp dst, Gp src) { cmovcc(CC_E, dst, src); }
   void cmovle(Gp dst, Gp src) { cmovcc(CC_LE, dst, src); }
   void cmovg(Gp dst, Gp src) { cmovcc(CC_G, dst, src); }
 };

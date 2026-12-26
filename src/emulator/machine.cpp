@@ -1085,7 +1085,10 @@ static void machine_sync_dma(Machine* machine) {
   if (now <= machine->dma_last_cycle) {
     return;
   }
-  u32 const delta = (u32)(now - machine->dma_last_cycle);
+  u64 const elapsed = now - machine->dma_last_cycle;
+  u32 const delta = elapsed > MACHINE_MAX_DEVICE_DELTA
+                        ? MACHINE_MAX_DEVICE_DELTA
+                        : (u32)elapsed;
   if (machine_dma_pending(machine)) {
     dma_tick(machine, delta);
   }
@@ -1101,7 +1104,10 @@ static void machine_sync_mdec(Machine* machine) {
   if (now <= machine->mdec_last_cycle) {
     return;
   }
-  u32 const delta = (u32)(now - machine->mdec_last_cycle);
+  u64 const elapsed = now - machine->mdec_last_cycle;
+  u32 const delta = elapsed > MACHINE_MAX_DEVICE_DELTA
+                        ? MACHINE_MAX_DEVICE_DELTA
+                        : (u32)elapsed;
   if (machine->mdec.decoding) {
     mdec_step(&machine->mdec, delta);
   }
@@ -1118,7 +1124,10 @@ static void machine_sync_spu(Machine* machine) {
     return;
   }
   if (machine->spu_clock == SpuClock::Cycle) {
-    u32 const delta = (u32)(now - machine->spu_last_cycle);
+    u64 const elapsed = now - machine->spu_last_cycle;
+    u32 const delta = elapsed > MACHINE_MAX_DEVICE_DELTA
+                          ? MACHINE_MAX_DEVICE_DELTA
+                          : (u32)elapsed;
     spu_step(&machine->spu, delta);
     sync_spu_irq(machine);
   }
@@ -1675,6 +1684,9 @@ u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame) {
                                              &machine->cache, target, watch);
     u64 const cpu_end_ns = machine_profile_stamp(machine->profile);
     if (stop == CpuRunStop::CacheInvalidated) {
+      if (machine->profile) {
+        machine->profile->cpu_ns += cpu_end_ns - cpu_start_ns;
+      }
       // Mapping/code-generation change: drop this JIT binding and let the next
       // iteration begin a fresh session with reconciled compiled code.
       cpu_run_session_end(&machine->cpu, &machine->bus, &machine->cache);

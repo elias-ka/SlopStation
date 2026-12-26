@@ -1431,8 +1431,9 @@ void test_cdrom_xa_queue_clear() {
   check(machine->cdrom.xa_queue.count == 1, "xa sector queued before pause");
   cdrom_send_command(machine, CDROM_CMD_PAUSE);
   cdrom_step(&machine->cdrom, 0);
-  check(!machine->cdrom.xa_active && machine->cdrom.xa_queue.count == 0,
-        "pause clears queued xa audio");
+  check(!machine->cdrom.xa_active && machine->cdrom.xa_queue.count == 0 &&
+            machine->cdrom.xa_prime == 0,
+        "pause clears queued xa audio and priming");
   bool silent = true;
   for (u32 i = 0; i < 4; i++) {
     silent = silent && xa_consume_frame(machine) == 0;

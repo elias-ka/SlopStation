@@ -7,7 +7,6 @@
 #include "str_format.h"
 
 #include <print>
-#include <string_view>
 
 static void usage(char const* program) {
   std::println(

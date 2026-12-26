@@ -2,9 +2,7 @@
 #include "machine.h"
 #include "test_support.h"
 
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <print>
 
 static CachedBlock block_prefix(CachedBlock const* block, u32 max_ops) {

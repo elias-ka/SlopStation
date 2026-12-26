@@ -4,8 +4,6 @@
 #include "test_support.h"
 
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <format>
 #include <print>
 #include <string>

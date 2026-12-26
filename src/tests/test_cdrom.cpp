@@ -3,10 +3,7 @@
 #include "machine.h"
 #include "test_support.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <print>
 
 void test_cdrom_registers() {
   Arena* arena = arena_create(64 << 20);

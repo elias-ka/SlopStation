@@ -3,9 +3,6 @@
 #include "test_support.h"
 
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <print>
 
 void test_disc_msf() {
   check(disc_to_bcd(59) == 0x59, "bcd encode");

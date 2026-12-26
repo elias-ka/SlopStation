@@ -2,7 +2,6 @@
 #include "raster.h"
 #include "test_support.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <print>

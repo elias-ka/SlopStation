@@ -4,9 +4,7 @@
 #include "spu.h"
 #include "test_support.h"
 
-#include <cstdlib>
 #include <cstring>
-#include <print>
 
 struct CdFake {
   s16 left;

@@ -3,8 +3,6 @@
 #include "test_support.h"
 
 #include <cstdlib>
-#include <cstring>
-#include <print>
 
 void test_mdec_registers() {
   Arena* arena = arena_create(64 << 20);

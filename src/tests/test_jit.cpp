@@ -8,9 +8,7 @@
 #endif
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <print>
 
 #if SLOP_ENABLE_JIT
 static u32 jit_executed_op_count(CachedBlock const* block, Cpu const* cpu) {

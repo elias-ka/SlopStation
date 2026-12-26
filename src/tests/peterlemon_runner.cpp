@@ -7,7 +7,6 @@
 #include "test_harness.h"
 
 #include <print>
-#include <string_view>
 
 inline constexpr iz PETER_MANIFEST_ENTRIES = 64;
 

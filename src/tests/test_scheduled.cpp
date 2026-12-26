@@ -3,8 +3,6 @@
 #include "test_support.h"
 
 #include <cstdio>
-#include <cstdlib>
-#include <print>
 
 void test_timer_deadlines() {
   Timers timers{};

@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <print>
 
 inline constexpr u32 DEBUG_SERVER_REGISTER_COUNT = 104;
 

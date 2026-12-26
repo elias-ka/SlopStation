@@ -4,7 +4,6 @@
 #include "test_support.h"
 
 #include <cstring>
-#include <print>
 
 inline constexpr u32 DEBUG_STATE_REGION_COUNT = 20;
 

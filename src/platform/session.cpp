@@ -42,6 +42,9 @@ bool session_apply_sideload(Machine* machine, Str exe_data, DebugServer* debug,
   std::fflush(stdout);
   if (debug && break_at_entry) {
     if (!debug_server_arm_entry(debug, exe.entry)) {
+      LOG_ERROR(Host,
+                "could not arm the entry breakpoint; the breakpoint table is "
+                "full");
       return false;
     }
   }

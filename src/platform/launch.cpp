@@ -237,7 +237,10 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
     } else {
       if (!session_apply_sideload(machine, exe_data, launch->debug,
                                   options.break_at_entry)) {
-        return launch_fail(launch, "invalid PS-EXE");
+        char const* reason = launch->debug && options.break_at_entry
+                                 ? "could not arm the entry breakpoint"
+                                 : "invalid PS-EXE";
+        return launch_fail(launch, str_from_cstr(reason));
       }
     }
     launch->title = path_stem(options.exe);

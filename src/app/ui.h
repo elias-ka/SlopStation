@@ -23,6 +23,10 @@ struct UiMedia {
 // Connected gamepads and the live state of the two controller ports. Views are
 // owned by the frontend for the duration of the UI frame.
 inline constexpr u32 UI_CONTROLLER_LIMIT = 8;
+// Derived from Options::controller so the shell, frontend slots, and saved
+// controller paths share one port count.
+inline constexpr u32 APP_CONTROLLER_PORT_COUNT =
+    (u32)countof(((Options const*)nullptr)->controller);
 
 struct UiControllerDevice {
   u32 device;
@@ -40,7 +44,7 @@ struct UiControllerPort {
 struct UiControllers {
   UiControllerDevice devices[UI_CONTROLLER_LIMIT];
   u32 device_count;
-  UiControllerPort ports[2];
+  UiControllerPort ports[APP_CONTROLLER_PORT_COUNT];
 };
 
 // Live performance readouts shown in the bottom status bar.

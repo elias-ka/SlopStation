@@ -20,7 +20,6 @@ static constexpr f32 TOGGLE_PILL_WIDTH = 34.0f;
 static constexpr f32 TOGGLE_PILL_HEIGHT = 18.0f;
 static constexpr f32 ROW_CONTROL_WIDTH = 150.0f;
 static constexpr u32 WINDOW_SCALE_MAX = OPTIONS_SCALE_MAX;
-static constexpr u32 UI_CONTROLLER_PORT_COUNT = 2;
 static constexpr iz PATH_ELLIPSIS_LEN = 3;
 
 static ImFont* ui_try_fonts(char const* const* paths, iz count, f32 size) {
@@ -389,9 +388,16 @@ static bool slider_row(char const* label, int* value, int minimum, int maximum,
   return changed;
 }
 
-static bool volume_item(u32* volume) {
+static bool volume_slider(char const* id, f32 width, bool with_label,
+                          u32* volume) {
   int value = (int)*volume;
-  bool changed = slider_row("Volume", &value, 0, 100, "%d%%");
+  bool changed;
+  if (with_label) {
+    changed = slider_row(id, &value, 0, 100, "%d%%");
+  } else {
+    ImGui::SetNextItemWidth(width);
+    changed = ImGui::SliderInt(id, &value, 0, 100, "%d%%");
+  }
   if (changed) {
     *volume = (u32)value;
   }
@@ -686,12 +692,8 @@ static void draw_status_bar(UiModel const& model, UiCommand* command) {
       command->settings_changed = true;
     }
     ImGui::SameLine();
-    int volume = (int)options->volume;
-    ImGui::SetNextItemWidth(slider_width);
-    if (ImGui::SliderInt("##status-volume", &volume, 0, 100, "%d%%")) {
-      options->volume = (u32)volume;
-      command->settings_changed = true;
-    }
+    command->settings_changed |= volume_slider(
+        "##status-volume", slider_width, false, &options->volume);
   }
   ImGui::End();
   ImGui::PopStyleVar();
@@ -830,7 +832,8 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
   case SETTINGS_PAGE_AUDIO: {
     command->settings_changed |=
         toggle_disabled_item("Enabled", &options->no_audio, false);
-    command->settings_changed |= volume_item(&options->volume);
+    command->settings_changed |=
+        volume_slider("Volume", 0.0f, true, &options->volume);
     break;
   }
   case SETTINGS_PAGE_EMULATION:
@@ -863,7 +866,7 @@ static void draw_settings_page(Ui* ui, UiModel const& model,
     break;
   case SETTINGS_PAGE_CONTROLLERS: {
     UiControllers const* controllers = model.controllers;
-    for (u32 port = 0; port < UI_CONTROLLER_PORT_COUNT; port++) {
+    for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
       if (port > 0) {
         ImGui::Separator();
       }

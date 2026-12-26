@@ -34,7 +34,6 @@ static_assert((iz)MediaKind::Bios == 0 && (iz)MediaKind::Disc == 1 &&
               (iz)MediaKind::Executable == 2 && (iz)MediaKind::Card0 == 3 &&
               (iz)MediaKind::Card1 == 4);
 static constexpr iz DIALOG_TARGET_COUNT = (iz)MediaKind::Card1 + 1;
-static constexpr u32 CONTROLLER_PORT_COUNT = 2;
 static constexpr u64 SETTINGS_SAVE_DEBOUNCE_NS = 300'000'000ull;
 static constexpr iz APP_ARENA_RESERVE_BYTES = 32 << 20;
 static constexpr iz LOG_FILE_LIMIT_BYTES = 1 << 20;
@@ -427,7 +426,7 @@ static u32 app_gamepad_list(App* app, FrontendGamepadInfo* infos) {
 static void app_sync_controller_options(App* app) {
   FrontendGamepadInfo infos[FRONTEND_GAMEPAD_LIMIT];
   u32 count = app_gamepad_list(app, infos);
-  for (u32 port = 0; port < CONTROLLER_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     Str identity{};
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == (s32)port) {
@@ -442,7 +441,7 @@ static void app_sync_controller_options(App* app) {
 }
 
 static void app_assign_controller(App* app, s32 port, u32 device, bool detach) {
-  if (port < 0 || port >= (s32)CONTROLLER_PORT_COUNT) {
+  if (port < 0 || port >= (s32)APP_CONTROLLER_PORT_COUNT) {
     return;
   }
   if (detach) {
@@ -469,7 +468,7 @@ static void app_fill_controllers(App* app, UiControllers* out) {
   for (u32 i = 0; i < listed; i++) {
     out->devices[i] = {infos[i].device, infos[i].name, infos[i].port};
   }
-  for (u32 port = 0; port < CONTROLLER_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     UiControllerPort& view = out->ports[port];
     for (u32 i = 0; i < count; i++) {
       if (infos[i].port == (s32)port) {
@@ -644,7 +643,7 @@ static void app_apply_commands(App* app) {
   }
   if (command.controller_analog_request &&
       command.controller_analog_port >= 0 &&
-      command.controller_analog_port < (s32)CONTROLLER_PORT_COUNT) {
+      command.controller_analog_port < (s32)APP_CONTROLLER_PORT_COUNT) {
     frontend_pad_request_analog(app->frontend,
                                 (u32)command.controller_analog_port);
   }

@@ -48,7 +48,6 @@ struct GamepadDevice {
 
 static constexpr u32 FRONTEND_RUMBLE_REFRESH_MS = 250;
 static constexpr u64 FRONTEND_RUMBLE_REFRESH_NS = 100'000'000ull;
-static constexpr u32 FRONTEND_PORT_COUNT = 2;
 static constexpr u32 FRONTEND_BASE_WIDTH = 320;
 static constexpr u32 FRONTEND_BASE_HEIGHT = 240;
 static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_BYTES = 8192;
@@ -131,9 +130,9 @@ struct Frontend {
 
   // Controller state sampled on the main thread and read by the worker, plus
   // pad mode/rumble feedback published by the worker.
-  PadSnapshotSlot snapshots[FRONTEND_PORT_COUNT];
-  PadFeedbackSlot feedback[FRONTEND_PORT_COUNT];
-  u32 analog_generation[FRONTEND_PORT_COUNT];
+  PadSnapshotSlot snapshots[APP_CONTROLLER_PORT_COUNT];
+  PadFeedbackSlot feedback[APP_CONTROLLER_PORT_COUNT];
+  u32 analog_generation[APP_CONTROLLER_PORT_COUNT];
   bool rumble_enabled;
   // Ticks deadline per mapped key after a KEY_DOWN edge; zero means no
   // pending latch. Main thread only.
@@ -143,7 +142,7 @@ struct Frontend {
   bool gamepads_ready;
   GamepadDevice devices[FRONTEND_GAMEPAD_LIMIT];
   u32 device_count;
-  Str saved_identity[FRONTEND_PORT_COUNT];
+  Str saved_identity[APP_CONTROLLER_PORT_COUNT];
 
   // Shell overlay. `ui_draw` runs on the main thread once per presented
   // frame, after the game picture, in window coordinates.
@@ -935,17 +934,17 @@ void frontend_stop_rumble(Frontend* frontend) {
 }
 
 static void frontend_auto_assign(Frontend* frontend) {
-  bool used[FRONTEND_PORT_COUNT] = {false, false};
+  bool used[APP_CONTROLLER_PORT_COUNT] = {false, false};
   for (u32 i = 0; i < frontend->device_count; i++) {
     if (frontend->devices[i].port >= 0 &&
-        frontend->devices[i].port < (s32)FRONTEND_PORT_COUNT) {
+        frontend->devices[i].port < (s32)APP_CONTROLLER_PORT_COUNT) {
       used[frontend->devices[i].port] = true;
     }
   }
 
   // Saved identities claim their port first, then remaining devices fill free
   // ports in enumeration order.
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     if (used[port] || frontend->saved_identity[port].len == 0) {
       continue;
     }
@@ -964,7 +963,7 @@ static void frontend_auto_assign(Frontend* frontend) {
     if (device.port >= 0) {
       continue;
     }
-    for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+    for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
       if (!used[port]) {
         device.port = (s32)port;
         used[port] = true;
@@ -975,7 +974,7 @@ static void frontend_auto_assign(Frontend* frontend) {
 }
 
 static void frontend_save_port_identities(Frontend* frontend) {
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     GamepadDevice* device = frontend_port_device(frontend, port);
     frontend->saved_identity[port] =
         device ? str_clone(frontend->arena, device->identity) : Str{};
@@ -1076,7 +1075,7 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
   frontend->arena = arena;
   SDL_SetAtomicInt(&frontend->stats_frames, 0);
   frontend->frame = push_array_no_zero(arena, u32, GPU_VRAM_PIXELS);
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     SDL_SetAtomicInt(&frontend->snapshots[port].seq, 0);
     SDL_SetAtomicInt(&frontend->feedback[port].seq, 0);
     frontend->saved_identity[port] =
@@ -1375,7 +1374,7 @@ bool frontend_wait(Frontend* frontend) {
 }
 
 PadState frontend_pad_state(Frontend* frontend, u32 port) {
-  if (!frontend || port >= FRONTEND_PORT_COUNT) {
+  if (!frontend || port >= APP_CONTROLLER_PORT_COUNT) {
     return {};
   }
   return seqlock_read(&frontend->snapshots[port].seq,
@@ -1383,7 +1382,7 @@ PadState frontend_pad_state(Frontend* frontend, u32 port) {
 }
 
 void frontend_pad_output(Frontend* frontend, u32 port, PadOutput output) {
-  if (!frontend || port >= FRONTEND_PORT_COUNT) {
+  if (!frontend || port >= APP_CONTROLLER_PORT_COUNT) {
     return;
   }
   seqlock_publish(&frontend->feedback[port].seq,
@@ -1770,7 +1769,7 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
 }
 
 static void frontend_publish_inputs(Frontend* frontend) {
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     PadState state = frontend_sample_pad(frontend, port);
     seqlock_publish(&frontend->snapshots[port].seq,
                     &frontend->snapshots[port].state, state);
@@ -1778,7 +1777,7 @@ static void frontend_publish_inputs(Frontend* frontend) {
 }
 
 static void frontend_apply_rumble(Frontend* frontend) {
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     GamepadDevice* device = frontend_port_device(frontend, port);
     if (!device || !device->handle) {
       continue;
@@ -1820,7 +1819,7 @@ u32 frontend_gamepad_list(Frontend* frontend, FrontendGamepadInfo* out,
 }
 
 bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
-  if (!frontend || port < -1 || port >= (s32)FRONTEND_PORT_COUNT) {
+  if (!frontend || port < -1 || port >= (s32)APP_CONTROLLER_PORT_COUNT) {
     return false;
   }
   GamepadDevice* device =
@@ -1852,7 +1851,7 @@ bool frontend_assign_gamepad(Frontend* frontend, u32 device_id, s32 port) {
 
 bool frontend_pad_status(Frontend* frontend, u32 port,
                          FrontendPadStatus* status) {
-  if (!frontend || !status || port >= FRONTEND_PORT_COUNT) {
+  if (!frontend || !status || port >= APP_CONTROLLER_PORT_COUNT) {
     return false;
   }
   PadOutput output = seqlock_read(&frontend->feedback[port].seq,
@@ -1863,7 +1862,7 @@ bool frontend_pad_status(Frontend* frontend, u32 port,
 }
 
 void frontend_pad_request_analog(Frontend* frontend, u32 port) {
-  if (!frontend || port >= FRONTEND_PORT_COUNT) {
+  if (!frontend || port >= APP_CONTROLLER_PORT_COUNT) {
     return;
   }
   frontend->analog_generation[port]++;
@@ -1888,7 +1887,7 @@ void frontend_reset_pad_feedback(Frontend* frontend) {
   }
   frontend_clear_key_latches(frontend);
   frontend_stop_rumble(frontend);
-  for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
+  for (u32 port = 0; port < APP_CONTROLLER_PORT_COUNT; port++) {
     seqlock_publish(&frontend->feedback[port].seq,
                     &frontend->feedback[port].output, PadOutput{});
   }

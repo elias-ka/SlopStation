@@ -809,7 +809,7 @@ void test_cdrom_getid() {
   cdrom_send_command(machine, CDROM_CMD_GETID);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "getid acknowledges");
-  check(cdrom_result(machine) == 0x00, "getid ack status");
+  check(cdrom_result(machine) == 0x02, "getid ack status (motor spun up)");
   cdrom_clear_cause(machine);
   cdrom_promote(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_COMPLETE, "getid completes");

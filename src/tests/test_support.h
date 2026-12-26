@@ -8,18 +8,25 @@
 #include <cstdlib>
 #include <print>
 
+[[noreturn]] inline void check_fail_prefix(char const* prefix,
+                                           char const* message) {
+  if (prefix) {
+    std::println(stderr, "FAIL ({}): {}", prefix, message);
+  } else {
+    std::println(stderr, "FAIL: {}", message);
+  }
+  std::abort();
+}
+
 inline void check(bool condition, char const* message) {
   if (!condition) {
-    std::println(stderr, "FAIL: {}", message);
-    std::abort();
+    check_fail_prefix(nullptr, message);
   }
 }
 
 inline void check_mode(bool condition, bool fastmem, char const* message) {
   if (!condition) {
-    std::println(stderr, "FAIL ({}): {}", fastmem ? "fastmem" : "checked",
-                 message);
-    std::abort();
+    check_fail_prefix(fastmem ? "fastmem" : "checked", message);
   }
 }
 
@@ -53,11 +60,10 @@ inline u32 run_one_instruction(Machine* machine, u32 pc, u32 instruction) {
   return cpu_step(cpu, &machine->bus);
 }
 
-// Single data track backed by `sector_count` uninitialized sectors of
-// `sector_size` bytes, used by CD-ROM scheduling and read fixtures.
-inline void setup_single_track_disc(Arena* arena, Disc* disc,
-                                    u32 sector_count, u32 sector_size) {
-  u8* data = push_array(arena, u8, (iz)sector_count * (iz)sector_size);
+// Single data track over `data` (`sector_count` sectors of `sector_size`
+// bytes). Used by CD-ROM scheduling and read fixtures.
+inline void setup_single_track_disc(Disc* disc, u32 sector_count,
+                                    u32 sector_size, u8* data) {
   *disc = {};
   disc->present = true;
   disc->file_count = 1;
@@ -69,6 +75,42 @@ inline void setup_single_track_disc(Arena* arena, Disc* disc,
   disc->tracks[0].mode = DiscTrackMode::Mode2;
   disc->tracks[0].end_lba = sector_count;
   disc->lead_out_lba = sector_count;
+}
+
+inline void setup_single_track_disc(Arena* arena, Disc* disc,
+                                    u32 sector_count, u32 sector_size,
+                                    u8* data = nullptr) {
+  if (!data) {
+    data = push_array(arena, u8, (iz)sector_count * (iz)sector_size);
+  }
+  setup_single_track_disc(disc, sector_count, sector_size, data);
+}
+
+struct TestTrackSpec {
+  u32 start_lba;
+  u32 end_lba;
+  DiscTrackMode mode;
+};
+
+// Multi-track disc over one contiguous file, with file offsets following the
+// sector spans of the track specs.
+inline void setup_multi_track_disc(Disc* disc, u32 sector_count,
+                                   u32 sector_size, u8* data,
+                                   TestTrackSpec const* specs, u32 count) {
+  setup_single_track_disc(disc, sector_count, sector_size, data);
+  disc->track_count = count;
+  u32 file_offset = 0;
+  for (u32 i = 0; i < count; i++) {
+    DiscTrack* track = &disc->tracks[i];
+    *track = {};
+    track->number = (u8)(i + 1);
+    track->mode = specs[i].mode;
+    track->index0_lba = specs[i].start_lba;
+    track->start_lba = specs[i].start_lba;
+    track->end_lba = specs[i].end_lba;
+    track->file_offset = file_offset;
+    file_offset = (specs[i].end_lba - specs[i].start_lba) * sector_size;
+  }
 }
 
 inline void setup_nop_loop(Machine* machine, u32 pc) {
@@ -184,6 +226,27 @@ inline u32 encode_r(u32 rs, u32 rt, u32 rd, u32 sa, u32 funct) {
 
 inline u32 encode_j(u32 opcode, u32 target) {
   return (opcode << 26) | ((target >> 2) & 0x03FFFFFFu);
+}
+
+// ALU and load-delay programs used by both the block-interpreter and JIT
+// differential tests.
+inline void emit_differential_fixtures(Machine* machine) {
+  Bus* bus = &machine->bus;
+  u32 pc = 0x00100000;
+  bus_write32(bus, pc + 0, 0x24080003);  // addiu t0, zero, 3
+  bus_write32(bus, pc + 4, 0x24090004);  // addiu t1, zero, 4
+  bus_write32(bus, pc + 8, 0x01095021);  // addu t2, t0, t1
+  bus_write32(bus, pc + 12, 0x000A5880); // sll t3, t2, 2
+  write_jump(machine, pc + 16, pc);
+  bus_write32(bus, pc + 20, 0); // nop
+
+  u32 load_pc = 0x00100100;
+  bus_write32(bus, 0x00100080, 0xDEADBEEFu);
+  bus_write32(bus, load_pc + 0, 0x3C090010); // lui t1, 0x0010
+  bus_write32(bus, load_pc + 4, 0x8D280080); // lw t0, 0x80(t1)
+  bus_write32(bus, load_pc + 8, 0x01085021); // addu t2, t0, t0
+  write_jump(machine, load_pc + 12, load_pc);
+  bus_write32(bus, load_pc + 16, 0); // nop
 }
 
 inline void emit_test_load_imm(Bus* bus, u32* pos, u32 reg, u32 value) {

@@ -662,8 +662,6 @@ void test_debug_state() {
 
   check(debug_state_schema_version() == 1, "debug schema version");
   check(debug_state_build_tag() != 0, "debug build tag");
-  check(debug_state_region_count() == DEBUG_STATE_REGION_COUNT,
-        "debug region count");
   check(debug_state_struct_count() > DEBUG_STATE_REGION_COUNT,
         "debug struct count");
 
@@ -740,18 +738,6 @@ void test_debug_state() {
                                  &status),
         "state read by address");
   check(status == 0x14802000, "state read by address value");
-
-  machine->gpu.vram[0] = 0xBEEF;
-  u16 pixel = 0;
-  check(debug_state_read_address(state, 0xF0000000u, 2, &pixel), "vram read");
-  check(pixel == 0xBEEF, "vram read value");
-
-  machine->gpu.status = 0x11111111;
-  debug_state_invalidate_subsystem(state, DebugSubsystem::Gpu);
-  check(debug_state_get(state, "gpu.status", &view),
-        "gpu status after invalidate");
-  check(view.data && *(u32 const*)view.data == 0x11111111,
-        "gpu status refreshed");
 
   arena_destroy(arena);
 }

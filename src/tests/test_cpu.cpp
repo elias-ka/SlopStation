@@ -100,14 +100,9 @@ void test_block_differential() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  u32 pc = 0x00100000;
-  bus_write32(bus, pc + 0, 0x24080003);  // addiu t0, zero, 3
-  bus_write32(bus, pc + 4, 0x24090004);  // addiu t1, zero, 4
-  bus_write32(bus, pc + 8, 0x01095021);  // addu t2, t0, t1
-  bus_write32(bus, pc + 12, 0x000A5880); // sll t3, t2, 2
-  write_jump(machine, pc + 16, pc);
-  bus_write32(bus, pc + 20, 0); // nop
+  emit_differential_fixtures(machine);
 
+  u32 const pc = 0x00100000;
   CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
   check(block != nullptr && block->count == 6, "differential block built");
 
@@ -119,14 +114,7 @@ void test_block_differential() {
   step_until_cycles(machine, cycles);
   check_cpu_same(&block_cpu, &machine->cpu, "alu block matches single-step");
 
-  u32 load_pc = 0x00100100;
-  bus_write32(bus, 0x00100080, 0xDEADBEEFu);
-  bus_write32(bus, load_pc + 0, 0x3C090010); // lui t1, 0x0010
-  bus_write32(bus, load_pc + 4, 0x8D280080); // lw t0, 0x80(t1)
-  bus_write32(bus, load_pc + 8, 0x01085021); // addu t2, t0, t0 (reads t0)
-  write_jump(machine, load_pc + 12, load_pc);
-  bus_write32(bus, load_pc + 16, 0); // nop
-
+  u32 const load_pc = 0x00100100;
   block = code_cache_lookup(cache, bus, load_pc, nullptr, 0);
   check(block != nullptr && block->count == 5, "load-delay block built");
 

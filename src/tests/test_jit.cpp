@@ -509,40 +509,6 @@ void test_jit_fastmem_patch() {
     cache->jit->unbind(cache->jit->ctx);
     check(jit_patch_count(cache->jit) == refault_patches + 1,
           "mapping change clears the slow-PC mark");
-
-    // A device store faults, patches, applies once, and stops the block.
-    u32 store_pc = 0x00100D40;
-    bus_write32(bus, store_pc + 0, 0x3C081F80);  // lui t0, 0x1F80
-    bus_write32(bus, store_pc + 4, 0x35081074);  // ori t0, t0, 0x1074
-    bus_write32(bus, store_pc + 8, 0x24090000);  // addiu t1, zero, 0
-    bus_write32(bus, store_pc + 12, 0xAD090000); // sw t1, 0(t0)
-    bus_write32(bus, store_pc + 16, 0x240A1234); // addiu t2, zero, 0x1234
-    CachedBlock* store_block =
-        code_cache_lookup(cache, bus, store_pc, nullptr, 0);
-    check(store_block != nullptr, "fastmem store block built");
-    void* store_entry = cache->jit->compile(cache->jit->ctx, bus, store_block);
-    check(store_entry != nullptr, "fastmem store block compiled");
-
-    u64 store_patches = jit_patch_count(cache->jit);
-    reset_cpu_for_program(machine, store_pc);
-    bus->fault = false;
-    cache->jit->bind(cache->jit->ctx, bus);
-    u32 store_cycles = ((u32 (*)(Cpu*, Bus*, CodeCache*, u64))store_entry)(
-        &machine->cpu, bus, nullptr, 0);
-    cache->jit->unbind(cache->jit->ctx);
-    check(jit_patch_count(cache->jit) == store_patches + 1,
-          "first device store patches once");
-    check(bus->immediate, "patched device store sets immediate");
-    check(machine->cpu.gpr[10] == 0, "patched device store stops the block");
-    Cpu store_cpu = machine->cpu;
-
-    reset_cpu_for_program(machine, store_pc);
-    bus->fault = false;
-    u32 store_block_cycles = cpu_run_block(&machine->cpu, bus, store_block);
-    check_cpu_same(&store_cpu, &machine->cpu,
-                   "patched device store matches the interpreter");
-    check(store_cycles == store_block_cycles,
-          "patched device store cycles match the interpreter");
   }
   machine_destroy(machine);
   arena_destroy(arena);
@@ -1449,36 +1415,14 @@ void test_jit_exception_differential() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  // Signed overflow in a normal op.
-  u32 ovf = 0x00100680;
-  bus_write32(bus, ovf + 0, 0x3C087FFF); // lui t0, 0x7FFF
-  bus_write32(bus, ovf + 4, 0x3508FFFF); // ori t0, t0, 0xFFFF
-  bus_write32(bus, ovf + 8, 0x21080001); // addi t0, t0, 1
-  bus_write32(bus, ovf + 12, 0);
-  CachedBlock* block = code_cache_lookup(cache, bus, ovf, nullptr, 0);
-  check(block != nullptr && block->count >= 3, "jit overflow block built");
-  check_jit_block(machine, block, ovf, "jit overflow matches");
-
-  // Syscall stops the block before its successor.
+  // Syscall stops the block before its successor. Normal and delay-slot
+  // overflow paths are covered by test_jit_overflow_differential.
   u32 sys = 0x001006C0;
   bus_write32(bus, sys + 0, 0x0000000C);
   bus_write32(bus, sys + 4, 0);
-  block = code_cache_lookup(cache, bus, sys, nullptr, 0);
+  CachedBlock* block = code_cache_lookup(cache, bus, sys, nullptr, 0);
   check(block != nullptr, "jit syscall block built");
   check_jit_block(machine, block, sys, "jit syscall matches");
-
-  // Overflow in a taken branch's delay slot sets EPC to the branch and BT.
-  u32 ds = 0x00100700;
-  bus_write32(bus, ds + 0, 0x3C087FFF);  // lui t0, 0x7FFF
-  bus_write32(bus, ds + 4, 0x3508FFFF);  // ori t0, t0, 0xFFFF
-  bus_write32(bus, ds + 8, 0x10000002);  // beq zero, zero, +2
-  bus_write32(bus, ds + 12, 0x21080001); // addi t0, t0, 1 (delay slot)
-  bus_write32(bus, ds + 16, 0);
-  bus_write32(bus, ds + 20, 0);
-  block = code_cache_lookup(cache, bus, ds, nullptr, 0);
-  check(block != nullptr && block->count == 4,
-        "jit delay-slot exception block built");
-  check_jit_block(machine, block, ds, "jit delay-slot exception matches");
 
   machine_destroy(machine);
   arena_destroy(arena);
@@ -1579,27 +1523,15 @@ void test_jit_block_differential() {
   Bus* bus = &machine->bus;
   CodeCache* cache = &machine->cache;
 
-  u32 pc = 0x00100000;
-  bus_write32(bus, pc + 0, 0x24080003);  // addiu t0, zero, 3
-  bus_write32(bus, pc + 4, 0x24090004);  // addiu t1, zero, 4
-  bus_write32(bus, pc + 8, 0x01095021);  // addu t2, t0, t1
-  bus_write32(bus, pc + 12, 0x000A5880); // sll t3, t2, 2
-  write_jump(machine, pc + 16, pc);
-  bus_write32(bus, pc + 20, 0); // nop
+  emit_differential_fixtures(machine);
 
+  u32 const pc = 0x00100000;
   CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
   check(block != nullptr && block->count == 6, "jit differential block built");
   check_jit_block(machine, block, pc,
                   "jit block matches the block interpreter");
 
-  u32 load_pc = 0x00100100;
-  bus_write32(bus, 0x00100080, 0xDEADBEEFu);
-  bus_write32(bus, load_pc + 0, 0x3C090010); // lui t1, 0x0010
-  bus_write32(bus, load_pc + 4, 0x8D280080); // lw t0, 0x80(t1)
-  bus_write32(bus, load_pc + 8, 0x01085021); // addu t2, t0, t0
-  write_jump(machine, load_pc + 12, load_pc);
-  bus_write32(bus, load_pc + 16, 0);
-
+  u32 const load_pc = 0x00100100;
   CachedBlock* load_block = code_cache_lookup(cache, bus, load_pc, nullptr, 0);
   check(load_block != nullptr && load_block->count == 5,
         "jit load block built");

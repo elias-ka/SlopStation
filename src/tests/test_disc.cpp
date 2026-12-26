@@ -285,17 +285,7 @@ void test_disc_sector() {
   raw[18] = 0x64; // audio + real-time submode, Form 2
 
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = raw;
-  disc.files[0].map.size = DISC_SECTOR_SIZE;
-  disc.files[0].sector_size = DISC_SECTOR_SIZE;
-  disc.track_count = 1;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].start_lba = 0;
-  disc.tracks[0].end_lba = 1;
-  disc.lead_out_lba = 1;
+  setup_single_track_disc(&disc, 1, DISC_SECTOR_SIZE, raw);
 
   DiscSector sector{};
   check(disc_read_sector(&disc, 0, &sector), "raw mode 2 sector");
@@ -314,16 +304,7 @@ void test_disc_sector() {
     iso[i] = (u8)(0xA0 + (i & 0x0F));
   }
   Disc iso_disc{};
-  iso_disc.present = true;
-  iso_disc.file_count = 1;
-  iso_disc.files[0].map.data = iso;
-  iso_disc.files[0].map.size = DISC_USER_DATA_SIZE;
-  iso_disc.files[0].sector_size = DISC_USER_DATA_SIZE;
-  iso_disc.track_count = 1;
-  iso_disc.tracks[0].number = 1;
-  iso_disc.tracks[0].mode = DiscTrackMode::Mode2;
-  iso_disc.tracks[0].end_lba = 1;
-  iso_disc.lead_out_lba = 1;
+  setup_single_track_disc(&iso_disc, 1, DISC_USER_DATA_SIZE, iso);
 
   check(disc_read_sector(&iso_disc, 0, &sector), "iso sector");
   check(sector.raw[0] == 0x00 && sector.raw[1] == 0xFF &&
@@ -341,34 +322,13 @@ void test_disc_position_region() {
   u8* data = push_array(arena, u8, sector_count * DISC_SECTOR_SIZE);
 
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = sector_count * DISC_SECTOR_SIZE;
-  disc.files[0].sector_size = DISC_SECTOR_SIZE;
-  disc.track_count = 3;
-
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].index0_lba = 0;
-  disc.tracks[0].start_lba = 0;
-  disc.tracks[0].end_lba = 5;
-  disc.tracks[0].file_offset = 0;
-
-  disc.tracks[1].number = 2;
-  disc.tracks[1].mode = DiscTrackMode::Audio;
-  disc.tracks[1].index0_lba = 5;
-  disc.tracks[1].start_lba = 5;
-  disc.tracks[1].end_lba = 10;
-  disc.tracks[1].file_offset = 5 * DISC_SECTOR_SIZE;
-
-  disc.tracks[2].number = 3;
-  disc.tracks[2].mode = DiscTrackMode::Audio;
-  disc.tracks[2].index0_lba = 10;
-  disc.tracks[2].start_lba = 10;
-  disc.tracks[2].end_lba = 80;
-  disc.tracks[2].file_offset = 10 * DISC_SECTOR_SIZE;
-  disc.lead_out_lba = 80;
+  TestTrackSpec const tracks[] = {
+      {0, 5, DiscTrackMode::Mode2},
+      {5, 10, DiscTrackMode::Audio},
+      {10, 80, DiscTrackMode::Audio},
+  };
+  setup_multi_track_disc(&disc, sector_count, DISC_SECTOR_SIZE, data, tracks,
+                         countof(tracks));
 
   DiscPosition position{};
   check(disc_position(&disc, 3, &position), "position in track 1");

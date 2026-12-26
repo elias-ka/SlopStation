@@ -568,20 +568,12 @@ void test_cdrom_command_edges() {
   Arena* arena = arena_create(64 << 20);
   u8* data = push_array(arena, u8, 300 * DISC_USER_DATA_SIZE);
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = 300 * DISC_USER_DATA_SIZE;
-  disc.files[0].sector_size = DISC_USER_DATA_SIZE;
-  disc.track_count = 2;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].end_lba = 150;
-  disc.tracks[1].number = 2;
-  disc.tracks[1].mode = DiscTrackMode::Audio;
-  disc.tracks[1].start_lba = 150;
-  disc.tracks[1].end_lba = 300;
-  disc.lead_out_lba = 300;
+  TestTrackSpec const tracks[] = {
+      {0, 150, DiscTrackMode::Mode2},
+      {150, 300, DiscTrackMode::Audio},
+  };
+  setup_multi_track_disc(&disc, 300, DISC_USER_DATA_SIZE, data, tracks,
+                         countof(tracks));
 
   MachineConfig config{
       .disc = &disc,
@@ -1046,16 +1038,7 @@ void test_cdrom_xa_filter() {
   data[2 * DISC_SECTOR_SIZE + 18] = 0x64;
 
   Disc disc{};
-  disc.present = true;
-  disc.file_count = 1;
-  disc.files[0].map.data = data;
-  disc.files[0].map.size = sector_count * DISC_SECTOR_SIZE;
-  disc.files[0].sector_size = DISC_SECTOR_SIZE;
-  disc.track_count = 1;
-  disc.tracks[0].number = 1;
-  disc.tracks[0].mode = DiscTrackMode::Mode2;
-  disc.tracks[0].end_lba = sector_count;
-  disc.lead_out_lba = sector_count;
+  setup_single_track_disc(&disc, sector_count, DISC_SECTOR_SIZE, data);
 
   MachineConfig config{
       .disc = &disc,

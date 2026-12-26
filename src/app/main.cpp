@@ -46,7 +46,7 @@ struct DialogTarget {
   MediaKind kind;
 };
 
-// What a worker needs besides its SessionConfig: the frontend it publishes to.
+// Full state of the shell, owned by main.
 struct App {
   Arena* arena = nullptr;
   Frontend* frontend = nullptr;
@@ -109,15 +109,7 @@ static u64 app_now_ns(void*) { return frontend_now_ns(); }
 static void app_pace(void*, u64 deadline_ns) { frontend_pace(deadline_ns); }
 
 static u32 app_audio_wanted(void* ctx) {
-  App* app = (App*)ctx;
-  // A machine booted without an audio device stays on the cycle clock even if
-  // a device is opened later; host-clock advancement is only used when the
-  // machine was started on it.
-  if (app->launch.machine &&
-      app->launch.machine->spu_clock != SpuClock::Host) {
-    return 0;
-  }
-  return frontend_audio_wanted(app->frontend);
+  return frontend_audio_wanted(((App*)ctx)->frontend);
 }
 
 static void app_after_field(void* ctx) {
@@ -134,23 +126,13 @@ static int app_worker(void* data) {
   return 0;
 }
 
-static void app_emulation_begin(App* app) {
-  app->emulation_start = frontend_now_ns();
-}
-
-static void app_emulation_pause(App* app) {
-  if (app->emulation_start != 0) {
-    app->emulation_wall_ns += frontend_now_ns() - app->emulation_start;
-    app->emulation_start = 0;
-  }
-}
-
 // Stops the worker and pauses the audio device. Used by every transition out
 // of a running session.
 static void app_stop_session(App* app) {
   frontend_stop_worker(app->frontend);
   if (app->emulation_start != 0) {
-    app_emulation_pause(app);
+    app->emulation_wall_ns += frontend_now_ns() - app->emulation_start;
+    app->emulation_start = 0;
     app->emulation_fields += app->result.fields;
     app->result.fields = 0;
   }
@@ -175,7 +157,7 @@ static bool app_start_session(App* app) {
     app_status(app, "could not start the emulation worker");
     return false;
   }
-  app_emulation_begin(app);
+  app->emulation_start = frontend_now_ns();
   app->state = AppState::Running;
   return true;
 }
@@ -250,10 +232,6 @@ static void app_pause(App* app) {
 }
 
 static void app_resume(App* app) {
-  if (!app->launch.machine) {
-    app->state = AppState::Launcher;
-    return;
-  }
   if (!app_start_session(app)) {
     app->state = AppState::Paused;
   }
@@ -501,7 +479,7 @@ static void app_fill_controllers(App* app, UiControllers* out) {
       }
     }
     FrontendPadStatus status{};
-    (void)frontend_pad_status(app->frontend, port, &status);
+    frontend_pad_status(app->frontend, port, &status);
     view.analog = status.analog;
     view.mode_locked = status.mode_locked;
   }
@@ -868,7 +846,6 @@ int main(int argc, char** argv) {
       break;
     }
     if (frontend_failed(app.frontend)) {
-      app_status(&app, "the emulation session failed");
       app.exit_code = 1;
       break;
     }

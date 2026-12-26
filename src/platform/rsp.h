@@ -16,17 +16,9 @@ inline constexpr char RSP_ESCAPE = '}';
 inline constexpr u8 RSP_ESCAPE_XOR = 0x20;
 inline constexpr u8 RSP_INTERRUPT = 0x03;
 
-struct RspCodec {
-  bool no_ack = false;
-};
-
 u8 rsp_checksum(char const* data, iz len);
-void rsp_set_no_ack(RspCodec* codec, bool no_ack);
-bool rsp_ack_required(RspCodec const* codec);
 
 iz rsp_encode_packet(char* out, iz cap, char const* payload, iz len);
-bool rsp_decode_packet(char const* data, iz len, char* out, iz cap,
-                       iz* out_len);
 
 iz rsp_hex_encode(char* out, iz cap, void const* data, iz len);
 bool rsp_hex_decode(char const* text, iz len, void* out, iz cap, iz* out_len);

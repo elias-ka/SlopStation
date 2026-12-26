@@ -32,16 +32,6 @@ u8 rsp_checksum(char const* data, iz len) {
   return (u8)(sum & 0xFFu);
 }
 
-void rsp_set_no_ack(RspCodec* codec, bool no_ack) {
-  CHECK(codec);
-  codec->no_ack = no_ack;
-}
-
-bool rsp_ack_required(RspCodec const* codec) {
-  CHECK(codec);
-  return !codec->no_ack;
-}
-
 iz rsp_encode_packet(char* out, iz cap, char const* payload, iz len) {
   CHECK(out);
   CHECK(payload || len == 0);
@@ -58,38 +48,6 @@ iz rsp_encode_packet(char* out, iz cap, char const* payload, iz len) {
   write_hex_byte(out + at, rsp_checksum(payload, len));
   at += 2;
   return at;
-}
-
-bool rsp_decode_packet(char const* data, iz len, char* out, iz cap,
-                       iz* out_len) {
-  CHECK(data);
-  CHECK(out);
-  CHECK(out_len);
-  *out_len = 0;
-  if (len < RSP_PACKET_OVERHEAD) {
-    return false;
-  }
-  iz payload_len = len - RSP_PACKET_OVERHEAD;
-  if (data[0] != RSP_START || data[payload_len + 1] != RSP_END) {
-    return false;
-  }
-  s32 high = hex_value(data[payload_len + 2]);
-  s32 low = hex_value(data[payload_len + 3]);
-  if (high < 0 || low < 0) {
-    return false;
-  }
-  u8 expected = (u8)((u32)high << 4 | (u32)low);
-  if (rsp_checksum(data + 1, payload_len) != expected) {
-    return false;
-  }
-  if (payload_len > cap) {
-    return false;
-  }
-  if (payload_len > 0) {
-    mem_copy(out, data + 1, payload_len);
-  }
-  *out_len = rsp_unescape(out, payload_len);
-  return true;
 }
 
 iz rsp_hex_encode(char* out, iz cap, void const* data, iz len) {

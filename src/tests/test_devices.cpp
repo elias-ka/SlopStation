@@ -352,6 +352,48 @@ void test_trace_dev() {
   std::remove(path);
 }
 
+static s32 rsp_test_hex_value(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return -1;
+}
+
+static bool rsp_test_decode_packet(char const* data, iz len, char* out, iz cap,
+                                   iz* out_len) {
+  *out_len = 0;
+  if (len < 4) {
+    return false;
+  }
+  iz payload_len = len - 4;
+  if (data[0] != RSP_START || data[payload_len + 1] != RSP_END) {
+    return false;
+  }
+  s32 high = rsp_test_hex_value(data[payload_len + 2]);
+  s32 low = rsp_test_hex_value(data[payload_len + 3]);
+  if (high < 0 || low < 0) {
+    return false;
+  }
+  u8 expected = (u8)((u32)high << 4 | (u32)low);
+  if (rsp_checksum(data + 1, payload_len) != expected) {
+    return false;
+  }
+  if (payload_len > cap) {
+    return false;
+  }
+  if (payload_len > 0) {
+    mem_copy(out, data + 1, payload_len);
+  }
+  *out_len = rsp_unescape(out, payload_len);
+  return true;
+}
+
 void test_rsp_codec() {
   check(rsp_checksum("abc", 3) == 0x26, "rsp checksum");
   check(rsp_checksum("", 0) == 0, "rsp empty checksum");
@@ -363,16 +405,19 @@ void test_rsp_codec() {
 
   char decoded[RSP_PACKET_MAX] = {};
   iz decoded_len = 0;
-  check(rsp_decode_packet(encoded, encoded_len, decoded, (iz)sizeof(decoded),
-                          &decoded_len),
+  check(rsp_test_decode_packet(encoded, encoded_len, decoded,
+                               (iz)sizeof(decoded), &decoded_len),
         "rsp decode");
   check(decoded_len == 3 && std::memcmp(decoded, "abc", 3) == 0,
         "rsp decode payload");
 
   encoded[6] = '0';
-  check(!rsp_decode_packet(encoded, encoded_len, decoded, (iz)sizeof(decoded),
-                           &decoded_len),
+  check(!rsp_test_decode_packet(encoded, encoded_len, decoded,
+                                (iz)sizeof(decoded), &decoded_len),
         "rsp bad checksum rejected");
+  check(!rsp_test_decode_packet(encoded, 3, decoded, (iz)sizeof(decoded),
+                                &decoded_len),
+        "rsp short frame rejected");
 
   u8 raw[] = {0x00, 0x7F, 0xAB, 0xFF};
   char hex[16] = {};
@@ -403,10 +448,6 @@ void test_rsp_codec() {
         "rsp xfer last chunk");
   chunk_len = rsp_xfer_chunk(chunk, (iz)sizeof(chunk), "abcdef", 6, 6, 3);
   check(chunk_len == 1 && chunk[0] == 'l', "rsp xfer empty chunk");
-
-  RspCodec codec = {};
-  rsp_set_no_ack(&codec, true);
-  check(!rsp_ack_required(&codec), "rsp no-ack mode");
 }
 
 void test_sockets() {

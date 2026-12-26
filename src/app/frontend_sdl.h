@@ -5,8 +5,7 @@
 #include "spu.h"
 
 // Host window and presenter. SDL is confined to frontend_sdl.cpp; this header
-// includes only core headers so no slopstation_base source can depend on the
-// platform layer.
+// includes only core headers so callers need no SDL headers.
 struct Frontend;
 struct Gpu;
 
@@ -33,8 +32,8 @@ struct FrontendControllerConfig {
 // geometry and `scale_requested` is false it is reused (validated against the
 // connected displays); otherwise the window opens at `scale` whole multiples
 // of the base image (0 = the largest multiple that fits, reduced to fit).
-// `title` is the game title shown after the `SlopStation <version> | ` prefix
-// (or no suffix when empty). When `sink` is supplied its push target is installed; the
+// `title` is the game title appended to the version prefix (empty for no
+// suffix). When `sink` is supplied its push target is installed; the
 // audio device itself opens on the first frontend_set_audio_enabled(true) so
 // `--no-audio` runs never create a device. Everything the frontend owns is
 // allocated from `arena`, which must outlive the frontend value.
@@ -71,7 +70,7 @@ using FrontendWorkerFn = int (*)(void*);
 // could not be created.
 bool frontend_start_worker(Frontend* frontend, FrontendWorkerFn fn, void* data);
 
-// Clears the run flag and joins the worker. Bounded by one field period.
+// Clears the run flag and joins the worker.
 void frontend_stop_worker(Frontend* frontend);
 
 bool frontend_running(Frontend* frontend);
@@ -156,8 +155,7 @@ void frontend_reset_pad_feedback(Frontend* frontend);
 // next call; the frontend only reads it, from the worker thread.
 void frontend_set_gpu(Frontend* frontend, Gpu const* gpu);
 
-// Sets the window title to `SlopStation <version>` or
-// `SlopStation <version> | <title>`.
+// Sets the window title with an optional game-name suffix.
 void frontend_set_title(Frontend* frontend, Str title);
 
 // Stops or resumes the audio device without closing it. Pausing keeps the

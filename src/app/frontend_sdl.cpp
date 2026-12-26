@@ -232,7 +232,7 @@ static constexpr u32 FRONTEND_AUDIO_FRAME_BYTES =
     FRONTEND_AUDIO_CHANNELS * (u32)sizeof(s16);
 
 static u32 frontend_audio_queued_unlocked(Frontend* frontend) {
-  if (!frontend || !frontend->audio) {
+  if (!frontend->audio) {
     return 0;
   }
   int bytes = SDL_GetAudioStreamQueued(frontend->audio);
@@ -240,9 +240,6 @@ static u32 frontend_audio_queued_unlocked(Frontend* frontend) {
 }
 
 static u32 frontend_audio_queued(Frontend* frontend) {
-  if (!frontend || !frontend->audio_mutex) {
-    return 0;
-  }
   SDL_LockMutex(frontend->audio_mutex);
   u32 const queued = frontend_audio_queued_unlocked(frontend);
   SDL_UnlockMutex(frontend->audio_mutex);
@@ -304,9 +301,6 @@ static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
 
 static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
   Frontend* frontend = (Frontend*)ctx;
-  if (!frontend || !frontend->audio_mutex) {
-    return;
-  }
   SDL_LockMutex(frontend->audio_mutex);
   if (!frontend->audio) {
     SDL_UnlockMutex(frontend->audio_mutex);
@@ -349,9 +343,6 @@ static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
 // Frames to generate before the next field: enough to return the queue to the
 // target, or zero when it is already there. Also enforces the latency ceiling.
 u32 frontend_audio_wanted(Frontend* frontend) {
-  if (!frontend || !frontend->audio_mutex) {
-    return 0;
-  }
   SDL_LockMutex(frontend->audio_mutex);
   if (!frontend->audio) {
     SDL_UnlockMutex(frontend->audio_mutex);
@@ -383,17 +374,12 @@ void frontend_performance_stats(Frontend* frontend,
     return;
   }
   *out = {};
-  if (frontend) {
-    out->fps = frontend->stats_fps;
-    out->frame_ms = frontend->stats_frame_ms;
-    out->audio_ms = frontend->stats_audio_ms;
-  }
+  out->fps = frontend->stats_fps;
+  out->frame_ms = frontend->stats_frame_ms;
+  out->audio_ms = frontend->stats_audio_ms;
 }
 
 void frontend_set_ui(Frontend* frontend, void (*draw)(void* ctx), void* ctx) {
-  if (!frontend) {
-    return;
-  }
   frontend->ui_draw = draw;
   frontend->ui_ctx = ctx;
 }
@@ -445,9 +431,6 @@ void frontend_clear_content(Frontend* frontend) {
 // display's usable bounds, at least 1. A requested scale of 0 (fit) or one
 // that would not fit is reduced to it.
 static u32 frontend_fit_scale(u32 base_width, u32 base_height, u32 requested) {
-  if (base_width == 0 || base_height == 0) {
-    return 1;
-  }
   u32 fit = 1;
   SDL_Rect bounds{};
   if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds) &&
@@ -506,8 +489,7 @@ bool frontend_consume_user_geometry_changed(Frontend* frontend) {
 }
 
 void frontend_set_scale(Frontend* frontend, u32 scale) {
-  if (!frontend || !frontend->window || frontend->output_width == 0 ||
-      frontend->output_height == 0) {
+  if (!frontend || !frontend->window) {
     return;
   }
   u32 effective = frontend_fit_scale(frontend->output_width,
@@ -519,10 +501,6 @@ void frontend_set_scale(Frontend* frontend, u32 scale) {
 
 FrontendScaleRange frontend_scale_range(Frontend* frontend) {
   FrontendScaleRange range{};
-  if (!frontend || frontend->output_width == 0 ||
-      frontend->output_height == 0) {
-    return range;
-  }
   range.limit =
       frontend_fit_scale(frontend->output_width, frontend->output_height, 0);
   if (frontend->window) {
@@ -742,7 +720,7 @@ static void frontend_audio_open_locked(Frontend* frontend) {
 }
 
 void frontend_set_audio_enabled(Frontend* frontend, bool enabled) {
-  if (!frontend || !frontend->audio_mutex || !enabled) {
+  if (!enabled) {
     return;
   }
   SDL_LockMutex(frontend->audio_mutex);
@@ -751,9 +729,6 @@ void frontend_set_audio_enabled(Frontend* frontend, bool enabled) {
 }
 
 bool frontend_audio_active(Frontend* frontend) {
-  if (!frontend || !frontend->audio_mutex) {
-    return false;
-  }
   SDL_LockMutex(frontend->audio_mutex);
   bool const active = frontend->audio != nullptr;
   SDL_UnlockMutex(frontend->audio_mutex);
@@ -854,8 +829,6 @@ static void frontend_ui_shutdown(Frontend* frontend) {
   frontend->imgui = false;
 }
 
-// The title names the build first: `SlopStation <version>` in the launcher and
-// `SlopStation <version> | <game>` while a game runs.
 static Str compose_title(Arena* arena, Str title) {
   Str prefix = str_concat(arena, str_from_cstr("SlopStation "),
                           str_from_cstr(options_version_string()));
@@ -894,22 +867,6 @@ static T seqlock_read(SDL_AtomicInt* seq, T const* payload) {
       return value;
     }
   }
-}
-
-static void snapshot_publish(PadSnapshotSlot* slot, PadState const& state) {
-  seqlock_publish(&slot->seq, &slot->state, state);
-}
-
-static PadState snapshot_read(PadSnapshotSlot* slot) {
-  return seqlock_read(&slot->seq, &slot->state);
-}
-
-static void feedback_publish(PadFeedbackSlot* slot, PadOutput output) {
-  seqlock_publish(&slot->seq, &slot->output, output);
-}
-
-static PadOutput feedback_read(PadFeedbackSlot* slot) {
-  return seqlock_read(&slot->seq, &slot->output);
 }
 
 static GamepadDevice* frontend_port_device(Frontend* frontend, u32 port) {
@@ -983,8 +940,6 @@ static void frontend_auto_assign(Frontend* frontend) {
     if (frontend->devices[i].port >= 0 &&
         frontend->devices[i].port < (s32)FRONTEND_PORT_COUNT) {
       used[frontend->devices[i].port] = true;
-    } else {
-      frontend->devices[i].port = -1;
     }
   }
 
@@ -1108,12 +1063,6 @@ static void frontend_remove_gamepad(Frontend* frontend, SDL_JoystickID id) {
   frontend_apply_rumble(frontend);
 }
 
-static void frontend_destroy_unless(Frontend* frontend, bool keep) {
-  if (!keep) {
-    frontend_destroy(frontend);
-  }
-}
-
 Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
                           FrontendWindowPlacement const* saved, Str title,
                           SpuAudioSink* sink,
@@ -1147,7 +1096,7 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
     return nullptr;
   }
   bool keep = false;
-  DEFER({ frontend_destroy_unless(frontend, keep); });
+  DEFER({ if (!keep) frontend_destroy(frontend); });
 
   // Gamepads are optional: a host without the subsystem still runs the
   // window and keyboard play. Mappings load before any device is opened.
@@ -1323,7 +1272,6 @@ void frontend_destroy(Frontend* frontend) {
     return;
   }
   frontend_stop_worker(frontend);
-  frontend_stop_rumble(frontend);
   frontend_cancel_file_dialog(frontend);
   for (u32 i = 0; i < frontend->device_count; i++) {
     if (frontend->devices[i].handle) {
@@ -1430,14 +1378,16 @@ PadState frontend_pad_state(Frontend* frontend, u32 port) {
   if (!frontend || port >= FRONTEND_PORT_COUNT) {
     return {};
   }
-  return snapshot_read(&frontend->snapshots[port]);
+  return seqlock_read(&frontend->snapshots[port].seq,
+                      &frontend->snapshots[port].state);
 }
 
 void frontend_pad_output(Frontend* frontend, u32 port, PadOutput output) {
   if (!frontend || port >= FRONTEND_PORT_COUNT) {
     return;
   }
-  feedback_publish(&frontend->feedback[port], output);
+  seqlock_publish(&frontend->feedback[port].seq,
+                  &frontend->feedback[port].output, output);
 }
 
 void frontend_set_gpu(Frontend* frontend, Gpu const* gpu) {
@@ -1799,7 +1749,8 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
 
   // In digital mode the left stick also drives the D-pad so digital games are
   // playable with the stick; in analog mode directions stay on the D-pad.
-  PadOutput output = feedback_read(&frontend->feedback[port]);
+  PadOutput output = seqlock_read(&frontend->feedback[port].seq,
+                                  &frontend->feedback[port].output);
   if (!output.analog) {
     if (left.direction_x <= -STICK_DIGITAL_THRESHOLD) {
       buttons &= (u16)~PAD_BUTTON_LEFT;
@@ -1821,7 +1772,8 @@ static PadState frontend_sample_pad(Frontend* frontend, u32 port) {
 static void frontend_publish_inputs(Frontend* frontend) {
   for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
     PadState state = frontend_sample_pad(frontend, port);
-    snapshot_publish(&frontend->snapshots[port], state);
+    seqlock_publish(&frontend->snapshots[port].seq,
+                    &frontend->snapshots[port].state, state);
   }
 }
 
@@ -1831,7 +1783,8 @@ static void frontend_apply_rumble(Frontend* frontend) {
     if (!device || !device->handle) {
       continue;
     }
-    PadOutput output = feedback_read(&frontend->feedback[port]);
+    PadOutput output = seqlock_read(&frontend->feedback[port].seq,
+                                  &frontend->feedback[port].output);
     if (!frontend->rumble_enabled || (output.large == 0 && !output.small)) {
       frontend_device_stop_rumble(device);
       continue;
@@ -1902,7 +1855,8 @@ bool frontend_pad_status(Frontend* frontend, u32 port,
   if (!frontend || !status || port >= FRONTEND_PORT_COUNT) {
     return false;
   }
-  PadOutput output = feedback_read(&frontend->feedback[port]);
+  PadOutput output = seqlock_read(&frontend->feedback[port].seq,
+                                  &frontend->feedback[port].output);
   status->analog = output.analog;
   status->mode_locked = output.mode_locked;
   return true;
@@ -1935,7 +1889,8 @@ void frontend_reset_pad_feedback(Frontend* frontend) {
   frontend_clear_key_latches(frontend);
   frontend_stop_rumble(frontend);
   for (u32 port = 0; port < FRONTEND_PORT_COUNT; port++) {
-    feedback_publish(&frontend->feedback[port], PadOutput{});
+    seqlock_publish(&frontend->feedback[port].seq,
+                    &frontend->feedback[port].output, PadOutput{});
   }
 }
 

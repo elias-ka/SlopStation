@@ -547,15 +547,14 @@ static void vram_put_transfer(Gpu* gpu, u32 x, u32 y, u16 color) {
   vram_put_index(gpu, index, color);
 }
 
-// Unmasked transfer writers: plain skips tag bookkeeping, tagged records it.
-static inline void vram_put_transfer_plain(Gpu* gpu, u32 x, u32 y, u16 color) {
-  gpu->vram[vram_index(x, y)] = color;
-}
-
-static inline void vram_put_transfer_tagged(Gpu* gpu, u32 x, u32 y, u16 color) {
+// Unmasked transfer writer: tags are optional and computed once per transfer.
+static inline void vram_put_transfer_unmasked(Gpu* gpu, u32 x, u32 y,
+                                              u16 color, u16 tag) {
   iz const index = vram_index(x, y);
   gpu->vram[index] = color;
-  gpu->pixel_tags[index] = gpu_prim_tag(gpu);
+  if (gpu->pixel_tags != nullptr) {
+    gpu->pixel_tags[index] = tag;
+  }
 }
 
 static void flush_copy_hold(Gpu* gpu) {
@@ -679,38 +678,66 @@ static inline void copy_fast_word(Gpu* gpu, u32 word) {
   upload_fast_advance(gpu, 1);
 }
 
-// Adjacent-pair fast path of the generic upload: both halfwords land in the
-// same row at contiguous VRAM addresses, so one u32 store replaces two indexed
-// halfword stores. No hold may be pending and the pair must stay in-row.
-static bool copy_word_pair(Gpu* gpu, u32 word, bool unmasked) {
-  if (!unmasked || gpu->copy_hold_valid || gpu->copy_remaining < 2 ||
-      gpu->copy_cx + 1 >= gpu->copy_w) {
+struct UploadPairGeom {
+  u32 px;
+  u32 py;
+  u32 mx;
+  u32 row_words;
+  u32 edge_words;
+  iz index;
+};
+
+// Shared guard for the adjacent-pair and bulk unmasked upload paths: rejects
+// masked, held, short, or row-wrapping cursors and reports the row geometry.
+static inline bool upload_pair_ready(Gpu* gpu, bool unmasked,
+                                     UploadPairGeom* geom) {
+  if (!unmasked || !gpu->copy_active || gpu->copy_hold_valid ||
+      gpu->copy_remaining < 2 || gpu->copy_cx + 1 >= gpu->copy_w) {
     return false;
   }
-  u32 const px = gpu->copy_x + gpu->copy_cx;
-  u32 const py = gpu->copy_y + gpu->copy_cy;
-  if ((px & (GPU_VRAM_WIDTH - 1)) + 1 >= GPU_VRAM_WIDTH) {
+  geom->px = gpu->copy_x + gpu->copy_cx;
+  geom->py = gpu->copy_y + gpu->copy_cy;
+  geom->mx = geom->px & (GPU_VRAM_WIDTH - 1);
+  if (geom->mx + 1 >= GPU_VRAM_WIDTH) {
     return false;
   }
-  iz const index = vram_index(px, py);
-  mem_copy(&gpu->vram[index], &word, (iz)sizeof(word));
-  if (gpu->pixel_tags != nullptr) {
-    u32 const tag_pair = tag_pair32(gpu_prim_tag(gpu));
-    mem_copy(&gpu->pixel_tags[index], &tag_pair, (iz)sizeof(tag_pair));
-  }
-  gpu->copy_remaining -= 2;
-  gpu->copy_cx += 2;
+  geom->index = vram_index(geom->px, geom->py);
+  geom->row_words = (gpu->copy_w - gpu->copy_cx) / 2;
+  geom->edge_words = (GPU_VRAM_WIDTH - geom->mx) / 2;
+  return true;
+}
+
+static inline void upload_pair_advance(Gpu* gpu, u32 pairs) {
+  gpu->copy_remaining -= pairs * 2;
+  gpu->copy_cx += pairs * 2;
   if (gpu->copy_cx >= gpu->copy_w) {
-    gpu->copy_cx = 0;
+    gpu->copy_cx -= gpu->copy_w;
     gpu->copy_cy++;
   }
   if (gpu->copy_remaining == 0) {
     gpu->copy_active = false;
   }
+}
+
+// Adjacent-pair fast path of the generic upload: both halfwords land in the
+// same row at contiguous VRAM addresses, so one u32 store replaces two indexed
+// halfword stores. No hold may be pending and the pair must stay in-row.
+static bool copy_word_pair(Gpu* gpu, u32 word, bool unmasked) {
+  UploadPairGeom geom;
+  if (!upload_pair_ready(gpu, unmasked, &geom)) {
+    return false;
+  }
+  mem_copy(&gpu->vram[geom.index], &word, (iz)sizeof(word));
+  if (gpu->pixel_tags != nullptr) {
+    u32 const tag_pair = tag_pair32(gpu_prim_tag(gpu));
+    mem_copy(&gpu->pixel_tags[geom.index], &tag_pair, (iz)sizeof(tag_pair));
+  }
+  upload_pair_advance(gpu, 1);
   return true;
 }
 
 static void copy_word_halfwords(Gpu* gpu, u32 word, bool unmasked) {
+  u16 const tag = unmasked && gpu->pixel_tags ? gpu_prim_tag(gpu) : 0;
   for (u32 i = 0; i < 2 && gpu->copy_remaining > 0; i++) {
     u32 const px = gpu->copy_x + gpu->copy_cx;
     u32 const py = gpu->copy_y + gpu->copy_cy;
@@ -727,10 +754,8 @@ static void copy_word_halfwords(Gpu* gpu, u32 word, bool unmasked) {
       gpu->copy_hold_valid = true;
     } else {
       flush_copy_hold(gpu);
-      if (unmasked && gpu->pixel_tags == nullptr) {
-        vram_put_transfer_plain(gpu, px, py, color);
-      } else if (unmasked) {
-        vram_put_transfer_tagged(gpu, px, py, color);
+      if (unmasked) {
+        vram_put_transfer_unmasked(gpu, px, py, color, tag);
       } else {
         vram_put_transfer(gpu, px, py, color);
       }
@@ -970,23 +995,11 @@ static void trace_command(Gpu* gpu, u8 opcode, u32 color, u32 const* params,
   std::fflush(gpu->trace_file);
 }
 
-static void raster_draw_timed(Gpu* gpu, RasterState const* state,
-                              RasterPrim const* prim) {
+template <typename Fn>
+static inline void raster_timed(Gpu* gpu, Fn&& draw) {
   ExecutionStats* stats = gpu->stats;
-  u64 start = stats ? stats->now_ticks() : 0;
-  raster_draw(gpu->vram, state, prim);
-  if (stats) {
-    stats->raster_ticks += stats->now_ticks() - start;
-  }
-}
-
-static void raster_draw_line_timed(Gpu* gpu, RasterState const* state, s32 x0,
-                                   s32 y0, s32 x1, s32 y1, u32 color0,
-                                   u32 color1, bool gouraud, bool semi) {
-  ExecutionStats* stats = gpu->stats;
-  u64 start = stats ? stats->now_ticks() : 0;
-  raster_draw_line(gpu->vram, state, x0, y0, x1, y1, color0, color1, gouraud,
-                   semi);
+  u64 const start = stats ? stats->now_ticks() : 0;
+  draw();
   if (stats) {
     stats->raster_ticks += stats->now_ticks() - start;
   }
@@ -1045,7 +1058,7 @@ static void decode_polygon(Gpu* gpu, u8 opcode) {
   }
 
   RasterState const* state = gpu_current_raster_state(gpu);
-  raster_draw_timed(gpu, state, &prim);
+  raster_timed(gpu, [&] { raster_draw(gpu->vram, state, &prim); });
 }
 
 static void decode_rect(Gpu* gpu, u8 opcode) {
@@ -1107,7 +1120,8 @@ static void decode_rect(Gpu* gpu, u8 opcode) {
   prim.size_x = (u16)w;
   prim.size_y = (u16)h;
 
-  raster_draw_timed(gpu, gpu_current_raster_state(gpu), &prim);
+  RasterState const* state = gpu_current_raster_state(gpu);
+  raster_timed(gpu, [&] { raster_draw(gpu->vram, state, &prim); });
 }
 
 static void apply_draw_state(Gpu* gpu, u32 opcode) {
@@ -1150,8 +1164,11 @@ static void apply_draw_state(Gpu* gpu, u32 opcode) {
 static void draw_line_segment(Gpu* gpu, s32 x0, s32 y0, s32 x1, s32 y1,
                               u32 color0, u32 color1, bool gouraud, bool semi) {
   gpu->gpu_stats.primitives++;
-  raster_draw_line_timed(gpu, gpu_current_raster_state(gpu), x0, y0, x1, y1,
-                         color0, color1, gouraud, semi);
+  RasterState const* state = gpu_current_raster_state(gpu);
+  raster_timed(gpu, [&] {
+    raster_draw_line(gpu->vram, state, x0, y0, x1, y1, color0, color1, gouraud,
+                     semi);
+  });
 }
 
 static void decode_line(Gpu* gpu, u8 opcode) {
@@ -1531,50 +1548,32 @@ static void upload_fast_words(Gpu* gpu, u32 const** words, iz* count) {
 // Copies one contiguous run of unmasked generic-layout upload words. Returns
 // false when the cursor cannot take a bulk run and must decode word by word.
 static bool upload_bulk_chunk(Gpu* gpu, u32 const** words, iz* count) {
-  if (!gpu->copy_active || gpu->mask_check || gpu->mask_set ||
-      gpu->copy_hold_valid || gpu->copy_remaining < 2 ||
-      gpu->copy_cx + 1 >= gpu->copy_w) {
-    return false;
-  }
-  u32 const px = gpu->copy_x + gpu->copy_cx;
-  u32 const py = gpu->copy_y + gpu->copy_cy;
-  u32 const mx = px & (GPU_VRAM_WIDTH - 1);
-  if (mx + 1 >= GPU_VRAM_WIDTH) {
+  UploadPairGeom geom;
+  if (!upload_pair_ready(gpu, !gpu->mask_check && !gpu->mask_set, &geom)) {
     return false;
   }
   u32 run = (u32)*count;
-  u32 const row_words = (gpu->copy_w - gpu->copy_cx) / 2;
-  u32 const edge_words = (GPU_VRAM_WIDTH - mx) / 2;
   u32 const remaining_words = gpu->copy_remaining / 2;
-  if (run > row_words) {
-    run = row_words;
+  if (run > geom.row_words) {
+    run = geom.row_words;
   }
-  if (run > edge_words) {
-    run = edge_words;
+  if (run > geom.edge_words) {
+    run = geom.edge_words;
   }
   if (run > remaining_words) {
     run = remaining_words;
   }
 
-  iz const index = vram_index(px, py);
-  mem_copy(&gpu->vram[index], *words, (iz)run * (iz)sizeof(u32));
+  mem_copy(&gpu->vram[geom.index], *words, (iz)run * (iz)sizeof(u32));
   if (gpu->pixel_tags != nullptr) {
     u32 const tag_pair = tag_pair32(gpu_prim_tag(gpu));
     for (u32 i = 0; i < run; i++) {
-      mem_copy(&gpu->pixel_tags[index + i * 2], &tag_pair,
+      mem_copy(&gpu->pixel_tags[geom.index + i * 2], &tag_pair,
                (iz)sizeof(tag_pair));
     }
   }
   gpu->gpu_stats.data_words += run;
-  gpu->copy_remaining -= run * 2;
-  gpu->copy_cx += run * 2;
-  if (gpu->copy_cx >= gpu->copy_w) {
-    gpu->copy_cx -= gpu->copy_w;
-    gpu->copy_cy++;
-  }
-  if (gpu->copy_remaining == 0) {
-    gpu->copy_active = false;
-  }
+  upload_pair_advance(gpu, run);
   *words += run;
   *count -= (iz)run;
   return true;
@@ -1823,6 +1822,12 @@ static inline u32 display_color_15(u16 color) {
   return DISPLAY_OPAQUE_ARGB | (red << 16) | (green << 8) | blue;
 }
 
+// Source is R in bits 0-7, G in 8-15, B in 16-23; the output is ARGB.
+static inline u32 display_color_24(u32 rgb) {
+  return DISPLAY_OPAQUE_ARGB | ((rgb & 0xFFu) << 16) | (rgb & 0xFF00u) |
+         ((rgb >> 16) & 0xFFu);
+}
+
 static inline u32 display_pixel_24(Gpu const* gpu, GpuDisplayArea const& area,
                                    iz row, u32 x) {
   // 24bpp stores three consecutive bytes per pixel in R/G/B order, with
@@ -1832,10 +1837,7 @@ static inline u32 display_pixel_24(Gpu const* gpu, GpuDisplayArea const& area,
   u32 lane = byte & 1u;
   u16 lo = gpu->vram[row + half];
   u16 hi = gpu->vram[row + ((half + 1u) & (GPU_VRAM_WIDTH - 1))];
-  u32 rgb = ((u32)lo | ((u32)hi << 16)) >> (lane * 8u);
-  // Source is R in bits 0-7, G in 8-15, B in 16-23; the output is ARGB.
-  return DISPLAY_OPAQUE_ARGB | ((rgb & 0xFFu) << 16) | (rgb & 0xFF00u) |
-         ((rgb >> 16) & 0xFFu);
+  return display_color_24(((u32)lo | ((u32)hi << 16)) >> (lane * 8u));
 }
 
 static inline u32 display_pixel_15(Gpu const* gpu, GpuDisplayArea const& area,
@@ -1897,10 +1899,8 @@ static inline u32 display_24_pair(u16 const* row_vram, u32 half, u32* dst) {
   u16 lo = row_vram[half];
   u16 mid = row_vram[half + 1];
   u16 hi = row_vram[half + 2];
-  dst[0] = DISPLAY_OPAQUE_ARGB | ((u32)(lo & 0xFFu) << 16) |
-           ((u32)(lo & 0xFF00u)) | (u32)(mid & 0xFFu);
-  dst[1] = DISPLAY_OPAQUE_ARGB | ((u32)(mid >> 8) << 16) |
-           ((u32)(hi & 0xFFu) << 8) | (u32)(hi >> 8);
+  dst[0] = display_color_24((u32)lo | ((u32)(mid & 0xFFu) << 16));
+  dst[1] = display_color_24((u32)(mid >> 8) | ((u32)hi << 8));
   return half + 3;
 }
 

@@ -9,8 +9,9 @@ inline constexpr char AGENT_DEFAULT_HOST[] = "127.0.0.1";
 inline constexpr u16 AGENT_DEFAULT_PORT = 1234;
 inline constexpr iz AGENT_ADDRESS_HOST_MAX = 64;
 
-// Parses "[host:]port"; an empty address selects the default host and port.
-// Rejects a missing/non-numeric/out-of-range port or an overlong host.
+// Parses "[IPv4:]port"; an empty address selects the default host and port.
+// Rejects extra colons, invalid IPv4 hosts, and missing/non-numeric/out-of-range
+// ports or overlong hosts.
 [[nodiscard]] bool agent_parse_address(Str address, char* host, iz host_cap,
                                        u16* port);
 u32 agent_tokenize(char* line, char* tokens[], u32 capacity);

@@ -371,6 +371,10 @@ struct Str {
   operator std::string_view() const { return view(); }
 };
 
+// Parses a dotted-quad IPv4 host into network-order `out`. Fails closed on any
+// other spelling so an invalid host is never silently replaced by loopback.
+bool os_parse_ipv4(Str host, u32* out);
+
 struct Cut {
   Str head;
   Str tail;

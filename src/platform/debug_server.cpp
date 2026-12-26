@@ -1238,15 +1238,14 @@ DebugServer* debug_server_create(Arena* arena, Machine* machine,
   CHECK(machine);
   DebugServer* server = push_struct(arena, DebugServer);
   server->machine = machine;
+  if (!agent_parse_address(config.address, server->host,
+                           (iz)sizeof(server->host), &server->port)) {
+    LOG_ERROR(Host, "invalid debug address: {}", config.address);
+    return nullptr;
+  }
   server->state = debug_state_create(arena, machine);
   machine->debug_trace = debug_trace_callback;
   machine->debug_trace_ctx = server;
-  if (!agent_parse_address(config.address, server->host,
-                           (iz)sizeof(server->host), &server->port)) {
-    LOG_WARNING(Host, "invalid debug address {}", config.address);
-    (void)agent_parse_address({}, server->host, (iz)sizeof(server->host),
-                              &server->port);
-  }
   server->listener = OS_SOCKET_INVALID;
   server->client = OS_SOCKET_INVALID;
   server->wait = config.wait;

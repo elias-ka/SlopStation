@@ -14,6 +14,9 @@ bool agent_parse_address(Str address, char* host, iz host_cap, u16* port) {
     iz colon = -1;
     for (iz i = 0; i < address.len; i++) {
       if (address.data[i] == ':') {
+        if (colon >= 0) {
+          return false; // [ADDR:]PORT allows at most one colon
+        }
         colon = i;
       }
     }
@@ -43,6 +46,10 @@ bool agent_parse_address(Str address, char* host, iz host_cap, u16* port) {
   Str name =
       host_part.len > 0 ? host_part : str_from_cstr(AGENT_DEFAULT_HOST);
   if (name.len >= host_cap) {
+    return false;
+  }
+  u32 ipv4 = 0;
+  if (!os_parse_ipv4(name, &ipv4)) {
     return false;
   }
   mem_zero(host, host_cap);

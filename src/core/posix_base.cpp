@@ -226,15 +226,36 @@ void file_unmap(FileMap* map) {
   *map = {};
 }
 
-static sockaddr_in socket_address(char const* host, u16 port) {
+bool os_parse_ipv4(Str host, u32* out) {
+  if (!out || host.len <= 0 || host.len >= 16) {
+    return false;
+  }
+  char text[16];
+  mem_copy(text, host.data, host.len);
+  text[host.len] = '\0';
+  in_addr address{};
+  if (inet_pton(AF_INET, text, &address) != 1) {
+    return false;
+  }
+  *out = (u32)address.s_addr;
+  return true;
+}
+
+static bool socket_address(char const* host, u16 port, sockaddr_in* out) {
+  if (!out) {
+    return false;
+  }
+  Str name = host && host[0] ? str_from_cstr(host) : str_from_cstr("127.0.0.1");
+  u32 ipv4 = 0;
+  if (!os_parse_ipv4(name, &ipv4)) {
+    return false;
+  }
   sockaddr_in address = {};
   address.sin_family = AF_INET;
   address.sin_port = htons(port);
-  char const* text = host && host[0] ? host : "127.0.0.1";
-  if (inet_pton(AF_INET, text, &address.sin_addr) != 1) {
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  }
-  return address;
+  address.sin_addr.s_addr = ipv4;
+  *out = address;
+  return true;
 }
 
 bool os_socket_init() { return true; }
@@ -250,7 +271,11 @@ OsSocket os_socket_listen(char const* host, u16 port, u16* bound_port) {
   setsockopt(listener, SOL_SOCKET, SO_NOSIGPIPE, &reuse, sizeof(reuse));
 #endif
 
-  sockaddr_in address = socket_address(host, port);
+  sockaddr_in address = {};
+  if (!socket_address(host, port, &address)) {
+    close(listener);
+    return OS_SOCKET_INVALID;
+  }
   if (bind(listener, (sockaddr const*)&address, sizeof(address)) != 0 ||
       listen(listener, SOCKET_LISTEN_BACKLOG) != 0) {
     close(listener);
@@ -270,7 +295,11 @@ OsSocket os_socket_connect(char const* host, u16 port) {
   if (socket_handle < 0) {
     return OS_SOCKET_INVALID;
   }
-  sockaddr_in address = socket_address(host, port);
+  sockaddr_in address = {};
+  if (!socket_address(host, port, &address)) {
+    close(socket_handle);
+    return OS_SOCKET_INVALID;
+  }
   if (connect(socket_handle, (sockaddr const*)&address, sizeof(address)) != 0) {
     close(socket_handle);
     return OS_SOCKET_INVALID;

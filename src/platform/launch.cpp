@@ -189,6 +189,9 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
         .json = options.debug_json,
     };
     launch->debug = debug_server_create(persistent, machine, debug_config);
+    if (!launch->debug) {
+      return launch_fail(launch, "invalid debug server address");
+    }
     if (!debug_server_start(launch->debug)) {
       return launch_fail(launch, "could not start the debug server");
     }

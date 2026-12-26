@@ -1,5 +1,6 @@
 #include "options.h"
 
+#include "agent_protocol.h"
 #include "parse.h"
 #include "slopstation/version.h"
 
@@ -37,6 +38,13 @@ static char const* take_value(int argc, char** argv, int* index,
 
 static bool parse_scale(char const* text, u32* out) {
   return parse_u32_range(str_from_cstr(text), 0, OPTIONS_SCALE_MAX, out);
+}
+
+static bool valid_debug_address(char const* text) {
+  char host[AGENT_ADDRESS_HOST_MAX];
+  u16 port = 0;
+  return agent_parse_address(str_from_cstr(text), host, (iz)sizeof(host),
+                             &port);
 }
 
 bool options_version_requested(int argc, char** argv) {
@@ -193,6 +201,10 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         std::println(stderr, "only one debug endpoint can be enabled per run");
         return -1;
       }
+      if (!valid_debug_address(value)) {
+        std::println(stderr, "invalid {} address, expected [IPv4:]PORT", arg);
+        return -1;
+      }
       options->debug_server = str_from_cstr(value);
     } else if (arg == "--debug-json") {
       char const* value =
@@ -202,6 +214,10 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       }
       if (options->debug_server.len > 0) {
         std::println(stderr, "only one debug endpoint can be enabled per run");
+        return -1;
+      }
+      if (!valid_debug_address(value)) {
+        std::println(stderr, "invalid {} address, expected [IPv4:]PORT", arg);
         return -1;
       }
       options->debug_server = str_from_cstr(value);

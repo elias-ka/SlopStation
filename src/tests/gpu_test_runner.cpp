@@ -56,7 +56,7 @@ struct CompareResult {
 // Coverage is a silhouette metric. A small budget absorbs isolated dark-end
 // quantization and texture-border flips that a display-transformed reference
 // cannot resolve.
-inline constexpr u32 COVERAGE_NOISE_PERCENT = 10; // 0.1%
+inline constexpr u32 COVERAGE_NOISE_PERCENT = 1; // 0.1%
 inline constexpr u32 COVERAGE_PERCENT_DENOMINATOR = 1000;
 
 static void usage(char const* program) {
@@ -336,7 +336,7 @@ static bool run_entry(Options const& options, Str base,
   if (cmp.ok) {
     if (cmp.tolerated > 0 || cmp.diff_count > 0) {
       std::println(
-          "PASS ({} edge pixels tolerated, {} dark-end pixels ignored)",
+          "PASS ({} edge pixels tolerated, {} noise pixels tolerated)",
           cmp.tolerated, cmp.diff_count);
     } else {
       std::println("PASS");

@@ -1037,9 +1037,9 @@ void ui_frame(Ui* ui, UiModel const& model, UiCommand* command) {
   Options* options = model.options;
 
   if (ui->window_size_current < 0) {
+    u32 current = model.window_scale_current;
     ui->window_size_current =
-        (int)(options->scale > WINDOW_SCALE_MAX ? WINDOW_SCALE_MAX
-                                                : options->scale);
+        (int)(current > WINDOW_SCALE_MAX ? WINDOW_SCALE_MAX : current);
   }
 
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {

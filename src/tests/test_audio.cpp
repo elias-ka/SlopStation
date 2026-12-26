@@ -483,10 +483,12 @@ void test_cdrom_cdda_render() {
   mem_copy(&frame_player, &base, (iz)sizeof(Cdrom));
   Cdrom bulk_player{};
   mem_copy(&bulk_player, &base, (iz)sizeof(Cdrom));
-  s16 bulk[300 * 2];
-  cdrom_cdda_render(&bulk_player, bulk, 300);
+  // 600 frames starting at cdda_frame 1 crosses the 588-frame sector boundary.
+  constexpr u32 CDDA_FRAMES = 600;
+  s16 bulk[CDDA_FRAMES * 2];
+  cdrom_cdda_render(&bulk_player, bulk, CDDA_FRAMES);
   bool samples_match = true;
-  for (u32 i = 0; i < 300; i++) {
+  for (u32 i = 0; i < CDDA_FRAMES; i++) {
     s16 left = 0;
     s16 right = 0;
     cdrom_cdda_frame(&frame_player, &left, &right);
@@ -495,7 +497,8 @@ void test_cdrom_cdda_render() {
   }
   check(samples_match, "cdda render matches per-frame output");
   check(frame_player.cdda_frame == bulk_player.cdda_frame &&
-            frame_player.position_lba == bulk_player.position_lba,
+            frame_player.position_lba == bulk_player.position_lba &&
+            frame_player.position_lba == 1,
         "cdda render advances sector position identically");
 
   Cdrom xa_base{};
@@ -513,10 +516,12 @@ void test_cdrom_cdda_render() {
   mem_copy(&xa_frame_player, &xa_base, (iz)sizeof(Cdrom));
   Cdrom xa_bulk_player{};
   mem_copy(&xa_bulk_player, &xa_base, (iz)sizeof(Cdrom));
-  s16 xa_bulk[300 * 2];
-  cdrom_cdda_render(&xa_bulk_player, xa_bulk, 300);
+  // 410 frames consumes the 400-frame queue and renders the silence after it.
+  constexpr u32 XA_FRAMES = 410;
+  s16 xa_bulk[XA_FRAMES * 2];
+  cdrom_cdda_render(&xa_bulk_player, xa_bulk, XA_FRAMES);
   bool xa_match = true;
-  for (u32 i = 0; i < 300; i++) {
+  for (u32 i = 0; i < XA_FRAMES; i++) {
     s16 left = 0;
     s16 right = 0;
     cdrom_cdda_frame(&xa_frame_player, &left, &right);
@@ -525,7 +530,8 @@ void test_cdrom_cdda_render() {
   }
   check(xa_match, "xa render matches per-frame output");
   check(xa_frame_player.xa_phase == xa_bulk_player.xa_phase &&
-            xa_frame_player.xa_active == xa_bulk_player.xa_active,
+            xa_frame_player.xa_active == xa_bulk_player.xa_active &&
+            !xa_bulk_player.xa_active,
         "xa render advances phase and active state identically");
 
   // Ending playback at a sector boundary must take the same path in bulk.

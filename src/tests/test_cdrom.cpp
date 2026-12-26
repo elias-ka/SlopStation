@@ -361,8 +361,8 @@ void test_cdrom_seek_location() {
   cdrom_clear_cause(machine);
   machine_step(machine);
 
-  // Mid-read GetlocP reports the head position, one sector past the data
-  // sector GetlocL still describes. ps1_docs/cdr/cdromdrive.md, GetlocP.
+  // GetlocP reports the current head position, one sector ahead of the data
+  // sector GetlocL describes. ps1_docs/cdr/cdromdrive.md, GetlocP.
   machine->cdrom.position_lba = 17;
   cdrom_send_command(machine, CDROM_CMD_GETLOCP);
   machine_step(machine);
@@ -371,7 +371,7 @@ void test_cdrom_seek_location() {
     head[i] = cdrom_result(machine);
   }
   check(head[0] == 0x01 && head[1] == 0x01 && head[7] == 0x17,
-        "getlocp reports the head sector during a read");
+        "getlocp reports the advanced head sector");
   cdrom_clear_cause(machine);
   machine_step(machine);
 

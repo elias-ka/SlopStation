@@ -19,8 +19,10 @@ static void usage(char const* name) {
   std::println("       {} schema", name);
   std::print("Commands:");
   iz line_len = 10;
-  for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
-    char const* command = AGENT_COMMAND_HELP[i].name;
+  AgentCommand const* commands = agent_command_table();
+  u32 command_count = agent_command_count();
+  for (u32 i = 0; i < command_count; i++) {
+    char const* command = commands[i].name;
     iz len = (iz)std::strlen(command);
     if (i == 0) {
       std::print(" {}", command);

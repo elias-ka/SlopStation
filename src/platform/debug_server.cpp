@@ -2622,26 +2622,61 @@ static void agent_cmd_detach(DebugServer* server, char const*, char**, u32) {
   server->halted = server->wait;
 }
 
-using AgentHandler = void (*)(DebugServer*, char const*, char**, u32);
-
-// Ordered to match AGENT_COMMAND_HELP so command names live in one table.
-static constexpr AgentHandler AGENT_COMMAND_HANDLERS[] = {
-    agent_cmd_state,     agent_cmd_regs,      agent_cmd_read,
-    agent_cmd_write,     agent_cmd_fields,    agent_cmd_step,
-    agent_cmd_run,       agent_cmd_run,       agent_cmd_bp,
-    agent_cmd_snapshot,  agent_cmd_diff,      agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_subsystem, agent_cmd_subsystem,
-    agent_cmd_subsystem, agent_cmd_disas,     agent_cmd_vram,
-    agent_cmd_screenshot, agent_cmd_trace,    agent_cmd_help,
-    agent_cmd_schema,    agent_cmd_detach,
+inline constexpr AgentCommand AGENT_COMMANDS[] = {
+    {"state", "state [--subsystem PATH]", "state --subsystem gpu",
+     agent_cmd_state},
+    {"regs", "regs [--full]", "regs --full", agent_cmd_regs},
+    {"read", "read ADDR [LEN] [--file PATH]", "read 0x80010000 64",
+     agent_cmd_read},
+    {"write", "write ADDR HEXBYTES", "write 0x80010000 00000000",
+     agent_cmd_write},
+    {"fields", "fields PATH [--depth N] [--limit N] [--category C]",
+     "fields spu.voice[3] --depth 2", agent_cmd_fields},
+    {"step", "step [COUNT]", "step 1", agent_cmd_step},
+    {"run", "run [--max-cycles N] [--max-frames N] [--timeout-ms N]",
+     "run --max-cycles 1000000 --timeout-ms 2000", agent_cmd_run},
+    {"run-to",
+     "run-to ADDR [--max-cycles N] [--max-frames N] [--timeout-ms N]",
+     "run-to 0x80011C18 --max-cycles 1000000", agent_cmd_run},
+    {"bp", "bp add ADDR | bp del ID | bp list", "bp add 0x80011C18",
+     agent_cmd_bp},
+    {"snapshot", "snapshot save NAME | snapshot list | snapshot drop NAME",
+     "snapshot save before", agent_cmd_snapshot},
+    {"diff", "diff BEFORE AFTER", "diff before after", agent_cmd_diff},
+    {"gpu", "gpu", "gpu", agent_cmd_subsystem},
+    {"timers", "timers", "timers", agent_cmd_subsystem},
+    {"dma", "dma", "dma", agent_cmd_subsystem},
+    {"irq", "irq", "irq", agent_cmd_subsystem},
+    {"spu", "spu", "spu", agent_cmd_subsystem},
+    {"cd", "cd", "cd", agent_cmd_subsystem},
+    {"cdrom", "cdrom", "cdrom", agent_cmd_subsystem},
+    {"mdec", "mdec", "mdec", agent_cmd_subsystem},
+    {"sio0", "sio0", "sio0", agent_cmd_subsystem},
+    {"pad", "pad", "pad", agent_cmd_subsystem},
+    {"memcard", "memcard", "memcard", agent_cmd_subsystem},
+    {"disc", "disc", "disc", agent_cmd_subsystem},
+    {"bus", "bus", "bus", agent_cmd_subsystem},
+    {"cache", "cache", "cache", agent_cmd_subsystem},
+    {"cpu", "cpu", "cpu", agent_cmd_subsystem},
+    {"gte", "gte", "gte", agent_cmd_subsystem},
+    {"machine", "machine", "machine", agent_cmd_subsystem},
+    {"disas", "disas [ADDR] [COUNT]", "disas 0x80011BF8 8", agent_cmd_disas},
+    {"vram", "vram hash | vram rect X Y W H | vram dump PATH",
+     "vram rect 0 0 16 16", agent_cmd_vram},
+    {"screenshot", "screenshot --file PATH", "screenshot --file shot.png",
+     agent_cmd_screenshot},
+    {"trace",
+     "trace last-pcs N | trace hits [ADDR...] | trace device [--region NAME] "
+     "[--limit N]",
+     "trace device --region gpu", agent_cmd_trace},
+    {"help", "help", "help", agent_cmd_help},
+    {"schema", "schema", "schema", agent_cmd_schema},
+    {"detach", "detach", "detach", agent_cmd_detach},
 };
 
-static_assert(countof(AGENT_COMMAND_HANDLERS) == countof(AGENT_COMMAND_HELP),
-              "agent handler table must match AGENT_COMMAND_HELP");
+u32 agent_command_count() { return (u32)countof(AGENT_COMMANDS); }
+
+AgentCommand const* agent_command_table() { return AGENT_COMMANDS; }
 
 static void agent_handle_line(DebugServer* server, char* line) {
   char* tokens[DEBUG_AGENT_MAX_TOKENS] = {};
@@ -2652,9 +2687,9 @@ static void agent_handle_line(DebugServer* server, char* line) {
   }
   char const* command = tokens[0];
   server->agent_command = command;
-  for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
-    if (strcmp(command, AGENT_COMMAND_HELP[i].name) == 0) {
-      AGENT_COMMAND_HANDLERS[i](server, command, tokens, count);
+  for (u32 i = 0; i < countof(AGENT_COMMANDS); i++) {
+    if (strcmp(command, AGENT_COMMANDS[i].name) == 0) {
+      AGENT_COMMANDS[i].handler(server, command, tokens, count);
       return;
     }
   }

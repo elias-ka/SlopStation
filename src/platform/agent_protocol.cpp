@@ -111,14 +111,14 @@ iz agent_error_json(char* out, iz cap, char const* code, char const* message,
 iz agent_help_json(char* out, iz cap) {
   iz at = (iz)std::snprintf(out, (size_t)cap,
                             "{\"ok\":true,\"proto\":1,\"commands\":[");
-  u32 command_count = (u32)countof(AGENT_COMMAND_HELP);
+  AgentCommand const* commands = agent_command_table();
+  u32 command_count = agent_command_count();
   for (u32 i = 0; i < command_count && at > 0 && (size_t)at < (size_t)cap;
        i++) {
     iz written = std::snprintf(
         out + at, (size_t)(cap - at),
         "%s{\"name\":\"%s\",\"usage\":\"%s\",\"example\":\"%s\"}", i ? "," : "",
-        AGENT_COMMAND_HELP[i].name, AGENT_COMMAND_HELP[i].usage,
-        AGENT_COMMAND_HELP[i].example);
+        commands[i].name, commands[i].usage, commands[i].example);
     if (written <= 0 || (size_t)(at + written) >= (size_t)cap) {
       return at;
     }

@@ -242,8 +242,15 @@ void test_disc_cue() {
   }
 }
 void test_disc_title_serial() {
-  char const* path = "Crash Bandicoot (USA).iso";
-  std::FILE* file = std::fopen(path, "wb");
+  char stem[96];
+  char path[128];
+  iz stem_len = std::snprintf(stem, sizeof(stem), "Crash Bandicoot (USA) %llu",
+                              (unsigned long long)os_time_ns());
+  check(stem_len > 0 && stem_len < (iz)sizeof(stem), "title stem fits");
+  iz path_len = std::snprintf(path, sizeof(path), "%s.iso", stem);
+  check(path_len > 0 && path_len < (iz)sizeof(path), "title path fits");
+
+  std::FILE* file = std::fopen(path, "wx");
   check(file != nullptr, "title image create");
   u8 sector[DISC_USER_DATA_SIZE];
   bool ok = true;
@@ -258,17 +265,19 @@ void test_disc_title_serial() {
     }
     ok = std::fwrite(sector, 1, sizeof(sector), file) == sizeof(sector);
   }
-  std::fclose(file);
+  ok = std::fclose(file) == 0 && ok;
   check(ok, "title image write");
 
   Disc disc{};
   Str error;
-  check(disc_load(&disc, str_from_cstr(path), DiscRegion::America, &error),
-        "title image loads");
-  check(disc_title(&disc) == "Crash Bandicoot (USA)",
-        "path title beats serial");
+  bool loaded =
+      disc_load(&disc, str_from_cstr(path), DiscRegion::America, &error);
+  Str title = disc_title(&disc);
+  bool removed = std::remove(path) == 0;
+  check(loaded, "title image loads");
+  check(title == Str{stem, stem_len}, "path title beats serial");
+  check(removed, "title image removed");
   disc_unload(&disc);
-  std::remove(path);
 }
 void test_disc_sector() {
   u8 raw[DISC_SECTOR_SIZE];

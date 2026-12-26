@@ -102,15 +102,24 @@ enum class SpuClock : u8 {
 // means its cached absolute deadline must be recomputed from the current
 // device state before the next scheduler target selection.
 enum : u32 {
-  MACHINE_DEVICE_GPU = 1u << 0,
-  MACHINE_DEVICE_TIMERS = 1u << 1,
-  MACHINE_DEVICE_SIO0 = 1u << 2,
-  MACHINE_DEVICE_CDROM = 1u << 3,
-  MACHINE_DEVICE_DMA = 1u << 4,
-  MACHINE_DEVICE_SPU = 1u << 5,
-  MACHINE_DEVICE_MDEC = 1u << 6,
-  MACHINE_DEVICE_TRACE = 1u << 7,
-  MACHINE_DEVICE_ALL = (MACHINE_DEVICE_TRACE << 1) - 1u,
+  MACHINE_DEVICE_GPU_BIT = 0,
+  MACHINE_DEVICE_TIMERS_BIT = 1,
+  MACHINE_DEVICE_SIO0_BIT = 2,
+  MACHINE_DEVICE_CDROM_BIT = 3,
+  MACHINE_DEVICE_DMA_BIT = 4,
+  MACHINE_DEVICE_SPU_BIT = 5,
+  MACHINE_DEVICE_MDEC_BIT = 6,
+  MACHINE_DEVICE_TRACE_BIT = 7,
+  MACHINE_DEVICE_COUNT = 8,
+  MACHINE_DEVICE_GPU = 1u << MACHINE_DEVICE_GPU_BIT,
+  MACHINE_DEVICE_TIMERS = 1u << MACHINE_DEVICE_TIMERS_BIT,
+  MACHINE_DEVICE_SIO0 = 1u << MACHINE_DEVICE_SIO0_BIT,
+  MACHINE_DEVICE_CDROM = 1u << MACHINE_DEVICE_CDROM_BIT,
+  MACHINE_DEVICE_DMA = 1u << MACHINE_DEVICE_DMA_BIT,
+  MACHINE_DEVICE_SPU = 1u << MACHINE_DEVICE_SPU_BIT,
+  MACHINE_DEVICE_MDEC = 1u << MACHINE_DEVICE_MDEC_BIT,
+  MACHINE_DEVICE_TRACE = 1u << MACHINE_DEVICE_TRACE_BIT,
+  MACHINE_DEVICE_ALL = (1u << MACHINE_DEVICE_COUNT) - 1u,
 };
 
 enum : u32 {
@@ -144,14 +153,8 @@ struct Machine {
   u32 timer_irq_levels;
   u32 deadline_dirty;
   u32 irq_dirty;
-  u64 deadline_gpu;
-  u64 deadline_timers;
-  u64 deadline_sio0;
-  u64 deadline_cdrom;
-  u64 deadline_dma;
-  u64 deadline_spu;
-  u64 deadline_mdec;
-  u64 deadline_trace;
+  // Indexed by MACHINE_DEVICE_*_BIT.
+  u64 deadline[MACHINE_DEVICE_COUNT];
   // Debug/bench validation: recompute every deadline and interrupt level on
   // each service and assert cached/full agreement.
   bool scheduler_validate;
@@ -166,14 +169,7 @@ struct Machine {
   u32 watch_pc[MACHINE_WATCH_COUNT];
   iz watch_count;
   u32 watch_hash[CPU_WATCH_HASH_SLOTS];
-  u64 gpu_last_cycle;
-  u64 timers_last_cycle;
-  u64 sio0_last_cycle;
-  u64 cdrom_last_cycle;
-  u64 dma_last_cycle;
-  u64 spu_last_cycle;
-  u64 mdec_last_cycle;
-  u64 trace_last_cycle;
+  u64 last_cycle[MACHINE_DEVICE_COUNT];
   bool scheduler_started;
   bool watch_ack;
   u8 io_regs[BUS_IO_REGION_SIZE];

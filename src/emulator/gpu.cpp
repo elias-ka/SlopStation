@@ -1,6 +1,7 @@
 #include "gpu.h"
 
 #include "color.h"
+#include "log.h"
 #include "raster.h"
 
 #if defined(_M_X64) || defined(__SSE2__)
@@ -183,6 +184,67 @@ static inline void decode_transfer_dimensions(u32 wh, u32* w, u32* h) {
   *h = transfer_extent(wh >> 16, TRANSFER_HEIGHT_MASK);
 }
 
+// GP0 words written during a VRAM-to-CPU readback wait in a FIFO until the
+// last GPUREAD word has been read. ps1_docs/gpu/status-register.md:160-168
+// ps1_docs/gpu/memory-transfer-commands.md:58-61
+// The FIFO lives outside Gpu so the generated debug-state struct layout stays
+// unchanged.
+static constexpr iz GPU_READBACK_FIFO_CAPACITY = 4096;
+struct GpuReadbackFifo {
+  Gpu* gpu = nullptr;
+  u32 words[GPU_READBACK_FIFO_CAPACITY];
+  iz count = 0;
+  bool overflow = false;
+};
+static GpuReadbackFifo readback_fifo;
+
+static void readback_fifo_clear(Gpu* gpu) {
+  if (readback_fifo.gpu == gpu) {
+    readback_fifo.count = 0;
+    readback_fifo.overflow = false;
+  }
+}
+
+static iz readback_fifo_count(Gpu const* gpu) {
+  return readback_fifo.gpu == gpu ? readback_fifo.count : 0;
+}
+
+static void gp0_write(Gpu* gpu, u32 word);
+
+static void readback_fifo_flush(Gpu* gpu) {
+  if (readback_fifo.gpu != gpu || readback_fifo.count == 0) {
+    return;
+  }
+  // Copy out before replaying: a queued GP0(C0) can arm a new readback and
+  // start filling the FIFO again.
+  u32 words[GPU_READBACK_FIFO_CAPACITY];
+  iz const count = readback_fifo.count;
+  mem_copy(words, readback_fifo.words, (iz)count * (iz)sizeof(u32));
+  readback_fifo.count = 0;
+  bool const overflow = readback_fifo.overflow;
+  readback_fifo.overflow = false;
+  for (iz i = 0; i < count; i++) {
+    gp0_write(gpu, words[i]);
+  }
+  if (overflow) {
+    LOG_WARNING(Gpu, "GP0 readback queue overflow; command words were dropped");
+  }
+}
+
+static void readback_fifo_push(Gpu* gpu, u32 word) {
+  if (readback_fifo.gpu != gpu) {
+    readback_fifo.gpu = gpu;
+    readback_fifo.count = 0;
+    readback_fifo.overflow = false;
+  }
+  if (readback_fifo.count < GPU_READBACK_FIFO_CAPACITY) {
+    readback_fifo.words[readback_fifo.count++] = word;
+  } else if (!readback_fifo.overflow) {
+    readback_fifo.overflow = true;
+    LOG_WARNING(Gpu, "GP0 readback queue full; dropping command words");
+  }
+}
+
 static void gpu_clear_state(Gpu* gpu) {
   u16* vram = gpu->vram;
   FILE* trace_file = gpu->trace_file;
@@ -192,6 +254,7 @@ static void gpu_clear_state(Gpu* gpu) {
   u32 trace_field = gpu->trace_field;
   ExecutionStats* stats = gpu->stats;
   GpuStats gpu_stats = gpu->gpu_stats;
+  readback_fifo_clear(gpu);
   mem_zero(gpu, (iz)sizeof(*gpu));
   gpu->vram = vram;
   // The trace and stats binding outlive a soft reset: a game resets the GPU
@@ -223,9 +286,10 @@ static void gpu_clear_state(Gpu* gpu) {
   gpu->raster_state_dirty = true;
 }
 
-// ps1_docs/gpu/status-register.md
+// ps1_docs/gpu/status-register.md:160-168
 static bool gpu_packet_pending(Gpu const* gpu) {
-  return gpu->gp0_param_needed != 0 || gpu->line_active;
+  return gpu->gp0_param_needed != 0 || gpu->line_active ||
+         readback_fifo_count(gpu) > 0;
 }
 
 // GPUSTAT ready, DREQ, and RFFL are derived from live state instead of being
@@ -260,6 +324,13 @@ static void gpu_abort_read(Gpu* gpu) {
   gpu->read_active = false;
   gpu->read_fast = false;
   gpu->read_remaining = 0;
+  readback_fifo_clear(gpu);
+}
+
+static void gpu_finish_read(Gpu* gpu) {
+  gpu->read_active = false;
+  gpu->read_fast = false;
+  readback_fifo_flush(gpu);
 }
 
 static void begin_read(Gpu* gpu) {
@@ -318,8 +389,7 @@ static void read_fast_advance(Gpu* gpu, u32 pairs) {
     }
   }
   if (gpu->read_remaining == 0) {
-    gpu->read_active = false;
-    gpu->read_fast = false;
+    gpu_finish_read(gpu);
   }
 }
 
@@ -344,7 +414,7 @@ static u32 read_slow_word(Gpu* gpu) {
     high = gpu->vram[vram_index(pad_x, pad_y)];
   }
   if (gpu->read_remaining == 0) {
-    gpu->read_active = false;
+    gpu_finish_read(gpu);
   }
   return low | (high << 16);
 }
@@ -906,13 +976,14 @@ static RasterState const* gpu_current_raster_state(Gpu* gpu) {
 // Called before the command is decoded, so the rasterizer tags its pixels with
 // the ordinal of the command they came from.
 // Trace format is "field ordinal opcode params...".
-static void trace_command(Gpu* gpu, u8 opcode, u32 const* params, iz count) {
+static void trace_command(Gpu* gpu, u8 opcode, u32 color, u32 const* params,
+                          iz count) {
   if (!gpu->trace_file || gpu->field_index != gpu->trace_field) {
     return;
   }
   gpu->prim_ordinal++;
   std::fprintf(gpu->trace_file, "%u %u %02X %06X", gpu->field_index,
-               gpu->prim_ordinal, opcode, gpu->gp0_command & GPU_PARAM_MASK);
+               gpu->prim_ordinal, opcode, color & GPU_PARAM_MASK);
   for (iz i = 0; i < count; i++) {
     std::fprintf(gpu->trace_file, " %08X", params[i]);
   }
@@ -1129,7 +1200,8 @@ static void gp0_finalize(Gpu* gpu) {
   u8 opcode = (u8)(gpu->gp0_command >> 24);
   u32 code = (u32)opcode >> 5;
 
-  trace_command(gpu, opcode, gpu->gp0_params, gpu->gp0_param_count);
+  trace_command(gpu, opcode, gpu->gp0_command, gpu->gp0_params,
+                gpu->gp0_param_count);
 
   switch (code) {
   case 0:
@@ -1196,7 +1268,7 @@ static void gp0_start(Gpu* gpu, u32 word) {
     gpu->line_expect_color = false;
     gpu->line_has_prev = false;
     gpu->line_color = word & GPU_PARAM_MASK;
-    trace_command(gpu, opcode, nullptr, 0);
+    trace_command(gpu, opcode, word, nullptr, 0);
     return;
   }
 
@@ -1227,7 +1299,8 @@ static void line_word(Gpu* gpu, u32 word) {
   if (gpu->line_has_prev) {
     u32 segment[2] = {(gpu->line_prev_y << 16) | (gpu->line_prev_x & 0xFFFF),
                       word};
-    trace_command(gpu, gpu->line_gouraud ? 0x50 : 0x40, segment, 2);
+    trace_command(gpu, gpu->line_gouraud ? 0x50 : 0x40, gpu->line_color,
+                  segment, 2);
     draw_line_segment(gpu, (s32)gpu->line_prev_x, (s32)gpu->line_prev_y, x, y,
                       gpu->line_prev_color, gpu->line_color, gpu->line_gouraud,
                       gpu->line_semi);
@@ -1242,6 +1315,11 @@ static void line_word(Gpu* gpu, u32 word) {
 }
 
 static void gp0_write(Gpu* gpu, u32 word) {
+  if (gpu->read_active) {
+    // ps1_docs/gpu/status-register.md:160-168
+    readback_fifo_push(gpu, word);
+    return;
+  }
   if (gpu->copy_active) {
     copy_word(gpu, word);
   } else if (gpu->line_active) {
@@ -1444,7 +1522,6 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
   }
   if (offset < GPU_PORT_WINDOW_SIZE) {
     u32 const status = gpu_status_value(gpu);
-    gpu->status = status;
     return (status >> shift) & mask;
   }
   return 0;

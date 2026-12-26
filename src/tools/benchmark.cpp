@@ -136,12 +136,7 @@ struct Options {
 };
 
 static void usage(char const* program) {
-  std::println("Usage: {} [--rom PATH] [--bios PATH] [--cd PATH] [--cycles N] "
-               "[--frames N] "
-               "[--path precise|scheduled|both|nocache|jit|all|game] "
-               "[--jit off|on|auto] [--fastmem off|on|auto] [--profile] "
-               "[--stats] [--trace]",
-               program);
+  std::println("Usage: {} [OPTIONS]", program);
   std::println("  --rom PATH   self-contained PS-EXE workload");
   std::println("  --bios PATH  512 KiB BIOS image (game path boot)");
   std::println("  --cd PATH    disc image (game path boot)");
@@ -394,8 +389,8 @@ static bool run_precise(Str rom, u64 budget, bool profile, bool stats,
 }
 
 static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
-                          JitMode jit_mode, bool fastmem, bool stats,
-                          bool validate, RunResult* out) {
+                          bool fastmem, bool stats, bool validate,
+                          RunResult* out) {
   Machine* machine = nullptr;
   Arena* arena = nullptr;
   if (!load_workload(rom, fastmem, &machine, &arena)) {
@@ -409,10 +404,6 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
     attach_execution_stats(machine, &stats_data);
   }
 
-  if (use_jit && jit_mode == JitMode::Off) {
-    std::println(stderr, "the jit path requires --jit on or auto");
-    return false;
-  }
   if (use_jit && !attach_jit_backend(machine)) {
     return false;
   }
@@ -433,7 +424,6 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   out->cycles = machine->cpu.cycles_total - start_cycles;
   out->seconds = ns_to_seconds(end_ns - start_ns);
   record_jit_counts(&machine->cache, &out->compiles, &out->patches);
-  out->profile = {};
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
   return true;
@@ -779,7 +769,7 @@ static void print_profile(MachineProfile const& profile, f64 seconds,
 }
 
 static void print_stats(ExecutionStats const& stats) {
-  u64 const tps = stats.ticks_per_second != 0 ? stats.ticks_per_second : 1;
+  u64 const tps = stats.ticks_per_second;
   auto ms = [tps](u64 ticks) { return (f64)ticks * 1000.0 / (f64)tps; };
   auto rate = [tps](u64 cycles, u64 ticks) {
     return ticks != 0 ? (f64)cycles * (f64)tps / (f64)ticks : 0.0;
@@ -1454,8 +1444,7 @@ static bool run_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
 }
 
 static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
-                                     u64* out_cycles, u64* out_compiles,
-                                     u64* out_patches);
+                                     u64* out_cycles);
 
 static bool run_jit_codegen(u64 budget) {
   f64 block_seconds = 0.0;
@@ -1483,15 +1472,12 @@ static bool run_jit_codegen(u64 budget) {
   f64 low_jit_seconds = 0.0;
   u64 low_block_cycles = 0;
   u64 low_jit_cycles = 0;
-  u64 low_block_compiles = 0;
-  u64 low_block_patches = 0;
   u64 low_jit_compiles = 0;
   u64 low_jit_patches = 0;
   if (!run_low_ram_codegen_pass(budget, false, &low_block_seconds,
-                                &low_block_cycles, &low_block_compiles,
-                                &low_block_patches) ||
-      !run_low_ram_codegen_pass(budget, true, &low_jit_seconds, &low_jit_cycles,
-                                &low_jit_compiles, &low_jit_patches)) {
+                                &low_block_cycles) ||
+      !run_low_ram_codegen_pass(budget, true, &low_jit_seconds,
+                                &low_jit_cycles)) {
     return false;
   }
   std::println("jit-codegen: lowram block {:.3f} s  {:.0f} cycles/s  ({} "
@@ -1508,8 +1494,7 @@ static bool run_jit_codegen(u64 budget) {
 }
 
 static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
-                                     u64* out_cycles, u64* out_compiles,
-                                     u64* out_patches) {
+                                     u64* out_cycles) {
   Arena* arena = arena_create(64 << 20);
   DCHECK(arena);
   DEFER({ arena_destroy(arena); });
@@ -1552,7 +1537,6 @@ static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
   u64 const end_ns = machine_profile_now_ns();
   *out_cycles = cpu->cycles_total;
   *out_seconds = ns_to_seconds(end_ns - start_ns);
-  record_jit_counts(cache, out_compiles, out_patches);
 
   bool stable_ok = true;
   if (use_jit) {
@@ -1583,10 +1567,6 @@ static bool run_low_ram_codegen_pass(u64 budget, bool use_jit, f64* out_seconds,
 // scheduler round trip.
 static bool run_jit_gpu(u64 budget) {
 #if SLOP_ENABLE_JIT
-  if (!jit_host_supported()) {
-    std::println(stderr, "JIT is not available on this host");
-    return false;
-  }
   Arena* arena = arena_create(64 << 20);
   DCHECK(arena);
   DEFER({ arena_destroy(arena); });
@@ -1749,7 +1729,7 @@ static bool run_spu() {
                 (u16)(0x0E00u + (v & 3u) * 0x100u), 2);
       spu_write(spu, base + SPU_VOICE_SSA * 2u, (u16)(v * 128u), 2);
       u16 adsr1 = (u16)(0x0Au | (3u << 4) | ((v & 3u) << 8) | (10u << 10));
-      u16 adsr2 = (u16)(0x10u | (0u << 6) | (0x10u << 8));
+      u16 adsr2 = (u16)(0x10u | (0x10u << 8));
       spu_write(spu, base + SPU_VOICE_ADSR1 * 2u, adsr1, 2);
       spu_write(spu, base + SPU_VOICE_ADSR2 * 2u, adsr2, 2);
     }
@@ -1900,27 +1880,24 @@ int main(int argc, char** argv) {
 
   RunResult scheduled{};
   if (run_scheduled_path) {
-    if (!run_scheduled(options.rom, options.cycles, true, false, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &scheduled)) {
+    if (!run_scheduled(options.rom, options.cycles, true, false, fastmem,
+                       options.stats, options.validate_scheduler, &scheduled)) {
       return 1;
     }
   }
 
   RunResult jit{};
   if (run_jit_path) {
-    if (!run_scheduled(options.rom, options.cycles, true, true, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &jit)) {
+    if (!run_scheduled(options.rom, options.cycles, true, true, fastmem,
+                       options.stats, options.validate_scheduler, &jit)) {
       return 1;
     }
   }
 
   RunResult nocache{};
   if (run_nocache_path) {
-    if (!run_scheduled(options.rom, options.cycles, false, false, options.jit,
-                       fastmem, options.stats, options.validate_scheduler,
-                       &nocache)) {
+    if (!run_scheduled(options.rom, options.cycles, false, false, fastmem,
+                       options.stats, options.validate_scheduler, &nocache)) {
       return 1;
     }
   }

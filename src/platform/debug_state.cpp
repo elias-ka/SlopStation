@@ -241,14 +241,6 @@ void debug_state_invalidate(DebugState* state) {
   state->dirty_mask = DEBUG_STATE_ALL;
 }
 
-void debug_state_invalidate_subsystem(DebugState* state,
-                                      DebugSubsystem subsystem) {
-  DCHECK(state);
-  if ((u32)subsystem < (u32)DebugSubsystem::Count) {
-    state->dirty_mask |= subsystem_bit(subsystem);
-  }
-}
-
 u32 debug_state_region_count() { return (u32)countof(DEBUG_REGIONS); }
 
 DebugRegionInfo const& debug_state_region(u32 index) {
@@ -1217,7 +1209,3 @@ DebugStructDesc const* debug_state_struct_at(u32 index) {
   CHECK(index < (u32)countof(debug_all_structs));
   return debug_all_structs[index];
 }
-
-u32 debug_state_schema_version() { return DEBUG_STATE_SCHEMA_VERSION; }
-
-u32 debug_state_build_tag() { return DEBUG_STATE_BUILD_TAG; }

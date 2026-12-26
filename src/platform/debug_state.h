@@ -154,8 +154,6 @@ struct DebugState;
 
 DebugState* debug_state_create(Arena* arena, Machine* machine);
 void debug_state_invalidate(DebugState* state);
-void debug_state_invalidate_subsystem(DebugState* state,
-                                      DebugSubsystem subsystem);
 
 // Region map. State blocks are read-only mirrors; buffer regions are the live
 // VRAM/SPU/card/MDEC storage and are also read-only through this API.
@@ -224,6 +222,3 @@ DebugStructDesc const*
 debug_state_struct_for_subsystem(DebugSubsystem subsystem);
 u32 debug_state_struct_count();
 DebugStructDesc const* debug_state_struct_at(u32 index);
-
-u32 debug_state_schema_version();
-u32 debug_state_build_tag();

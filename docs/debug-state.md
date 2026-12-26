@@ -143,7 +143,7 @@ The mirror is built on demand and marked dirty by the caller after execution:
 
 ```cpp
 machine_step(machine);
-debug_state_invalidate(state);              // or one subsystem
+debug_state_invalidate(state);
 ```
 
 Repeated reads with no execution in between return the cached mirror. Creating

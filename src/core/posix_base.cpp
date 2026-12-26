@@ -24,7 +24,6 @@
 #define MFD_CLOEXEC 1
 #endif
 
-static constexpr iz PATH_BUFFER_CAPACITY = 4096;
 static constexpr int SOCKET_LISTEN_BACKLOG = 4;
 
 static bool posix_path(Str path, char* out, iz capacity) {
@@ -178,8 +177,8 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
 bool file_map(Str path, FileMap* out) {
   CHECK(out);
   *out = {};
-  char buffer[PATH_BUFFER_CAPACITY];
-  if (!posix_path(path, buffer, PATH_BUFFER_CAPACITY)) {
+  char buffer[FILE_PATH_CAPACITY];
+  if (!posix_path(path, buffer, FILE_PATH_CAPACITY)) {
     return false;
   }
 
@@ -342,7 +341,7 @@ void os_socket_close(OsSocket socket_handle) {
 // Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
 #if defined(__linux__)
-  char buffer[PATH_BUFFER_CAPACITY];
+  char buffer[FILE_PATH_CAPACITY];
   ssize_t written = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
   if (written <= 0) {
     return false;
@@ -368,10 +367,10 @@ bool os_executable_dir(Arena* arena, Str* out) {
 }
 
 bool os_file_replace(Str from, Str to) {
-  char from_text[PATH_BUFFER_CAPACITY];
-  char to_text[PATH_BUFFER_CAPACITY];
-  if (!posix_path(from, from_text, PATH_BUFFER_CAPACITY) ||
-      !posix_path(to, to_text, PATH_BUFFER_CAPACITY)) {
+  char from_text[FILE_PATH_CAPACITY];
+  char to_text[FILE_PATH_CAPACITY];
+  if (!posix_path(from, from_text, FILE_PATH_CAPACITY) ||
+      !posix_path(to, to_text, FILE_PATH_CAPACITY)) {
     return false;
   }
   return std::rename(from_text, to_text) == 0;
@@ -382,7 +381,7 @@ static bool posix_skip_dir_entry(char const* name) {
 }
 
 static bool posix_regular_file(char const* dir, char const* name) {
-  char full[PATH_BUFFER_CAPACITY];
+  char full[FILE_PATH_CAPACITY];
   int written = std::snprintf(full, sizeof(full), "%s/%s", dir, name);
   if (written <= 0 || written >= (int)sizeof(full)) {
     return false;
@@ -407,8 +406,8 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     return false;
   }
 
-  char dir[PATH_BUFFER_CAPACITY];
-  if (!posix_path(directory, dir, PATH_BUFFER_CAPACITY)) {
+  char dir[FILE_PATH_CAPACITY];
+  if (!posix_path(directory, dir, FILE_PATH_CAPACITY)) {
     return false;
   }
 
@@ -457,8 +456,8 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
 }
 
 bool os_file_size(Str path, u64* out) {
-  char text[PATH_BUFFER_CAPACITY];
-  if (!out || !posix_path(path, text, PATH_BUFFER_CAPACITY)) {
+  char text[FILE_PATH_CAPACITY];
+  if (!out || !posix_path(path, text, FILE_PATH_CAPACITY)) {
     return false;
   }
   struct stat info;

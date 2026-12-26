@@ -53,8 +53,6 @@ bool file_read(Arena* arena, Str path, Str* out) {
   return true;
 }
 
-static constexpr iz FILE_PATH_CAPACITY = 1024;
-
 static bool path_to_cstr(Str path, char* out) {
   if (path.len <= 0 || path.len >= FILE_PATH_CAPACITY) {
     return false;

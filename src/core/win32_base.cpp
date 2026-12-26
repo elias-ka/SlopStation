@@ -10,7 +10,6 @@
 
 #include <cwchar>
 
-static constexpr iz PATH_BUFFER_CAPACITY = 4096;
 static constexpr iz WIN32_ALLOC_GRANULARITY = 64 * 1024;
 static constexpr int SOCKET_LISTEN_BACKLOG = 4;
 
@@ -245,11 +244,11 @@ bool guest_window_protect(GuestWindow* window, u32 guest_offset, iz size,
 bool file_map(Str path, FileMap* out) {
   CHECK(out);
   *out = {};
-  if (path.len <= 0 || path.len >= PATH_BUFFER_CAPACITY) {
+  if (path.len <= 0 || path.len >= FILE_PATH_CAPACITY) {
     return false;
   }
 
-  char buffer[PATH_BUFFER_CAPACITY];
+  char buffer[FILE_PATH_CAPACITY];
   mem_copy(buffer, path.data, path.len);
   buffer[path.len] = 0;
 
@@ -449,7 +448,7 @@ static bool win32_wide_to_utf8(Arena* arena, wchar_t const* wide, Str* out) {
 
 // Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
-  wchar_t buffer[PATH_BUFFER_CAPACITY];
+  wchar_t buffer[FILE_PATH_CAPACITY];
   DWORD written = GetModuleFileNameW(
       nullptr, buffer, (DWORD)(sizeof(buffer) / sizeof(buffer[0])));
   if (written == 0 || written >= sizeof(buffer) / sizeof(buffer[0])) {
@@ -477,10 +476,10 @@ static bool win32_wide_path(Str path, wchar_t* out, iz capacity) {
 }
 
 bool os_file_replace(Str from, Str to) {
-  wchar_t wide_from[PATH_BUFFER_CAPACITY];
-  wchar_t wide_to[PATH_BUFFER_CAPACITY];
-  if (!win32_wide_path(from, wide_from, PATH_BUFFER_CAPACITY) ||
-      !win32_wide_path(to, wide_to, PATH_BUFFER_CAPACITY)) {
+  wchar_t wide_from[FILE_PATH_CAPACITY];
+  wchar_t wide_to[FILE_PATH_CAPACITY];
+  if (!win32_wide_path(from, wide_from, FILE_PATH_CAPACITY) ||
+      !win32_wide_path(to, wide_to, FILE_PATH_CAPACITY)) {
     return false;
   }
   return MoveFileExW(wide_from, wide_to,
@@ -488,8 +487,8 @@ bool os_file_replace(Str from, Str to) {
 }
 
 bool os_file_size(Str path, u64* out) {
-  wchar_t wide[PATH_BUFFER_CAPACITY];
-  if (!out || !win32_wide_path(path, wide, PATH_BUFFER_CAPACITY)) {
+  wchar_t wide[FILE_PATH_CAPACITY];
+  if (!out || !win32_wide_path(path, wide, FILE_PATH_CAPACITY)) {
     return false;
   }
   WIN32_FILE_ATTRIBUTE_DATA data;
@@ -524,8 +523,8 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
     return false;
   }
 
-  wchar_t wide_dir[PATH_BUFFER_CAPACITY];
-  if (!win32_wide_path(directory, wide_dir, PATH_BUFFER_CAPACITY)) {
+  wchar_t wide_dir[FILE_PATH_CAPACITY];
+  if (!win32_wide_path(directory, wide_dir, FILE_PATH_CAPACITY)) {
     return false;
   }
   iz dir_len = (iz)wcslen(wide_dir);
@@ -533,10 +532,10 @@ bool os_list_files(Arena* arena, Str directory, Str** out_names,
       (wide_dir[dir_len - 1] == L'\\' || wide_dir[dir_len - 1] == L'/')) {
     dir_len--;
   }
-  if (dir_len + 3 >= PATH_BUFFER_CAPACITY) {
+  if (dir_len + 3 >= FILE_PATH_CAPACITY) {
     return false;
   }
-  wchar_t pattern[PATH_BUFFER_CAPACITY];
+  wchar_t pattern[FILE_PATH_CAPACITY];
   mem_copy(pattern, wide_dir, dir_len * (iz)sizeof(wchar_t));
   pattern[dir_len] = L'\\';
   pattern[dir_len + 1] = L'*';

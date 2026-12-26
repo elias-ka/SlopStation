@@ -186,6 +186,7 @@ void os_socket_close(OsSocket socket);
 
 inline constexpr iz ARENA_HEADER_OFFSET = 128;
 inline constexpr iz ARENA_DEFAULT_COMMIT = 64 << 10;
+inline constexpr iz FILE_PATH_CAPACITY = 4096;
 
 using ArenaCleanupFn = void (*)(void* ctx);
 

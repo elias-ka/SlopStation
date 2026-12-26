@@ -26,10 +26,17 @@ bool LogFileSink::open() {
   return true;
 }
 
-void LogFileSink::truncate() {
-  std::fclose(file_);
+bool LogFileSink::truncate() {
+  if (file_) {
+    std::fclose(file_);
+    file_ = nullptr;
+  }
   file_ = std::fopen(path_.c_str(), "w");
+  if (!file_) {
+    return false;
+  }
   size_ = 0;
+  return true;
 }
 
 void LogFileSink::sink_it_(spdlog::details::log_msg const& msg) {
@@ -42,10 +49,9 @@ void LogFileSink::sink_it_(spdlog::details::log_msg const& msg) {
 
   u64 incoming = (u64)formatted.size();
   if (max_bytes_ != 0 && size_ + incoming > max_bytes_ && size_ > 0) {
-    truncate();
-  }
-  if (!file_) {
-    return;
+    if (!truncate()) {
+      return;
+    }
   }
   size_t written = std::fwrite(formatted.data(), 1, formatted.size(), file_);
   size_ += (u64)written;

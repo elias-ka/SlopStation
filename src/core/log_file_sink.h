@@ -36,7 +36,7 @@ protected:
   void flush_() override;
 
 private:
-  void truncate();
+  [[nodiscard]] bool truncate();
 
   std::string path_;
   std::FILE* file_ = nullptr;

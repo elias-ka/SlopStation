@@ -70,13 +70,13 @@ static void fmt_target(char* out, iz cap, char const* op, u32 address) {
   fmt(out, cap, "%s 0x%08X", op, address);
 }
 
-static void fmt_li(char* out, iz cap, u32 reg, u32 imm) {
-  fmt(out, cap, "li %s, 0x%X", reg_name(reg), imm);
+static void fmt_li(char* out, iz cap, u32 reg, s32 imm) {
+  fmt(out, cap, "li %s, %d", reg_name(reg), imm);
 }
 
 static void fmt_addi_like(char* out, iz cap, char const* op, u32 word) {
   if (rs(word) == 0) {
-    fmt_li(out, cap, rt(word), imm16(word));
+    fmt_li(out, cap, rt(word), imm_se_signed(word));
   } else {
     fmt_imm(out, cap, op, rt(word), rs(word), imm_se(word));
   }
@@ -101,11 +101,14 @@ void mips_disasm_word(u32 pc, u32 word, char* out, iz cap) {
   case OP_SPECIAL:
     switch (funct(word)) {
     case SPECIAL_SLL:
-      if (rd(word) == 0 && rt(word) == 0 && sa(word) == 0)
+      if (rs(word) != 0) {
+        fmt(out, cap, ".word 0x%08X", word);
+      } else if (rd(word) == 0 && rt(word) == 0 && sa(word) == 0) {
         fmt(out, cap, "nop");
-      else
+      } else {
         fmt(out, cap, "sll %s, %s, %u", reg_name(rd(word)), reg_name(rt(word)),
             sa(word));
+      }
       return;
     case SPECIAL_SRL:
       fmt3(out, cap, "srl", rd(word), rt(word), sa(word));

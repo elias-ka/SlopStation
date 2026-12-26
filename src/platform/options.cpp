@@ -36,6 +36,27 @@ static char const* take_value(int argc, char** argv, int* index,
   return argv[++(*index)];
 }
 
+struct PathOption {
+  char const* name;
+  Str Options::* field;
+};
+
+static constexpr PathOption PATH_OPTIONS[] = {
+    {"--trace-gpu", &Options::trace_gpu}, {"--tag-dump", &Options::tag_dump},
+    {"--trace-dev", &Options::trace_dev}, {"--exe", &Options::exe},
+    {"--cd", &Options::cd},               {"--card0", &Options::card0},
+    {"--card1", &Options::card1},
+};
+
+static PathOption const* find_path_option(std::string_view arg) {
+  for (PathOption const& entry : PATH_OPTIONS) {
+    if (arg == entry.name) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
 static bool valid_debug_address(char const* text) {
   char host[AGENT_ADDRESS_HOST_MAX];
   u16 port = 0;
@@ -172,24 +193,12 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       }
     } else if (arg == "--trace-cd") {
       options->trace_cd = true;
-    } else if (arg == "--trace-gpu") {
-      char const* value = take_value(argc, argv, &i, "--trace-gpu", "a path");
+    } else if (PathOption const* path_opt = find_path_option(arg)) {
+      char const* value = take_value(argc, argv, &i, argv[i], "a path");
       if (!value) {
         return -1;
       }
-      options->trace_gpu = str_from_cstr(value);
-    } else if (arg == "--tag-dump") {
-      char const* value = take_value(argc, argv, &i, "--tag-dump", "a path");
-      if (!value) {
-        return -1;
-      }
-      options->tag_dump = str_from_cstr(value);
-    } else if (arg == "--trace-dev") {
-      char const* value = take_value(argc, argv, &i, "--trace-dev", "a path");
-      if (!value) {
-        return -1;
-      }
-      options->trace_dev = str_from_cstr(value);
+      options->*(path_opt->field) = str_from_cstr(value);
     } else if (arg == "--debug-server" || arg == "--debug-json") {
       bool json = arg == "--debug-json";
       char const* value = take_value(argc, argv, &i, argv[i], "[ADDR:]PORT");
@@ -226,26 +235,6 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
         return -1;
       }
       options->scale_set = true;
-    } else if (arg == "--exe") {
-      char const* value = take_value(argc, argv, &i, "--exe", "a path");
-      if (!value) {
-        return -1;
-      }
-      options->exe = str_from_cstr(value);
-    } else if (arg == "--cd") {
-      char const* value = take_value(argc, argv, &i, "--cd", "a path");
-      if (!value) {
-        return -1;
-      }
-      options->cd = str_from_cstr(value);
-    } else if (arg == "--card0" || arg == "--card1") {
-      char const* option = argv[i];
-      char const* value = take_value(argc, argv, &i, option, "a path");
-      if (!value) {
-        return -1;
-      }
-      Str* target = arg == "--card0" ? &options->card0 : &options->card1;
-      *target = str_from_cstr(value);
     } else if (arg == "--region") {
       char const* value =
           take_value(argc, argv, &i, "--region",

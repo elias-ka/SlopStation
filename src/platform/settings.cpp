@@ -300,12 +300,8 @@ static char const* region_text(Options const& options) {
   NOTREACHED();
 }
 
-template <class T>
-static void append_setting(std::string& text, char const* key, T const& value) {
-  text += std::format("{} = {}\n", key, value);
-}
-
-static void append_setting(std::string& text, u32 key, Str value) {
+template <class K, class V>
+static void append_setting(std::string& text, K const& key, V const& value) {
   text += std::format("{} = {}\n", key, value);
 }
 

@@ -1,5 +1,6 @@
 #include "agent_protocol.h"
 #include "base.h"
+#include "parse.h"
 
 #include <cstdio>
 #include <print>
@@ -186,7 +187,16 @@ int main(int argc, char** argv) {
       command == "run" || command == "run-to" ? RUN_WAIT_MS : DEFAULT_WAIT_MS;
   for (int i = first_command; i + 1 < argc; i++) {
     if (std::string_view(argv[i]) == "--timeout-ms") {
-      u32 value = (u32)std::strtoul(argv[i + 1], nullptr, 0);
+      if (i + 1 >= argc) {
+        std::println(stderr, "--timeout-ms requires a value");
+        return 2;
+      }
+      u32 value = 0;
+      if (!parse_u32(str_from_cstr(argv[i + 1]), &value) ||
+          value > 0xFFFFFFFFu - TIMEOUT_MARGIN_MS) {
+        std::println(stderr, "invalid --timeout-ms value");
+        return 2;
+      }
       wait_ms = value + TIMEOUT_MARGIN_MS;
     }
   }

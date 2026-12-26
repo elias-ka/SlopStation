@@ -889,7 +889,8 @@ bool debug_state_decode(DebugDecoder decoder, u32 value,
     decode_bit(visitor, ctx, "irq_on_target", (value & (1u << 4)) != 0);
     decode_bit(visitor, ctx, "irq_on_overflow", (value & (1u << 5)) != 0);
     decode_bit(visitor, ctx, "repeat", (value & (1u << 6)) != 0);
-    decode_bit(visitor, ctx, "level", (value & (1u << 7)) != 0);
+    // ps1_docs/system/timers.md: LEVL selects pulse (0) vs toggle (1) IRQ.
+    decode_bit(visitor, ctx, "toggle", (value & (1u << 7)) != 0);
     decode_bit(visitor, ctx, "external_clock", (value & (1u << 8)) != 0);
     decode_bit(visitor, ctx, "prescale", (value & (1u << 9)) != 0);
     return true;

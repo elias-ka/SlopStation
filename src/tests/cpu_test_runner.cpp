@@ -48,7 +48,7 @@ static bool run_entry(TestHarness* harness, TestEntry const* entry,
   } else if (result.timeout) {
     std::println("FAIL (timeout)");
   } else if (result.output_mismatch) {
-    std::println("FAIL (TTY output mismatch)");
+    std::println("FAIL (TTY output mismatch: {})", result.mismatch);
   } else {
     std::println("FAIL");
   }

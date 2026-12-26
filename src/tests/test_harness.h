@@ -32,6 +32,7 @@ struct TestResult {
   bool boot_error;
   bool timeout;
   bool output_mismatch;
+  Str mismatch;
 };
 
 struct TestHarness {

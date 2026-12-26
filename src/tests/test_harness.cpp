@@ -97,7 +97,9 @@ bool harness_boot_bios(TestHarness* harness) {
 }
 
 bool harness_check_output(Tty* tty, Str expected, Str* mismatch) {
+  *mismatch = {};
   if (tty->overflow) {
+    *mismatch = str_from_cstr("TTY buffer overflow");
     return false;
   }
 
@@ -167,6 +169,7 @@ TestResult harness_run_test(TestHarness* harness, TestEntry const* entry) {
   Str mismatch;
   if (!harness_check_output(&harness->tty, expected, &mismatch)) {
     result.output_mismatch = true;
+    result.mismatch = mismatch;
     return result;
   }
 

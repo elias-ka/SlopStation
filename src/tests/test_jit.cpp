@@ -976,10 +976,16 @@ void test_jit_fastmem_single_step() {
 
 void test_jit_memory_differential() {
   Arena* arena = arena_create(64 << 20);
+  constexpr iz BIOS_TEST_SIZE = 0x70004;
+  u8* bios_image = push_array(arena, u8, BIOS_TEST_SIZE);
+  mem_zero(bios_image, BIOS_TEST_SIZE);
   u32 bios_word = 0xDEADBEEFu;
+  u32 dev2_word = 0x13572468u;
+  mem_copy(bios_image, &bios_word, (iz)sizeof(bios_word));
+  mem_copy(bios_image + 0x70000, &dev2_word, (iz)sizeof(dev2_word));
   MachineConfig config{
-      .bios = (u8 const*)&bios_word,
-      .bios_len = (iz)sizeof(bios_word),
+      .bios = bios_image,
+      .bios_len = BIOS_TEST_SIZE,
   };
   Machine* machine = machine_create(arena, config);
   Bus* bus = &machine->bus;
@@ -1110,6 +1116,8 @@ void test_jit_memory_differential() {
   block = code_cache_lookup(cache, bus, mirror, nullptr, 0);
   check(block != nullptr, "jit RAM mirror block built");
   check_jit_block(machine, block, mirror, "jit RAM mirror matches");
+  check(machine->cpu.gpr[9] == 0xCAFEBABEu,
+        "jit RAM mirror loads the window alias");
 
   // KSEG1 BIOS reads and discarded BIOS stores.
   u32 bios_alias = 0x00100B80;
@@ -1136,6 +1144,8 @@ void test_jit_memory_differential() {
   block = code_cache_lookup(cache, bus, bios_mirror, nullptr, 0);
   check(block != nullptr, "jit BIOS mirror block built");
   check_jit_block(machine, block, bios_mirror, "jit BIOS mirror matches");
+  check(machine->cpu.gpr[9] == 0x13572468u,
+        "jit DEV2 mirror loads the mapped BIOS word");
   bus_write32(bus, 0x1F801010, 0x0013243Fu);
 
   // A zero base register makes the address constant at compile time. Feed the

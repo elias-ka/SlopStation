@@ -1,10 +1,8 @@
 // Foundation for SlopStation: types, memory arenas, and strings.
 //
 // Arena design is derived from skeeto/prospero (UNLICENSE) and
-// EpicGames/raddebugger (MIT). This file is
-// intentionally free of templates (except the string-literal constructor) and
-// does not pull in any platform headers; the OS layer lives in
-// win32_base.cpp / posix_base.cpp.
+// EpicGames/raddebugger (MIT). This file does not pull in any platform headers;
+// the OS layer lives in win32_base.cpp / posix_base.cpp.
 #pragma once
 
 #include <cstddef>
@@ -13,7 +11,6 @@
 #include <memory>
 #include <string_view>
 
-// NOLINTBEGIN(readability-identifier-naming)
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
@@ -29,7 +26,6 @@ using f64 = double;
 
 using iz = std::ptrdiff_t; // signed index, pointer difference
 using uz = std::size_t;    // unsigned size
-// NOLINTEND(readability-identifier-naming)
 
 // Force inlining for hot per-instruction helpers. MSVC and GCC/Clang spell it
 // differently; keep the attribute in one place.

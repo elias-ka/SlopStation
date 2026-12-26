@@ -73,9 +73,8 @@ static UnmapViewOfFileExFn g_unmap_view_ex;
 static u32 g_guest_window_count;
 
 static bool guest_window_load_api() {
-  // KernelBase exports the placeholder APIs; Kernel32 does not. Both DLLs are
-  // present on Windows 10, so prefer KernelBase and keep Kernel32 as a
-  // harmless fallback for older layouts.
+  // KernelBase exports VirtualAlloc2 and MapViewOfFile3; Kernel32 exports
+  // UnmapViewOfFileEx.
   HMODULE kernel = GetModuleHandleW(L"KernelBase.dll");
   if (!kernel) {
     kernel = GetModuleHandleW(L"kernel32.dll");
@@ -152,7 +151,6 @@ void guest_window_destroy(GuestWindow* window) {
   if (!window) {
     return;
   }
-  bool live = window->base != nullptr || window->backing != nullptr;
   // Splitting placeholders leaves the reservation as many separate
   // allocations. Restore each view's placeholder on unmap, then free every
   // reserved fragment: a single VirtualFree(base, 0, MEM_RELEASE) only
@@ -184,9 +182,7 @@ void guest_window_destroy(GuestWindow* window) {
     CloseHandle((HANDLE)window->backing);
     window->backing = nullptr;
   }
-  if (live) {
-    g_guest_window_count--;
-  }
+  g_guest_window_count--;
 }
 
 bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
@@ -475,7 +471,6 @@ static bool win32_wide_to_utf8(Arena* arena, wchar_t const* wide, Str* out) {
   return true;
 }
 
-// Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
   wchar_t buffer[FILE_PATH_CAPACITY];
   DWORD written = GetModuleFileNameW(

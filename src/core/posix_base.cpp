@@ -14,16 +14,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#ifndef MAP_ANONYMOUS
-#define MAP_ANONYMOUS MAP_ANON
-#endif
-#ifndef MAP_NORESERVE
-#define MAP_NORESERVE 0
-#endif
-#ifndef MFD_CLOEXEC
-#define MFD_CLOEXEC 1
-#endif
-
 static constexpr int SOCKET_LISTEN_BACKLOG = 4;
 
 static bool posix_path(Str path, char* out, iz capacity) {
@@ -83,11 +73,7 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
     return nullptr;
   }
 
-#if defined(SYS_memfd_create)
   int fd = (int)syscall(SYS_memfd_create, "slopstation-guest", MFD_CLOEXEC);
-#else
-  int fd = -1;
-#endif
   if (fd < 0 || ftruncate(fd, (off_t)backing_size) != 0) {
     if (fd >= 0) {
       close(fd);
@@ -112,7 +98,6 @@ void guest_window_destroy(GuestWindow* window) {
   if (!window) {
     return;
   }
-  bool live = window->base != nullptr || window->backing != nullptr;
   if (window->base) {
     munmap(window->base, (uz)window->size);
     window->base = nullptr;
@@ -123,9 +108,7 @@ void guest_window_destroy(GuestWindow* window) {
   }
   window->map_count = 0;
   window->view_count = 0;
-  if (live) {
-    g_guest_window_count--;
-  }
+  g_guest_window_count--;
 }
 
 bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,
@@ -375,7 +358,6 @@ void os_socket_close(OsSocket socket_handle) {
   }
 }
 
-// Settings live beside the executable, so the host needs its own directory.
 bool os_executable_dir(Arena* arena, Str* out) {
 #if defined(__linux__)
   char buffer[FILE_PATH_CAPACITY];

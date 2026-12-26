@@ -118,14 +118,8 @@ static void arena_grow(Arena* a, iz need) {
   iz required = used + need;
   iz offset = ARENA_HEADER_OFFSET + required;
   iz target = align_up_to(offset, a->grain) - ARENA_HEADER_OFFSET;
-  if (target < a->committed) {
-    target = a->committed;
-  }
   if (target > a->cap) {
     target = a->cap;
-  }
-  if (target < required || target == a->committed) {
-    os_oom();
   }
 
   if (!os_commit(a, target)) {

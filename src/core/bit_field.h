@@ -58,8 +58,6 @@ struct BitField {
                 "BitField storage must be a non-bool integral type");
   static_assert(!std::is_same_v<T, bool>,
                 "BitField with bool value type; use a 1-bit unsigned field");
-  static_assert(std::is_trivially_copyable_v<T>,
-                "BitField value type must be trivially copyable");
 
   BitField() = default;
   BitField(BitField const&) = default;

@@ -54,11 +54,7 @@ bool logging_initialized() {
 }
 
 spdlog::logger* channel_logger(Channel channel) {
-  u32 index = std::to_underlying(channel);
-  if (index >= std::to_underlying(Channel::Count)) {
-    return nullptr;
-  }
-  return g_loggers[index].get();
+  return g_loggers[std::to_underlying(channel)].get();
 }
 
 } // namespace
@@ -141,9 +137,6 @@ bool starts_with_lambda_operator(char const* name) {
 }
 
 char const* function_name(char const* function) {
-  if (!function) {
-    return "-";
-  }
   char compact[COMPACT_NAME_CAPACITY];
   bool has_space = false;
   for (size_t i = 0; i < COMPACT_NAME_CAPACITY - 1 && function[i] != '\0';

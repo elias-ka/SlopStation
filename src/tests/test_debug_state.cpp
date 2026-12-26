@@ -310,9 +310,29 @@ struct DecodeCapture {
   bool saw_start;
   bool saw_trigger;
   bool saw_attack_exponential;
+  char attack_shift[8];
+  char attack_step[8];
+  char decay_shift[8];
+  char sustain_level[8];
   bool saw_cd_error;
   bool saw_tx_enable;
+  bool saw_tx_ready;
+  bool tx_ready;
+  bool saw_rx_ready;
+  bool rx_ready;
+  bool saw_tx_idle;
+  bool tx_idle;
+  bool saw_dsr;
+  bool dsr;
+  bool saw_sio_irq;
+  bool sio_irq;
 };
+
+static void capture_text(char* out, iz cap, Str value) {
+  iz len = value.len < cap - 1 ? value.len : cap - 1;
+  mem_copy(out, value.data, len);
+  out[len] = 0;
+}
 
 static void capture_decode(void* ctx, Str name, Str value) {
   DecodeCapture* capture = (DecodeCapture*)ctx;
@@ -341,10 +361,33 @@ static void capture_decode(void* ctx, Str name, Str value) {
     capture->saw_trigger = true;
   } else if (name == "attack_exponential") {
     capture->saw_attack_exponential = value == "1";
+  } else if (name == "attack_shift") {
+    capture_text(capture->attack_shift, (iz)sizeof(capture->attack_shift), value);
+  } else if (name == "attack_step") {
+    capture_text(capture->attack_step, (iz)sizeof(capture->attack_step), value);
+  } else if (name == "decay_shift") {
+    capture_text(capture->decay_shift, (iz)sizeof(capture->decay_shift), value);
+  } else if (name == "sustain_level") {
+    capture_text(capture->sustain_level, (iz)sizeof(capture->sustain_level), value);
   } else if (name == "cause") {
     capture->saw_cd_error = value == "error";
   } else if (name == "tx_enable") {
     capture->saw_tx_enable = value == "1";
+  } else if (name == "tx_ready") {
+    capture->saw_tx_ready = true;
+    capture->tx_ready = value == "1";
+  } else if (name == "rx_ready") {
+    capture->saw_rx_ready = true;
+    capture->rx_ready = value == "1";
+  } else if (name == "tx_idle") {
+    capture->saw_tx_idle = true;
+    capture->tx_idle = value == "1";
+  } else if (name == "dsr") {
+    capture->saw_dsr = true;
+    capture->dsr = value == "1";
+  } else if (name == "irq") {
+    capture->saw_sio_irq = true;
+    capture->sio_irq = value == "1";
   }
 }
 
@@ -384,9 +427,14 @@ void test_debug_state_decode() {
 
   DecodeCapture spu = {};
   check(
-      debug_state_decode(DebugDecoder::SpuAdsr1, 0x8000, capture_decode, &spu),
+      debug_state_decode(DebugDecoder::SpuAdsr1, 0x9A73, capture_decode, &spu),
       "spu adsr decoded");
-  check(spu.saw_attack_exponential, "spu attack exponential");
+  check(spu.count == 5 && spu.saw_attack_exponential &&
+            std::strcmp(spu.attack_shift, "6") == 0 &&
+            std::strcmp(spu.attack_step, "2") == 0 &&
+            std::strcmp(spu.decay_shift, "7") == 0 &&
+            std::strcmp(spu.sustain_level, "3") == 0,
+        "spu adsr fields decoded");
 
   DecodeCapture cd = {};
   check(debug_state_decode(DebugDecoder::CdromCause, 5, capture_decode, &cd),
@@ -402,7 +450,12 @@ void test_debug_state_decode() {
   check(debug_state_decode(DebugDecoder::Sio0Stat, 0x0203, capture_decode,
                            &sio_stat),
         "sio0 stat decoded");
-  check(sio_stat.count > 0, "sio0 stat fields");
+  check(sio_stat.count == 5 && sio_stat.saw_tx_ready && sio_stat.tx_ready &&
+            sio_stat.saw_rx_ready && sio_stat.rx_ready &&
+            sio_stat.saw_tx_idle && !sio_stat.tx_idle &&
+            sio_stat.saw_dsr && !sio_stat.dsr &&
+            sio_stat.saw_sio_irq && sio_stat.sio_irq,
+        "sio0 stat decoded bits");
 
   DecodeCapture none = {};
   check(!debug_state_decode(DebugDecoder::None, 0, capture_decode, &none),
@@ -444,6 +497,10 @@ struct DiffCapture {
   bool saw_cpu_pc;
   bool saw_spu_pitch;
   bool saw_before_and_after;
+  u32 gpu_status_before;
+  u32 gpu_status_after;
+  u32 cpu_pc_before;
+  u32 cpu_pc_after;
 };
 
 static void capture_diff(void* ctx, DebugDiffView const& view) {
@@ -459,6 +516,13 @@ static void capture_diff(void* ctx, DebugDiffView const& view) {
   }
   if (view.before && view.after) {
     capture->saw_before_and_after = true;
+    if (view.size == 4 && path == "gpu.status") {
+      mem_copy(&capture->gpu_status_before, view.before, 4);
+      mem_copy(&capture->gpu_status_after, view.after, 4);
+    } else if (view.size == 4 && path == "cpu.pc") {
+      mem_copy(&capture->cpu_pc_before, view.before, 4);
+      mem_copy(&capture->cpu_pc_after, view.after, 4);
+    }
   }
 }
 
@@ -504,7 +568,12 @@ void test_debug_state_snapshots() {
 
   DiffCapture diff = {};
   check(debug_state_diff(first, second, capture_diff, &diff), "snapshot diff");
-  check(diff.saw_gpu_status && diff.saw_cpu_pc, "snapshot diff changed fields");
+  check(diff.saw_gpu_status && diff.saw_cpu_pc &&
+            diff.gpu_status_before == 0x11111111 &&
+            diff.gpu_status_after == 0x22222222 &&
+            diff.cpu_pc_before == 0x80010000 &&
+            diff.cpu_pc_after == 0x80020000,
+        "snapshot diff changed fields with expected values");
   check(!diff.saw_spu_pitch, "snapshot diff omits unchanged field");
   check(diff.saw_before_and_after, "snapshot diff carries values");
 

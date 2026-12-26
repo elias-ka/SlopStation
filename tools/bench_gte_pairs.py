@@ -44,6 +44,9 @@ def run_once(binary: Path) -> dict[str, float]:
     if not values:
         sys.stderr.write(output)
         raise SystemExit(f"could not find GTE rates in {binary} output")
+    if "game mix" not in values:
+        sys.stderr.write(output)
+        raise SystemExit(f"could not find GTE game mix in {binary} output")
     return values
 
 
@@ -63,8 +66,11 @@ def main() -> int:
     baseline_rates = workload_samples(baseline_samples)
     candidate_rates = workload_samples(candidate_samples)
 
+    failed = False
     for name in baseline_rates:
         if name not in candidate_rates:
+            print(f"FAIL: missing workload {name}", file=sys.stderr)
+            failed = True
             continue
         base = statistics.median(baseline_rates[name])
         cand = statistics.median(candidate_rates[name])
@@ -74,7 +80,10 @@ def main() -> int:
             f"(base {min(baseline_rates[name]):.1f}-{max(baseline_rates[name]):.1f}, "
             f"cand {min(candidate_rates[name]):.1f}-{max(candidate_rates[name]):.1f})"
         )
-    return 0
+    if not baseline_rates:
+        print("FAIL: no GTE workloads sampled", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

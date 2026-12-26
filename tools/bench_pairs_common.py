@@ -12,6 +12,7 @@ from typing import Callable, Iterable, TypeVar
 T = TypeVar("T")
 RunOnce = Callable[[Path], T]
 Hook = Callable[[int, T, T], None]
+SUBPROCESS_TIMEOUT_SEC = 600
 
 
 def add_common_arguments(
@@ -27,7 +28,29 @@ def add_common_arguments(
 
 
 def run_binary(binary: Path, command: list[str]) -> str:
-    result = subprocess.run([str(binary), *command], text=True, capture_output=True)
+    try:
+        result = subprocess.run(
+            [str(binary), *command],
+            text=True,
+            capture_output=True,
+            timeout=SUBPROCESS_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if exc.stdout:
+            sys.stderr.write(
+                exc.stdout
+                if isinstance(exc.stdout, str)
+                else exc.stdout.decode(errors="replace")
+            )
+        if exc.stderr:
+            sys.stderr.write(
+                exc.stderr
+                if isinstance(exc.stderr, str)
+                else exc.stderr.decode(errors="replace")
+            )
+        raise SystemExit(
+            f"{binary} timed out after {SUBPROCESS_TIMEOUT_SEC}s"
+        ) from None
     if result.returncode != 0:
         sys.stderr.write(result.stdout)
         sys.stderr.write(result.stderr)
@@ -43,6 +66,10 @@ def run_paired(
     on_pair: Hook[T] | None = None,
     extra_paths: Iterable[Path] = (),
 ) -> tuple[list[T], list[T]]:
+    if args.pairs <= 0:
+        raise SystemExit("--pairs must be positive")
+    if args.warmup < 0:
+        raise SystemExit("--warmup must be non-negative")
     for path in (args.baseline, args.candidate, *extra_paths):
         if not path.exists():
             raise SystemExit(f"missing path: {path}")

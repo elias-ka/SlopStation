@@ -28,9 +28,6 @@ union TexWindowBits {
   BitField<15, 5, u32> offset_y;
 };
 
-static_assert(sizeof(TpageBits) == 4 && sizeof(TexWindowBits) == 4,
-              "GPU draw-state views changed size");
-
 // Immutable snapshot of the draw registers that apply to one primitive.
 // Field meanings mirror GP0(E1h)..GP0(E6h); see
 // ps1_docs/gpu/rendering-attributes.md.

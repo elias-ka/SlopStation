@@ -413,10 +413,6 @@ static inline u16 const* texture_row(TextureInfo const& tex, s32 v) {
   return tex.vram + (iz)texture_row_y(tex, v) * RASTER_WIDTH;
 }
 
-static inline u8 const* texture_byte_row(TextureInfo const& tex, s32 v) {
-  return texture_byte_row_at(tex, texture_row_y(tex, v));
-}
-
 static inline s32 texture_byte_offset(TextureInfo const& tex, s32 col) {
   return (2 * tex.page_x + col) & (2 * RASTER_WIDTH - 1);
 }
@@ -472,14 +468,6 @@ static inline u16 sample_texel_4bpp_cached(TextureInfo const& tex,
 template <bool Window>
 static inline u32 sample_index_8bpp(TextureInfo const& tex, s32 u, s32 v) {
   return sample_index_at<1, Window>(tex, u, v, nullptr);
-}
-
-// Palette-index sampling paired with the halfword VRAM address read, for
-// destination-feedback detection in the vectorized palette span walkers.
-template <u32 Depth, bool Window>
-static inline u32 sample_index_with_addr(TextureInfo const& tex, s32 u, s32 v,
-                                         u32* read_addr) {
-  return sample_index_at<Depth, Window>(tex, u, v, read_addr);
 }
 
 // Like the texel samplers, but also reports the VRAM halfword addresses read
@@ -628,7 +616,8 @@ static inline u16 sample_texel_depth(TextureInfo const& tex, s32 u, s32 v) {
   }
 }
 
-// Span-walker texel fetch: 4bpp uses the cached CLUT, 8/16bpp sample VRAM.
+// Span-walker texel fetch: 4bpp uses the cached CLUT; 8bpp reads a texture-page
+// index byte and then looks up the live CLUT row in VRAM.
 template <u32 Depth, bool Window>
 static inline u16 sample_span_texel(TextureInfo const& tex, u16 const* clut,
                                     s32 u, s32 v) {
@@ -1377,7 +1366,7 @@ static void write_span_textured_t(SpanParams const& p) {
           u32 const lo = stride + (u32)i;
           for (s32 k = 0; k < 8; k++) {
             u32 read_addr;
-            u32 const index = sample_index_with_addr<Depth, Window>(
+            u32 const index = sample_index_at<Depth, Window>(
                 tex, (s32)(pu >> 16), (s32)(pv >> 16), &read_addr);
             entries[k] = palette[index];
             feedback = feedback || ((read_addr - lo) < (u32)k);
@@ -2407,8 +2396,7 @@ static void draw_triangle(u16* vram, RasterState const* state,
   }
 }
 
-// Row-stepping wrapper for plain textured rectangles: hoists the depth switch
-// out of the primitive-level dispatch.
+// Plain textured rectangles: hoists the depth switch out of the dispatch.
 template <bool Window>
 static void draw_rect_textured_plain_for_depth(
     u16* vram, RasterState const* state, RasterPrim const* prim, s32 x0, s32 y0,

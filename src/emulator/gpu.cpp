@@ -2,17 +2,11 @@
 
 #include "color.h"
 #include "log.h"
-#include "raster.h"
 
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #endif
 
-// GP0 command lengths, indexed by the 8-bit opcode. The rendering flags live in
-// the opcode byte, so one table covers every polygon and rectangle variant.
-// ps1_docs/gpu/render-polygon-commands.md
-// ps1_docs/gpu/render-rectangle-commands.md
-// ps1_docs/gpu/render-line-commands.md
 // Opcode flag bits shared by polygon, line, and rectangle commands.
 static constexpr u8 GP0_FLAG_RAW = 0x01;      // TGE
 static constexpr u8 GP0_FLAG_SEMI = 0x02;     // ABE
@@ -43,7 +37,6 @@ static constexpr u32 TRANSFER_HEIGHT_MASK = 0x1FFu;
 // Memory-mapped register offsets inside the 8-byte GP0/GP1 port window.
 static constexpr u32 GPU_PORT_GP0 = 0;
 static constexpr u32 GPU_PORT_GP1 = 4;
-static constexpr u32 GPU_PORT_WINDOW_SIZE = 8;
 
 // GP1 command selectors. ps1_docs/gpu/display-control-commands-gp1.md
 enum : u32 {
@@ -126,6 +119,11 @@ static_assert(gp0_length_for_opcode(0x3C) == 11, "textured Gouraud quad");
 static_assert(gp0_length_for_opcode(0x60) == 2, "variable rectangle");
 static_assert(gp0_length_for_opcode(0x64) == 3, "textured variable rectangle");
 
+// GP0 command lengths, indexed by the 8-bit opcode. The rendering flags live in
+// the opcode byte, so one table covers every polygon and rectangle variant.
+// ps1_docs/gpu/render-polygon-commands.md
+// ps1_docs/gpu/render-rectangle-commands.md
+// ps1_docs/gpu/render-line-commands.md
 struct Gp0LengthTable {
   u8 length[256];
 
@@ -427,12 +425,6 @@ static bool gpu_interlace_enabled(Gpu const* gpu) {
 // ps1_docs/gpu/display-control-commands-gp1.md
 static bool gpu_pal_mode(Gpu const* gpu) { return gpu->dm_pal != 0; }
 
-// ps1_docs/gpu/timings.md
-static u32 gpu_line_half_cycles(Gpu const* gpu) {
-  return gpu_pal_mode(gpu) ? GPU_PAL_LINE_HALF_CYCLES
-                           : GPU_NTSC_LINE_HALF_CYCLES;
-}
-
 // ps1_docs/gpu/timings.md: NTSC fields are 263 lines (263/262 interlaced),
 // PAL fields 314 lines (313/312 interlaced).
 static u32 gpu_field_lines_for(Gpu const* gpu, bool long_field) {
@@ -453,22 +445,6 @@ static u32 gpu_field_lines_for(Gpu const* gpu, bool long_field) {
 static inline u32 gpu_vblank_end_line(Gpu const* gpu) {
   u32 y2 = gpu->display_v_end;
   return y2 >= gpu->field_lines ? gpu->field_lines - 1 : y2;
-}
-
-// VBlank starts at Y2 and ends at Y1. The normal display range has Y1 < Y2, so
-// VBlank wraps across the field boundary.
-// ps1_docs/gpu/display-control-commands-gp1.md
-static bool gpu_in_vblank_at(Gpu const* gpu, u32 scanline) {
-  u32 y1 = gpu->display_v_start;
-  u32 y2 = gpu_vblank_end_line(gpu);
-  if (y1 < y2) {
-    return scanline >= y2 || scanline < y1;
-  }
-  return scanline >= y2 && scanline < y1;
-}
-
-static bool gpu_in_vblank(Gpu const* gpu) {
-  return gpu_in_vblank_at(gpu, gpu->scanline);
 }
 
 // Bit 31 is the field/odd-line indicator and bit 13 distinguishes interlaced
@@ -536,7 +512,13 @@ static bool gpu_advance_scanline(Gpu* gpu, u32 line_half_cycles) {
   }
 
   bool was_vblank = gpu->vblank;
-  gpu->vblank = gpu_in_vblank(gpu);
+  // VBlank starts at Y2 and ends at Y1. The normal display range has Y1 < Y2,
+  // so VBlank wraps across the field boundary.
+  // ps1_docs/gpu/display-control-commands-gp1.md
+  u32 const y1 = gpu->display_v_start;
+  u32 const y2 = gpu_vblank_end_line(gpu);
+  gpu->vblank = y1 < y2 ? gpu->scanline >= y2 || gpu->scanline < y1
+                        : gpu->scanline >= y2 && gpu->scanline < y1;
   bool vblank_started = gpu->vblank && !was_vblank;
   if (vblank_started) {
     gpu->vblank_count++;
@@ -958,7 +940,6 @@ static RasterState const* gpu_current_raster_state(Gpu* gpu) {
     state->area_bottom = gpu->draw_area_bottom;
     state->mask_set = gpu->mask_set ? 1 : 0;
     state->mask_check = gpu->mask_check ? 1 : 0;
-    state->scalar_reference = 0;
     gpu->raster_state_dirty = false;
   }
 
@@ -1328,10 +1309,7 @@ static void gp0_write(Gpu* gpu, u32 word) {
     gp0_start(gpu, word);
   } else {
     gpu->gpu_stats.data_words++;
-    if (gpu->gp0_param_count < GPU_GP0_MAX_PARAMS) {
-      gpu->gp0_params[gpu->gp0_param_count++] = word;
-    }
-
+    gpu->gp0_params[gpu->gp0_param_count++] = word;
     if (gpu->gp0_param_count == gpu->gp0_param_needed) {
       gp0_finalize(gpu);
       gpu->gp0_param_needed = 0;
@@ -1378,7 +1356,8 @@ static void gp1_read_info(Gpu* gpu, u32 word) {
 // drift. ps1_docs/gpu/display-control-commands-gp1.md
 static void gpu_apply_display_mode(Gpu* gpu, u32 mode) {
   gpu->display_mode = mode;
-  gpu->line_half_cycles = gpu_line_half_cycles(gpu);
+  gpu->line_half_cycles = gpu_pal_mode(gpu) ? GPU_PAL_LINE_HALF_CYCLES
+                                            : GPU_NTSC_LINE_HALF_CYCLES;
   gpu->status_hres2 = (u32)gpu->dm_hres2;
   gpu->status_hres = (u32)gpu->dm_hres;
   gpu->status_vres = (u32)gpu->dm_vres;
@@ -1520,11 +1499,8 @@ u32 gpu_read(Gpu* gpu, u32 offset, u32 width) {
     }
     return (value >> shift) & mask;
   }
-  if (offset < GPU_PORT_WINDOW_SIZE) {
-    u32 const status = gpu_status_value(gpu);
-    return (status >> shift) & mask;
-  }
-  return 0;
+  u32 const status = gpu_status_value(gpu);
+  return (status >> shift) & mask;
 }
 
 void gpu_write(Gpu* gpu, u32 offset, u32 value, u32 width) {

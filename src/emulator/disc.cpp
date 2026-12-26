@@ -120,7 +120,6 @@ static Str cue_token(Str* rest) {
 }
 
 static bool parse_u32(Str text, u32* out) {
-  CHECK(out);
   if (text.len == 0 || text.len > (iz)CUE_U32_MAX_DIGITS) {
     return false;
   }
@@ -272,11 +271,6 @@ static void disc_set_title(Disc* disc, Str title) {
     return;
   }
   title = trim_padded_text(title);
-  if (title.len <= 0) {
-    disc->title_len = 0;
-    disc->title[0] = 0;
-    return;
-  }
   iz n =
       title.len < (iz)DISC_TITLE_SIZE - 1 ? title.len : (iz)DISC_TITLE_SIZE - 1;
   mem_copy(disc->title, title.data, n);
@@ -472,10 +466,6 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
     return disc_parse_fail(disc, error, "cue: no tracks");
   }
 
-  if (file_sector_size == 0 || !file_has_track) {
-    return disc_parse_fail(disc, error, "cue: file without a track");
-  }
-
   if (!cue_u64_to_u32(
           disc->files[disc->file_count - 1].map.size / file_sector_size,
           &file_sectors) ||
@@ -498,22 +488,19 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
     DiscTrack* track = &disc->tracks[i];
     u32 end = i + 1 < disc->track_count ? disc->tracks[i + 1].index0_lba
                                         : disc->lead_out_lba;
-    // A track cannot read past the file that holds its sectors. Per-track
-    // rips give each track its own file with an INDEX 00 pregap, so the
-    // next track's INDEX 01 lies 150 sectors past the end of this file.
+    // A track cannot read past the file that holds its sectors: the next
+    // track's INDEX 00 bounds `end`, and the file itself bounds it here.
     DiscFile const* file = &disc->files[track->file_index];
-    if (file->sector_size != 0 && track->file_offset <= file->map.size) {
-      u32 remaining = 0;
-      u32 clamped_end = 0;
-      if (!cue_u64_to_u32(
-              (file->map.size - track->file_offset) / file->sector_size,
-              &remaining) ||
-          !cue_add_lba(track->start_lba, remaining, 0, &clamped_end)) {
-        return disc_parse_fail(disc, error, "cue: LBA overflow");
-      }
-      if (clamped_end < end) {
-        end = clamped_end;
-      }
+    u32 remaining = 0;
+    u32 clamped_end = 0;
+    if (!cue_u64_to_u32(
+            (file->map.size - track->file_offset) / file->sector_size,
+            &remaining) ||
+        !cue_add_lba(track->start_lba, remaining, 0, &clamped_end)) {
+      return disc_parse_fail(disc, error, "cue: LBA overflow");
+    }
+    if (clamped_end < end) {
+      end = clamped_end;
     }
     if (end <= track->start_lba) {
       return disc_parse_fail(disc, error, "cue: empty or out-of-order track");
@@ -669,7 +656,7 @@ bool disc_load(Disc* disc, Str path, DiscRegion default_region, Str* error) {
 }
 
 Str disc_title(Disc const* disc) {
-  if (!disc || disc->title_len <= 0) {
+  if (disc->title_len <= 0) {
     return {};
   }
   return {disc->title, disc->title_len};
@@ -692,20 +679,16 @@ static void disc_write_sector_sync(u8* raw) {
   raw[11] = 0x00;
 }
 
-static void disc_apply_mode2_layout(DiscSector* out) {
-  out->data_offset = (u16)DISC_SECTOR_MODE2_DATA_OFFSET;
-  out->submode = out->raw[DISC_SECTOR_SUBMODE_OFFSET];
-  out->data_length = (u16)((out->submode & DISC_SUBMODE_FORM2) != 0
-                               ? DISC_MODE2_FORM2_DATA_SIZE
-                               : DISC_USER_DATA_SIZE);
-}
-
 // Applies the mode, header-derived data offset, and submode fields shared by
 // raw 2336- and 2352-byte sector layouts.
 static void disc_finish_raw_sector(DiscSector* out, u32 sector_size) {
   out->mode = out->raw[DISC_SECTOR_MODE_OFFSET];
   if (out->mode == (u8)DiscTrackMode::Mode2) {
-    disc_apply_mode2_layout(out);
+    out->data_offset = (u16)DISC_SECTOR_MODE2_DATA_OFFSET;
+    out->submode = out->raw[DISC_SECTOR_SUBMODE_OFFSET];
+    out->data_length = (u16)((out->submode & DISC_SUBMODE_FORM2) != 0
+                                 ? DISC_MODE2_FORM2_DATA_SIZE
+                                 : DISC_USER_DATA_SIZE);
     return;
   }
   out->data_offset = (u16)(sector_size == DISC_SECTOR_SIZE_2336
@@ -728,9 +711,6 @@ bool disc_read_sector(Disc const* disc, u32 lba, DiscSector* out) {
   DiscTrack const* track = &disc->tracks[index];
   DiscFile const* file = &disc->files[track->file_index];
   u32 sector_size = file->sector_size;
-  if (sector_size == 0) {
-    return false;
-  }
   // INDEX 00 sectors sit before INDEX 01 in the same file; a negative delta
   // walks back into the pregap. ps1_docs/cdr/cdromdrive.md, Subchannel Q.
   s64 const delta = (s64)lba - (s64)track->start_lba;
@@ -741,9 +721,6 @@ bool disc_read_sector(Disc const* disc, u32 lba, DiscSector* out) {
 
   u8 const* source = file->map.data + (iz)offset;
   if (track->mode == DiscTrackMode::Audio) {
-    if (sector_size != DISC_SECTOR_SIZE) {
-      return false;
-    }
     mem_copy(out->raw, source, DISC_SECTOR_SIZE);
     out->data_offset = 0;
     out->data_length = DISC_SECTOR_SIZE;

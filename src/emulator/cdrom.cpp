@@ -32,7 +32,6 @@ enum : u8 {
   CDROM_HINTMSK_MASK = 0x1F,
   CDROM_HCLRCTL_CHPRST = 0x80,
   CDROM_HCLRCTL_CLRPRM = 0x40,
-  CDROM_HCLRCTL_CLEAR_FIELDS = 0x1F,
   CDROM_HCLRCTL_INT_MASK = 0x07,
   CDROM_HCHPCTL_BFRD = 0x80,
   CDROM_ERROR_SEEK = 0x04,
@@ -100,7 +99,6 @@ enum : u32 {
   CDROM_XA_HALF_RATE = 18900,
   CDROM_XA_OUTPUT_RATE = 44100,
   CDROM_INVALID_LBA = 0xFFFFFFFFu,
-  CDROM_MAX_ZERO_STEPS = 16,
   CDROM_DMA_WORD_SIZE = 4,
 };
 
@@ -213,9 +211,7 @@ static u8 cdrom_read_data(Cdrom* cdrom) {
   if (cdrom->data_len > 0 && cdrom->data_pos >= cdrom->data_len) {
     u16 pad = cdrom->data_len == DISC_DATA_WINDOW_SIZE ? CDROM_DATA_WINDOW_PAD
                                                        : CDROM_DATA_USER_PAD;
-    if (cdrom->data_len >= pad) {
-      return cdrom->data[cdrom->data_len - pad];
-    }
+    return cdrom->data[cdrom->data_len - pad];
   }
   return 0;
 }
@@ -233,16 +229,12 @@ static u8 cdrom_read_byte(Cdrom* cdrom, u32 offset) {
       return (u8)(cdrom->hintmsk | CDROM_HINTSTS_FIXED_ONES);
     }
     return (u8)(cdrom->cause | CDROM_HINTSTS_FIXED_ONES);
-  default:
-    return 0;
   }
+  return 0;
 }
 
 u32 cdrom_read(Cdrom* cdrom, u32 offset, u32 width) {
   DCHECK(cdrom);
-  if (width == 0) {
-    return 0;
-  }
 
   // The two FIFOs return one byte per access; a wider access reads that
   // many successive bytes. Other registers repeat their byte because the
@@ -273,9 +265,7 @@ static void cdrom_store_response(CdromResponse* response, u8 cause,
 // Removes and returns the oldest queued response.
 static CdromResponse cdrom_take_response(CdromResponse* queue, u8* count) {
   CdromResponse response = queue[0];
-  if (*count > 1) {
-    mem_move(&queue[0], &queue[1], (iz)sizeof(CdromResponse) * (*count - 1));
-  }
+  mem_move(&queue[0], &queue[1], (iz)sizeof(CdromResponse) * (*count - 1));
   (*count)--;
   return response;
 }
@@ -287,8 +277,7 @@ static void cdrom_trace_line(char const* label, u8 cause, u8 const* bytes,
   char buffer[CDROM_TRACE_BUFFER_SIZE];
   char* out =
       std::format_to_n(buffer, sizeof(buffer), "{} irq {}:", label, cause).out;
-  u8 shown = count < CDROM_RESULT_SIZE ? count : (u8)CDROM_RESULT_SIZE;
-  for (u8 i = 0; i < shown; i++) {
+  for (u8 i = 0; i < count; i++) {
     if (sizeof(buffer) - (size_t)(out - buffer) < 4) {
       break;
     }
@@ -433,19 +422,17 @@ static void cdrom_write_hclrctl(Cdrom* cdrom, u8 value) {
   if ((value & CDROM_HCLRCTL_CLRPRM) != 0) {
     cdrom->param_count = 0;
   }
-  if ((value & CDROM_HCLRCTL_CLEAR_FIELDS) != 0) {
-    // HINTSTS bits 0-2 hold the interrupt type as a value, but the clear
-    // bits map to the individual INT lines. Clearing only part of the
-    // current type can therefore leave the remaining bits as another
-    // cause. ps1_docs/cdr/cdromdrive.md, HCLRCTL.
-    u8 const clear = (u8)(value & CDROM_HCLRCTL_INT_MASK);
-    bool const changed = (clear & cdrom->cause) != 0;
-    cdrom->cause = (u8)(cdrom->cause & ~clear);
-    if (changed && cdrom->cause == CDROM_CAUSE_NONE) {
-      // The result FIFO stays readable until the next response arrives;
-      // the HC05 needs a main-loop pass before it posts that response.
-      cdrom->promote_timer = CDROM_PROMOTE_CYCLES;
-    }
+  // HINTSTS bits 0-2 hold the interrupt type as a value, but the clear
+  // bits map to the individual INT lines. Clearing only part of the
+  // current type can therefore leave the remaining bits as another
+  // cause. ps1_docs/cdr/cdromdrive.md, HCLRCTL.
+  u8 const clear = (u8)(value & CDROM_HCLRCTL_INT_MASK);
+  bool const changed = (clear & cdrom->cause) != 0;
+  cdrom->cause = (u8)(cdrom->cause & ~clear);
+  if (changed && cdrom->cause == CDROM_CAUSE_NONE) {
+    // The result FIFO stays readable until the next response arrives;
+    // the HC05 needs a main-loop pass before it posts that response.
+    cdrom->promote_timer = CDROM_PROMOTE_CYCLES;
   }
 }
 
@@ -492,6 +479,7 @@ static void cdrom_begin_command(Cdrom* cdrom, u8 command) {
 
 void cdrom_write(Cdrom* cdrom, u32 offset, u32 value, u32 width) {
   DCHECK(cdrom);
+  DCHECK(width == 1 || width == 2 || width == 4);
   (void)width;
 
   // On-die MMIO stores arrive as a 32-bit write shifted into the addressed
@@ -530,8 +518,6 @@ void cdrom_write(Cdrom* cdrom, u32 offset, u32 value, u32 width) {
     } else if (cdrom->bank == CDROM_BANK_2) { // ATV1 (L->R)
       cdrom->atv[CDROM_ATV_L_TO_R] = (u8)data;
     }
-    break;
-  default:
     break;
   }
 }
@@ -809,10 +795,6 @@ static void cdrom_execute(Cdrom* cdrom, u8 command, u8 const* params,
     break;
   }
   case CDROM_CMD_GETTN: {
-    if (cdrom->disc.track_count == 0) {
-      cdrom_error(cdrom, cdrom_status(cdrom), CDROM_ERROR_INVALID_PARAMETER);
-      break;
-    }
     u8 response[3] = {
         cdrom_status(cdrom),
         disc_to_bcd(cdrom->disc.tracks[0].number),
@@ -1365,8 +1347,7 @@ static s16 cdda_read_sample(u8 const* sample) {
   return (s16)((u16)sample[0] | ((u16)sample[1] << 8));
 }
 
-static SLOP_FORCEINLINE void cdrom_cdda_step(Cdrom* cdrom, s16* left,
-                                             s16* right) {
+void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right) {
   DCHECK(cdrom);
   *left = 0;
   *right = 0;
@@ -1406,17 +1387,13 @@ static SLOP_FORCEINLINE void cdrom_cdda_step(Cdrom* cdrom, s16* left,
   }
 }
 
-void cdrom_cdda_frame(Cdrom* cdrom, s16* left, s16* right) {
-  cdrom_cdda_step(cdrom, left, right);
-}
-
 void cdrom_cdda_render(Cdrom* cdrom, s16* interleaved, u32 frames) {
   DCHECK(cdrom);
   DCHECK(interleaved);
   for (u32 i = 0; i < frames; i++) {
     s16 left = 0;
     s16 right = 0;
-    cdrom_cdda_step(cdrom, &left, &right);
+    cdrom_cdda_frame(cdrom, &left, &right);
     interleaved[i * 2] = left;
     interleaved[i * 2 + 1] = right;
   }
@@ -1463,14 +1440,6 @@ static bool cdrom_countdown(u32* timer, u32 cycles) {
 
 void cdrom_step(Cdrom* cdrom, u32 cycles) {
   DCHECK(cdrom);
-  // Nothing timed is pending and no response can become visible: the timers
-  // are all expired, no seek or sector delivery is in flight, and either a
-  // cause is already visible (queued responses and commands wait for software
-  // to clear it) or the queues are empty and no command is executing.
-  if (!cdrom_step_active(cdrom)) {
-    return;
-  }
-
   // The HC05 needs a main-loop pass before a queued response becomes
   // visible; keep the previous response readable in the result FIFO for
   // software that acknowledges the cause before reading it.
@@ -1566,7 +1535,6 @@ void cdrom_advance(Cdrom* cdrom, u32 cycles) {
     return;
   }
   u32 remaining = cycles;
-  u32 zero_steps = 0;
   for (;;) {
     if (!cdrom_step_active(cdrom)) {
       return;
@@ -1577,14 +1545,10 @@ void cdrom_advance(Cdrom* cdrom, u32 cycles) {
     }
     if (next == 0) {
       // A queued command, response, seek, or sector is runnable without
-      // consuming time. Each step makes progress; cap the chain defensively.
-      if (++zero_steps > CDROM_MAX_ZERO_STEPS) {
-        return;
-      }
+      // consuming time; each step makes progress.
       cdrom_step(cdrom, 0);
       continue;
     }
-    zero_steps = 0;
     if (remaining == 0) {
       return;
     }

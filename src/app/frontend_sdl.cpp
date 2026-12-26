@@ -51,7 +51,7 @@ static constexpr u64 FRONTEND_RUMBLE_REFRESH_NS = 100'000'000ull;
 static constexpr u32 FRONTEND_PORT_COUNT = 2;
 static constexpr u32 FRONTEND_BASE_WIDTH = 320;
 static constexpr u32 FRONTEND_BASE_HEIGHT = 240;
-static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_FRAMES = 256;
+static constexpr u32 FRONTEND_AUDIO_TRIM_CHUNK_BYTES = 8192;
 static constexpr u32 CONTROLLER_GUID_HEX_LEN = 32;
 static constexpr u32 CONTROLLER_SERIAL_MAX_BYTES = 64;
 static constexpr u32 CONTROLLER_SERIAL_HEX_LEN =
@@ -115,6 +115,7 @@ struct Frontend {
   u32 texture_height;
   // last windowed geometry; never a fullscreen size
   FrontendWindowPlacement window_placement;
+  bool user_geometry_changed;
 
   // Published frame. `frame` and its dimensions are guarded by `frame_mutex`;
   // `has_frame` says whether the newest publication is still unpresented. The
@@ -183,6 +184,8 @@ struct Frontend {
   u64 audio_requested_frames;
   char const* audio_driver;
   int audio_device_rate;
+  int audio_dst_frame_bytes;
+  int audio_dst_rate;
   bool audio_primed;
   bool audio_stats;
   u32 volume;
@@ -253,30 +256,47 @@ static u32 frontend_audio_queued_query(void* ctx) {
 // Discards the oldest queued audio instead of resetting the stream. A whole
 // stream reset produces a discontinuity in every queued sample at once; a
 // single short gap at the queue head is far less audible.
+//
+// SDL_GetAudioStreamQueued reports source-format bytes, while
+// SDL_GetAudioStreamData returns converted/resampled destination bytes. Derive
+// both the request size and the source frames consumed from the device spec so
+// trimming works at any device rate, format, or channel count.
 static u32 frontend_audio_trim(Frontend* frontend, u32 queued_frames) {
   if (queued_frames <= FRONTEND_AUDIO_TARGET_FRAMES) {
     return 0;
   }
   u32 discard = queued_frames - FRONTEND_AUDIO_TARGET_FRAMES;
   u32 discarded = 0;
-  s16 scratch[FRONTEND_AUDIO_TRIM_CHUNK_FRAMES * FRONTEND_AUDIO_CHANNELS];
+  int const dst_frame_bytes = frontend->audio_dst_frame_bytes;
+  int const dst_rate = frontend->audio_dst_rate;
+  DCHECK(dst_frame_bytes > 0 && dst_rate > 0);
+  u32 const max_dst_frames =
+      FRONTEND_AUDIO_TRIM_CHUNK_BYTES / (u32)dst_frame_bytes;
+  alignas(16) u8 scratch[FRONTEND_AUDIO_TRIM_CHUNK_BYTES];
   while (discarded < discard) {
-    u32 chunk_frames = discard - discarded;
-    if (chunk_frames > FRONTEND_AUDIO_TRIM_CHUNK_FRAMES) {
-      chunk_frames = FRONTEND_AUDIO_TRIM_CHUNK_FRAMES;
+    u32 remaining = discard - discarded;
+    u64 wanted_dst_frames =
+        ((u64)remaining * (u64)dst_rate + FRONTEND_AUDIO_RATE - 1) /
+        FRONTEND_AUDIO_RATE;
+    if (wanted_dst_frames > max_dst_frames) {
+      wanted_dst_frames = max_dst_frames;
     }
     int got = SDL_GetAudioStreamData(
         frontend->audio, scratch,
-        (int)(chunk_frames * FRONTEND_AUDIO_FRAME_BYTES));
+        (int)(wanted_dst_frames * (u64)dst_frame_bytes));
     if (got <= 0) {
       return discarded;
     }
-    u32 got_frames = (u32)got / FRONTEND_AUDIO_FRAME_BYTES;
-    if (got_frames == 0) {
+    u32 got_dst_frames = (u32)got / (u32)dst_frame_bytes;
+    if (got_dst_frames == 0) {
       return discarded;
     }
-    discarded += got_frames;
-    frontend->audio_trimmed_frames += got_frames;
+    u64 src_frames =
+        ((u64)got_dst_frames * FRONTEND_AUDIO_RATE + (u64)dst_rate - 1) /
+        (u64)dst_rate;
+    u32 consumed = src_frames > remaining ? remaining : (u32)src_frames;
+    discarded += consumed;
+    frontend->audio_trimmed_frames += consumed;
     frontend->audio_trims++;
   }
   return discarded;
@@ -309,8 +329,12 @@ static void frontend_audio_push(void* ctx, s16 const* frames, u32 frame_count) {
     queued -= frontend_audio_trim(frontend, queued);
   }
 
-  SDL_PutAudioStreamData(frontend->audio, frames,
-                         (int)(frame_count * FRONTEND_AUDIO_FRAME_BYTES));
+  if (!SDL_PutAudioStreamData(frontend->audio, frames,
+                              (int)(frame_count * FRONTEND_AUDIO_FRAME_BYTES))) {
+    LOG_WARNING(Shell, "SDL_PutAudioStreamData failed: {}", SDL_GetError());
+    SDL_UnlockMutex(frontend->audio_mutex);
+    return;
+  }
   frontend->audio_frames += frame_count;
 
   // The stream only changed by the frames just pushed (and any trimmed above),
@@ -441,21 +465,29 @@ static u32 frontend_fit_scale(u32 base_width, u32 base_height, u32 requested) {
 // Refreshes the remembered windowed placement from the window. Fullscreen,
 // minimized, and maximized states are skipped so their sizes never become the
 // geometry a later windowed run reopens at.
-static void frontend_refresh_window_placement(Frontend* frontend) {
+static bool frontend_refresh_window_placement(Frontend* frontend) {
   if (!frontend || !frontend->window) {
-    return;
+    return false;
   }
   SDL_WindowFlags flags = SDL_GetWindowFlags(frontend->window);
   if ((flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED |
                 SDL_WINDOW_MAXIMIZED)) != 0) {
-    return;
+    return false;
   }
   int x = 0, y = 0, width = 0, height = 0;
   if (SDL_GetWindowPosition(frontend->window, &x, &y) &&
       SDL_GetWindowSize(frontend->window, &width, &height) && width > 0 &&
       height > 0) {
-    frontend->window_placement = {true, x, y, (u32)width, (u32)height};
+    FrontendWindowPlacement next{true, x, y, (u32)width, (u32)height};
+    FrontendWindowPlacement const& prev = frontend->window_placement;
+    if (next.has_geometry != prev.has_geometry || next.x != prev.x ||
+        next.y != prev.y || next.width != prev.width ||
+        next.height != prev.height) {
+      frontend->window_placement = next;
+      return true;
+    }
   }
+  return false;
 }
 
 void frontend_window_geometry(Frontend* frontend,
@@ -463,6 +495,14 @@ void frontend_window_geometry(Frontend* frontend,
   if (frontend && out) {
     *out = frontend->window_placement;
   }
+}
+
+bool frontend_consume_user_geometry_changed(Frontend* frontend) {
+  if (!frontend || !frontend->user_geometry_changed) {
+    return false;
+  }
+  frontend->user_geometry_changed = false;
+  return true;
 }
 
 void frontend_set_scale(Frontend* frontend, u32 scale) {
@@ -507,6 +547,7 @@ FrontendScaleRange frontend_scale_range(Frontend* frontend) {
 void frontend_set_fullscreen(Frontend* frontend, bool enabled) {
   if (frontend) {
     (void)SDL_SetWindowFullscreen(frontend->window, enabled);
+    frontend_refresh_window_placement(frontend);
   }
 }
 
@@ -621,16 +662,22 @@ void frontend_open_file_dialog(Frontend* frontend, char const* title,
       new pfd::open_file(title ? title : "Select file", "", pfd_filters);
 }
 
-static void frontend_audio_prime(Frontend* frontend, u32 frames) {
+static bool frontend_audio_prime(Frontend* frontend, u32 frames) {
   static const s16 silence[SPU_STAGE_FRAMES * FRONTEND_AUDIO_CHANNELS] = {};
   u32 remaining = frames;
   while (remaining > 0) {
     u32 chunk =
         remaining < (u32)SPU_STAGE_FRAMES ? remaining : (u32)SPU_STAGE_FRAMES;
-    SDL_PutAudioStreamData(frontend->audio, silence,
-                           (int)(chunk * FRONTEND_AUDIO_FRAME_BYTES));
+    if (!SDL_PutAudioStreamData(
+            frontend->audio, silence,
+            (int)(chunk * FRONTEND_AUDIO_FRAME_BYTES))) {
+      LOG_ERROR(Shell, "SDL_PutAudioStreamData failed during prime: {}",
+                SDL_GetError());
+      return false;
+    }
     remaining -= chunk;
   }
+  return true;
 }
 
 static void frontend_audio_reset_stats(Frontend* frontend) {
@@ -664,8 +711,24 @@ static void frontend_audio_open_locked(Frontend* frontend) {
   (void)SDL_SetAudioStreamGain(frontend->audio,
                                frontend_volume_gain(frontend->volume));
 
+  SDL_AudioSpec device_spec{};
+  if (SDL_GetAudioStreamFormat(frontend->audio, nullptr, &device_spec)) {
+    frontend->audio_dst_rate = device_spec.freq;
+    frontend->audio_dst_frame_bytes = (int)SDL_AUDIO_FRAMESIZE(device_spec);
+    frontend->audio_device_rate = device_spec.freq;
+  } else {
+    LOG_WARNING(Shell, "SDL_GetAudioStreamFormat failed: {}", SDL_GetError());
+    frontend->audio_dst_rate = (int)FRONTEND_AUDIO_RATE;
+    frontend->audio_dst_frame_bytes = (int)FRONTEND_AUDIO_FRAME_BYTES;
+    frontend->audio_device_rate = 0;
+  }
+
   frontend_audio_reset_stats(frontend);
-  frontend_audio_prime(frontend, FRONTEND_AUDIO_TARGET_FRAMES);
+  if (!frontend_audio_prime(frontend, FRONTEND_AUDIO_TARGET_FRAMES)) {
+    SDL_DestroyAudioStream(frontend->audio);
+    frontend->audio = nullptr;
+    return;
+  }
   if (!SDL_ResumeAudioStreamDevice(frontend->audio)) {
     LOG_ERROR(Shell, "SDL_ResumeAudioStreamDevice failed: {}", SDL_GetError());
     SDL_DestroyAudioStream(frontend->audio);
@@ -673,11 +736,6 @@ static void frontend_audio_open_locked(Frontend* frontend) {
     return;
   }
   frontend->audio_driver = SDL_GetCurrentAudioDriver();
-  SDL_AudioSpec device_spec{};
-  frontend->audio_device_rate =
-      SDL_GetAudioStreamFormat(frontend->audio, nullptr, &device_spec)
-          ? device_spec.freq
-          : 0;
   // The queue query exists only while a playback device is open
   // (ps1_docs has no host layer; see openspec/specs/platform/host-audio).
   frontend->sink->queued = frontend_audio_queued_query;
@@ -1330,7 +1388,9 @@ bool frontend_wait(Frontend* frontend) {
         break;
       case SDL_EVENT_WINDOW_RESIZED:
       case SDL_EVENT_WINDOW_MOVED:
-        frontend_refresh_window_placement(frontend);
+        if (frontend_refresh_window_placement(frontend)) {
+          frontend->user_geometry_changed = true;
+        }
         break;
       case SDL_EVENT_QUIT:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:

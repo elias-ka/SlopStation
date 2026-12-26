@@ -47,6 +47,10 @@ Frontend* frontend_create(Arena* arena, u32 scale, bool scale_requested,
 // sizes never replace it) into `out`.
 void frontend_window_geometry(Frontend* frontend, FrontendWindowPlacement* out);
 
+// Returns and clears whether the user moved or resized the windowed window.
+// Programmatic sizes from --scale or the menu do not set this flag.
+bool frontend_consume_user_geometry_changed(Frontend* frontend);
+
 // Whole multiples of the current base image: `current` is what the window
 // currently shows (at least 1), and `limit` is the largest multiple that fits
 // the primary display's usable bounds.

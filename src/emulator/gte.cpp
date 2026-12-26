@@ -1137,6 +1137,62 @@ enum : u32 {
   GTE_OP_NCCT = 0x3F,
 };
 
+using GteHandler = void (*)(Gte*);
+
+void gte_rtps_dispatch(Gte* gte) {
+  if (!gte_rtps_fast(gte)) {
+    gte_rtp(gte, 0, true);
+  }
+}
+
+void gte_rtpt_dispatch(Gte* gte) {
+  if (!gte_rtpt_fast(gte)) {
+    gte_rtp(gte, 0, false);
+    gte_rtp(gte, 1, false);
+    gte_rtp(gte, 2, true);
+  }
+}
+
+struct GteOpcodeEntry {
+  GteHandler handler = nullptr;
+  u8 cycles = 1;
+};
+
+struct GteOpcodeTable {
+  GteOpcodeEntry entries[64] = {};
+};
+
+// ps1_docs/cpu/gte/geometrytransformationenginegte.md, command list.
+// Reserved opcodes keep the default null handler and 1-cycle cost.
+constexpr GteOpcodeTable make_gte_opcodes() {
+  GteOpcodeTable table;
+  table.entries[GTE_OP_RTPS] = {&gte_rtps_dispatch, 15};
+  table.entries[GTE_OP_NCLIP] = {&gte_nclip, 8};
+  table.entries[GTE_OP_OP] = {&gte_op, 6};
+  table.entries[GTE_OP_DPCS] = {&gte_dpcs, 8};
+  table.entries[GTE_OP_INTPL] = {&gte_intpl, 8};
+  table.entries[GTE_OP_MVMVA] = {&gte_mvmva, 8};
+  table.entries[GTE_OP_NCDS] = {&gte_ncds, 19};
+  table.entries[GTE_OP_CDP] = {&gte_cdp, 13};
+  table.entries[GTE_OP_NCDT] = {&gte_ncdt, 44};
+  table.entries[GTE_OP_NCCS] = {&gte_nccs, 17};
+  table.entries[GTE_OP_CC] = {&gte_cc, 11};
+  table.entries[GTE_OP_NCS] = {&gte_ncs, 14};
+  table.entries[GTE_OP_NCT] = {&gte_nct, 30};
+  table.entries[GTE_OP_SQR] = {&gte_sqr, 5};
+  table.entries[GTE_OP_DCPL] = {&gte_dcpl, 8};
+  table.entries[GTE_OP_DPCT] = {&gte_dpct, 17};
+  table.entries[GTE_OP_AVSZ3] = {&gte_avsz3, 5};
+  table.entries[GTE_OP_AVSZ4] = {&gte_avsz4, 6};
+  table.entries[GTE_OP_RTPT] = {&gte_rtpt_dispatch, 23};
+  table.entries[GTE_OP_GPF] = {&gte_gpf, 5};
+  table.entries[GTE_OP_GPL] = {&gte_gpl, 5};
+  table.entries[GTE_OP_NCCT] = {&gte_ncct, 39};
+  return table;
+}
+
+static constexpr GteOpcodeTable GTE_OPCODES = make_gte_opcodes();
+
 void gte_execute(Gte* gte, u32 command) {
   GteCommandBits cmd;
   cmd.value = command;
@@ -1147,135 +1203,14 @@ void gte_execute(Gte* gte, u32 command) {
   gte->cv = (s32)(u32)cmd.cv;
   gte->flag = 0;
 
-  switch ((u32)cmd.opcode) {
-  case GTE_OP_RTPS:
-    if (!gte_rtps_fast(gte)) {
-      gte_rtp(gte, 0, true);
-    }
-    break;
-  case GTE_OP_NCLIP:
-    gte_nclip(gte);
-    break;
-  case GTE_OP_OP:
-    gte_op(gte);
-    break;
-  case GTE_OP_DPCS:
-    gte_dpcs(gte);
-    break;
-  case GTE_OP_INTPL:
-    gte_intpl(gte);
-    break;
-  case GTE_OP_MVMVA:
-    gte_mvmva(gte);
-    break;
-  case GTE_OP_NCDS:
-    gte_ncds(gte);
-    break;
-  case GTE_OP_CDP:
-    gte_cdp(gte);
-    break;
-  case GTE_OP_NCDT:
-    gte_ncdt(gte);
-    break;
-  case GTE_OP_NCCS:
-    gte_nccs(gte);
-    break;
-  case GTE_OP_CC:
-    gte_cc(gte);
-    break;
-  case GTE_OP_NCS:
-    gte_ncs(gte);
-    break;
-  case GTE_OP_NCT:
-    gte_nct(gte);
-    break;
-  case GTE_OP_SQR:
-    gte_sqr(gte);
-    break;
-  case GTE_OP_DCPL:
-    gte_dcpl(gte);
-    break;
-  case GTE_OP_DPCT:
-    gte_dpct(gte);
-    break;
-  case GTE_OP_AVSZ3:
-    gte_avsz3(gte);
-    break;
-  case GTE_OP_AVSZ4:
-    gte_avsz4(gte);
-    break;
-  case GTE_OP_RTPT:
-    if (!gte_rtpt_fast(gte)) {
-      gte_rtp(gte, 0, false);
-      gte_rtp(gte, 1, false);
-      gte_rtp(gte, 2, true);
-    }
-    break;
-  case GTE_OP_GPF:
-    gte_gpf(gte);
-    break;
-  case GTE_OP_GPL:
-    gte_gpl(gte);
-    break;
-  case GTE_OP_NCCT:
-    gte_ncct(gte);
-    break;
-  default:
-    // Reserved command numbers are ignored.
-    break;
+  GteHandler handler = GTE_OPCODES.entries[(u32)cmd.opcode].handler;
+  if (handler != nullptr) {
+    handler(gte);
   }
 }
 
-// ps1_docs/cpu/gte/geometrytransformationenginegte.md, command list.
 u32 gte_command_cycles(u32 command) {
   GteCommandBits cmd;
   cmd.value = command;
-  switch ((u32)cmd.opcode) {
-  case GTE_OP_RTPS:
-    return 15;
-  case GTE_OP_NCLIP:
-    return 8;
-  case GTE_OP_OP:
-    return 6;
-  case GTE_OP_DPCS:
-    return 8;
-  case GTE_OP_INTPL:
-    return 8;
-  case GTE_OP_MVMVA:
-    return 8;
-  case GTE_OP_NCDS:
-    return 19;
-  case GTE_OP_CDP:
-    return 13;
-  case GTE_OP_NCDT:
-    return 44;
-  case GTE_OP_NCCS:
-    return 17;
-  case GTE_OP_CC:
-    return 11;
-  case GTE_OP_NCS:
-    return 14;
-  case GTE_OP_NCT:
-    return 30;
-  case GTE_OP_SQR:
-    return 5;
-  case GTE_OP_DCPL:
-    return 8;
-  case GTE_OP_DPCT:
-    return 17;
-  case GTE_OP_AVSZ3:
-    return 5;
-  case GTE_OP_AVSZ4:
-    return 6;
-  case GTE_OP_RTPT:
-    return 23;
-  case GTE_OP_GPF:
-    return 5;
-  case GTE_OP_GPL:
-    return 5;
-  case GTE_OP_NCCT:
-    return 39;
-  default:
-    return 1;
-  }
+  return GTE_OPCODES.entries[(u32)cmd.opcode].cycles;
 }

@@ -13,9 +13,18 @@ static void flush_tty(Tty* tty) {
   if (tty->len == 0) {
     return;
   }
-  std::fwrite(tty->data, 1, (size_t)tty->len, stdout);
-  std::fflush(stdout);
-  tty->len = 0;
+  size_t const want = (size_t)tty->len;
+  size_t const written = std::fwrite(tty->data, 1, want, stdout);
+  if (written != want) {
+    LOG_ERROR(Host, "TTY write failed ({} of {} bytes)", written, want);
+    mem_move(tty->data, tty->data + written, want - written);
+    tty->len = (iz)(want - written);
+  } else if (std::fflush(stdout) != 0) {
+    LOG_ERROR(Host, "TTY flush failed");
+    tty->len = 0;
+  } else {
+    tty->len = 0;
+  }
 }
 
 struct SideloadState {

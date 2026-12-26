@@ -104,8 +104,10 @@ void test_sio0_registers() {
 void test_memory_card_image() {
   char path[512];
   char const* temp = std::getenv("TEMP");
-  std::snprintf(path, sizeof(path), "%s/slopstation_card_image_test.mcd",
-                temp ? temp : ".");
+  iz len = std::snprintf(path, sizeof(path),
+                         "%s/slopstation_card_image_test.mcd",
+                         temp ? temp : ".");
+  check(len > 0 && len < (iz)sizeof(path), "card image path fits");
   std::remove(path);
 
   Arena* arena = arena_create(64 << 20);
@@ -119,15 +121,19 @@ void test_memory_card_image() {
     card[5 * MEMORY_CARD_SECTOR_SIZE + i] = (u8)(i ^ 0x5Au);
   }
   machine_save_cards(first);
-  check(file_exists(config.card_path[0]), "card image is written");
+  bool saved = file_exists(config.card_path[0]);
 
   Arena* arena2 = arena_create(64 << 20);
   Machine* second = machine_create(arena2, config);
-  check(second->sio0.port[0].card.data[5 * MEMORY_CARD_SECTOR_SIZE] == 0x5Au,
-        "card image is loaded");
+  u8* loaded = second->sio0.port[0].card.data;
+  u8 loaded_byte =
+      loaded ? loaded[5 * MEMORY_CARD_SECTOR_SIZE] : (u8)0xFFu;
+  bool removed = std::remove(path) == 0;
+  check(saved, "card image is written");
+  check(loaded_byte == 0x5Au, "card image is loaded");
+  check(removed, "card image removed");
   arena_destroy(arena2);
   arena_destroy(arena);
-  std::remove(path);
 }
 
 void test_memory_card_format() {

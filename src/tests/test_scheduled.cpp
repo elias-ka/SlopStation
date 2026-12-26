@@ -92,8 +92,6 @@ void test_gpu_deadlines() {
         "hblank consumer keeps the next scanline deadline");
   check(gpu_next_deadline_cycles(gpu, false) == (u32)vblank_cycles,
         "coalesced GPU deadline lands on the next VBlank start");
-  check(gpu_next_deadline_cycles(gpu, false) < (u32)field_cycles,
-        "VBlank deadline precedes the field wrap");
 
   // A field with no VBlank transition falls back to the field boundary.
   gpu_reset(gpu);

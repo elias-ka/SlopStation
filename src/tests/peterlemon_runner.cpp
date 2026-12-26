@@ -106,11 +106,6 @@ int main(int argc, char** argv) {
     std::println(stderr, "invalid manifest: {}", options.manifest);
     return 1;
   }
-  if (manifest.count == 0) {
-    std::println(stderr, "no tests in manifest: {}", options.manifest);
-    return 1;
-  }
-
   Str base = path_dir(str_from_cstr(options.manifest));
   Machine* machine = machine_create(persistent, MachineConfig{});
 

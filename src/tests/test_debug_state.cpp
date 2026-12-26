@@ -66,11 +66,16 @@ void test_debug_state_regions() {
     check(seen[i], "subsystem region present");
   }
 
+  machine->gpu.status = 0x14802000u;
   u32 first_word = 0;
-  check(debug_state_read(state, DebugSubsystem::Gpu, 0, 4, &first_word),
+  check(debug_state_read(state, DebugSubsystem::Gpu,
+                         (u32)offsetof(Gpu, status), 4, &first_word) &&
+            first_word == 0x14802000u,
         "region table supports state reads");
   u8 gpu_base[4] = {};
-  check(debug_state_read_address(state, 0xE0030000u, 4, gpu_base),
+  check(debug_state_read_address(
+            state, 0xE0030000u + (u32)offsetof(Gpu, status), 4, gpu_base) &&
+            memcmp(gpu_base, &machine->gpu.status, 4) == 0,
         "gpu state base address read");
 
   arena_destroy(arena);
@@ -83,13 +88,11 @@ void test_debug_state_mirrors() {
 
   machine->cpu.gpr[4] = 0xDEADBEEF;
   machine->cpu.pending_load.reg = 7;
-  machine->cpu.pending_load.value = 0x12345678;
   machine->bus.ram_mirror_size = 0x200000;
   machine->bus.bios_mirror_enabled = true;
   machine->cache.block_count = 77;
   machine->cache.enabled = true;
   machine->device_cycles = 99;
-  machine->device_hblank_ticks = 3;
   machine->io_regs[96] = 0x5A;
   machine->gpu.status = 0x14802000;
   machine->gpu.draw_area_left = -5;
@@ -475,7 +478,8 @@ void test_debug_state_snapshots() {
   debug_state_invalidate(state);
   check(debug_state_snapshot_save(state, 0, all), "snapshot 0 saved");
   DebugSnapshot const* first = debug_state_snapshot_get(state, 0);
-  check(first && first->schema_version == 1, "snapshot schema tag");
+  check(first && first->schema_version == debug_state_schema_version(),
+        "snapshot schema tag");
   check(first->build_tag == debug_state_build_tag(), "snapshot build tag");
   check(first->subsystem_mask == all, "snapshot mask");
   check(first->data_size == (u32)DebugSubsystem::Count * DEBUG_SUBSYSTEM_STRIDE,

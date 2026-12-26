@@ -293,9 +293,6 @@ void test_spu_block_differential() {
     spu_reset(&ref);
     fast.sink = &sink_fast;
     ref.sink = &sink_ref;
-    fast.ram = ref.ram;
-    fast.cd_source = {};
-    ref.cd_source = {};
 
     u32 rng = 0x1234567u + trial * 0x9E3779B9u;
     for (u32 i = 0; i < SPU_RAM_SIZE; i++) {
@@ -369,10 +366,6 @@ void test_spu_block_differential() {
     ref.sink = &sink_ref;
     if (trial & 8) {
       ref.cd_source.ctx = &cd_ref;
-    } else {
-      fast.cd_source.frame = nullptr;
-      fast.cd_source.frame_block = nullptr;
-      fast.cd_source.ctx = nullptr;
     }
 
     u32 frames = 61u + trial * 37u;

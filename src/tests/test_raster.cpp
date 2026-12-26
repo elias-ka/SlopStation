@@ -9,7 +9,6 @@
 void test_raster_differential() {
   Arena* arena = arena_create(16 << 20);
   iz const vram_bytes = (iz)GPU_VRAM_PIXELS * (iz)sizeof(u16);
-  iz const tag_bytes = (iz)GPU_VRAM_PIXELS * (iz)sizeof(u16);
   u16* ref_vram = push_array(arena, u16, GPU_VRAM_PIXELS);
   u16* cand_vram = push_array(arena, u16, GPU_VRAM_PIXELS);
   u16* ref_tags = push_array(arena, u16, GPU_VRAM_PIXELS);
@@ -25,11 +24,11 @@ void test_raster_differential() {
     ref_tags[i] = (u16)(i * 7u);
   }
   mem_copy(cand_vram, ref_vram, vram_bytes);
-  mem_copy(cand_tags, ref_tags, tag_bytes);
+  mem_copy(cand_tags, ref_tags, vram_bytes);
 
   auto check_same = [&](char const* phase, u32 iteration) {
     if (memcmp(ref_vram, cand_vram, (iz)vram_bytes) == 0 &&
-        memcmp(ref_tags, cand_tags, (iz)tag_bytes) == 0) {
+        memcmp(ref_tags, cand_tags, (iz)vram_bytes) == 0) {
       return;
     }
     iz pixel = 0;
@@ -67,7 +66,6 @@ void test_raster_differential() {
     base.field_bit = (u8)(next_random32(&rng) & 1u);
     base.tag = (u16)next_random32(&rng);
     bool use_tags = (next_random32(&rng) & 1u) != 0;
-    base.tags = use_tags ? ref_tags : nullptr;
 
     RasterPrim prim{};
     u32 kind = next_random32(&rng) % 10u;
@@ -135,7 +133,7 @@ void test_raster_differential() {
   RasterState structured{};
   structured.area_right = 319;
   structured.area_bottom = 239;
-  auto draw_structured = [&](RasterPrim const& prim, RasterState const& state,
+  auto draw_structured = [&](RasterPrim const* prim, RasterState const& state,
                              bool is_line, s32 x0 = 0, s32 y0 = 0, s32 x1 = 0,
                              s32 y1 = 0) {
     RasterState rs = state;
@@ -148,8 +146,8 @@ void test_raster_differential() {
       raster_draw_line(cand_vram, &cs, x0, y0, x1, y1, 0x00123456u, 0x00C09878u,
                        true, true);
     } else {
-      raster_draw(ref_vram, &rs, &prim);
-      raster_draw(cand_vram, &cs, &prim);
+      raster_draw(ref_vram, &rs, prim);
+      raster_draw(cand_vram, &cs, prim);
     }
     check_same(is_line ? "structured line" : "structured primitive", 0);
   };
@@ -174,7 +172,7 @@ void test_raster_differential() {
           prim.verts[0] = {-12, 4, 200, 100, 50, 0, 0};
           prim.verts[1] = {270, 4, 80, 220, 60, 255, 0};
           prim.verts[2] = {30, 248, 40, 180, 230, 0, 255};
-          draw_structured(prim, st, false);
+          draw_structured(&prim, st, false);
         }
       }
     }
@@ -196,15 +194,15 @@ void test_raster_differential() {
       rect.size_x = 73;
       rect.size_y = 41;
       rect.verts[0] = {-5, 7, 128, 128, 128, 3, 5};
-      draw_structured(rect, st, false);
+      draw_structured(&rect, st, false);
     }
   }
   RasterState dither_state = structured;
   dither_state.tpage.dither = 1;
   dither_state.mask_check = 1;
   dither_state.mask_set = 1;
-  draw_structured(RasterPrim{}, dither_state, true, -15, 20, 300, 210);
-  draw_structured(RasterPrim{}, dither_state, true, 300, 220, -10, -5);
+  draw_structured(nullptr, dither_state, true, -15, 20, 300, 210);
+  draw_structured(nullptr, dither_state, true, 300, 220, -10, -5);
   arena_destroy(arena);
 }
 

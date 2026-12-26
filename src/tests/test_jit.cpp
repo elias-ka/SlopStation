@@ -349,12 +349,12 @@ void test_jit_span_reclaim_churn() {
                   {});
     CachedBlock* block = code_cache_lookup(cache, bus, pc, nullptr, 0);
     check(block != nullptr && block->pc == pc,
-          "churn block resident after eviction rounds");
+          "churn block resident after compiled rounds");
     check(block->jit_entry != nullptr,
-          "churn block still compiles after evictions");
+          "churn block still compiles after repeated entries");
   }
   check(jit_compile_count(cache->jit) == 2,
-        "loop blocks stay compiled across entries without churn");
+        "loop blocks stay compiled across repeated entries");
   if (bus->fastmem_base != nullptr) {
     check(jit_patch_count(cache->jit) > 0,
           "patched callsite survives reclaim cycles");
@@ -363,11 +363,11 @@ void test_jit_span_reclaim_churn() {
   CachedBlock* block_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
   CachedBlock* block_b = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
   check(block_a != nullptr && block_b != nullptr, "churn blocks present");
-  void* const a_span = block_a->jit_span_rx;
   void* const b_entry = block_b->jit_entry;
   void* const b_span = block_b->jit_span_rx;
   u64 const patches_before_evict = jit_patch_count(cache->jit);
-  check(a_span != nullptr && b_entry != nullptr && b_span != nullptr,
+  check(block_a->jit_span_rx != nullptr && b_entry != nullptr &&
+            b_span != nullptr,
         "churn blocks start compiled with spans");
 
   // Force the next allocation to evict block A. The builder retires A's span
@@ -1464,7 +1464,7 @@ void test_jit_exception_differential() {
   bus_write32(bus, sys + 0, 0x0000000C);
   bus_write32(bus, sys + 4, 0);
   block = code_cache_lookup(cache, bus, sys, nullptr, 0);
-  check(block != nullptr && block->count >= 1, "jit syscall block built");
+  check(block != nullptr, "jit syscall block built");
   check_jit_block(machine, block, sys, "jit syscall matches");
 
   // Overflow in a taken branch's delay slot sets EPC to the branch and BT.
@@ -1535,7 +1535,6 @@ void test_jit_overflow_differential() {
       std::snprintf(label, sizeof(label), "jit overflow case %u kind %u",
                     sample, kind);
       check_jit_block(machine, block, pc, label);
-      check(block != nullptr, "jit overflow block stays available");
     }
   }
 

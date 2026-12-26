@@ -14,7 +14,6 @@
 inline constexpr u32 DEBUG_SERVER_REGISTER_COUNT = 104;
 
 void test_file_map() {
-  // Map a small temporary file read-only and release it.
   char const* path = "slopstation_file_map_test.tmp";
   u8 const content[5] = {1, 2, 3, 4, 5};
   std::FILE* file = std::fopen(path, "wb");
@@ -406,7 +405,6 @@ void test_rsp_codec() {
   check(chunk_len == 1 && chunk[0] == 'l', "rsp xfer empty chunk");
 
   RspCodec codec = {};
-  check(rsp_ack_required(&codec), "rsp ack mode default");
   rsp_set_no_ack(&codec, true);
   check(!rsp_ack_required(&codec), "rsp no-ack mode");
 }

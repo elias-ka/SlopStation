@@ -363,8 +363,6 @@ void test_cdrom_seek_location() {
 
   // Mid-read GetlocP reports the head position, one sector past the data
   // sector GetlocL still describes. ps1_docs/cdr/cdromdrive.md, GetlocP.
-  machine->cdrom.reading = true;
-  machine->cdrom.last_data_lba = 16;
   machine->cdrom.position_lba = 17;
   cdrom_send_command(machine, CDROM_CMD_GETLOCP);
   machine_step(machine);

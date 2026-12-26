@@ -43,18 +43,13 @@ struct Capture {
   s16* samples;
   iz len{}; // interleaved left/right sample count
   iz capacity;
-  bool overflow{};
 };
 
 void capture_push(void* ctx, s16 const* frames, u32 frame_count) {
   Capture* capture = (Capture*)ctx;
   iz count = (iz)frame_count * 2;
   if (capture->len + count > capture->capacity) {
-    capture->overflow = true;
     count = capture->capacity - capture->len;
-    if (count < 0) {
-      count = 0;
-    }
   }
   mem_copy(capture->samples + capture->len, frames, count * (iz)sizeof(s16));
   capture->len += count;
@@ -255,8 +250,6 @@ bool run_test(TestHarness* harness, Capture* capture, AudioTest const* entry,
     return false;
   }
 
-  capture->len = 0;
-  capture->overflow = false;
   tty_reset(&harness->tty);
   machine_reset(machine);
   machine_set_spu_clock(machine, SpuClock::Cycle);

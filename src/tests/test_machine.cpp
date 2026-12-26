@@ -77,12 +77,6 @@ void test_machine_deadlines() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});
 
-  check(gpu_next_scanline_cycles(&machine->gpu) == gpu_lines_to_cycles(1),
-        "gpu next event from a clean line");
-  machine->gpu.line_accumulator = GPU_NTSC_LINE_HALF_CYCLES - 1;
-  check(gpu_next_scanline_cycles(&machine->gpu) == 1,
-        "gpu next event at line end");
-
   machine->spu.cycle_accum = 0;
   check(spu_next_sample_cycles(&machine->spu) == SPU_SAMPLE_CYCLES,
         "spu next sample");

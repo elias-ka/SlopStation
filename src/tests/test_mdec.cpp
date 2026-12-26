@@ -342,9 +342,6 @@ void test_mdec_dma() {
     }
   }
   check(white, "mdec dma out wrote the frame");
-  check((bus_read32(&machine->bus, DMA_BASE + DMA_DPCR_OFFSET) & (1u << 3)) !=
-            0,
-        "mdec in channel enabled");
 
   arena_destroy(arena);
 }

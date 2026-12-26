@@ -1,6 +1,7 @@
 #include "gpu.h"
 #include "jit_mode.h"
 #include "machine.h"
+#include "parse.h"
 #include "runner.h"
 #include "sideload.h"
 #include "str_format.h"
@@ -92,18 +93,23 @@ static bool gpu_manifest_load(GpuManifest* manifest, Str data) {
 }
 
 static bool parse_region(char const* text, Options* options) {
-  unsigned x = 0;
-  unsigned y = 0;
-  unsigned w = 0;
-  unsigned h = 0;
-  if (std::sscanf(text, "%u,%u,%u,%u", &x, &y, &w, &h) != 4) {
-    return false;
+  Str rest = str_from_cstr(text);
+  u32 values[4] = {};
+  for (u32 i = 0; i < 4; i++) {
+    Cut cut = str_cut(rest, ',');
+    if ((i < 3 && !cut.ok) || (i == 3 && cut.ok)) {
+      return false;
+    }
+    if (!parse_u32(cut.head, &values[i])) {
+      return false;
+    }
+    rest = cut.tail;
   }
   options->region_set = true;
-  options->region_x = x;
-  options->region_y = y;
-  options->region_w = w;
-  options->region_h = h;
+  options->region_x = values[0];
+  options->region_y = values[1];
+  options->region_w = values[2];
+  options->region_h = values[3];
   return true;
 }
 

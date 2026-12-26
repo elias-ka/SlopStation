@@ -572,6 +572,11 @@ static bool app_sync_window_geometry(App* app) {
 }
 
 static void app_persist_window_geometry(App* app) {
+  // Only user-driven move/resize is a setting; --scale and menu size requests
+  // are one-shot commands and must not overwrite saved geometry.
+  if (!frontend_consume_user_geometry_changed(app->frontend)) {
+    return;
+  }
   if (!app_sync_window_geometry(app)) {
     return;
   }
@@ -595,16 +600,20 @@ static bool app_command_present(UiCommand const& command) {
 }
 
 static void app_save_settings(App* app) {
-  app->settings_dirty = false;
   Str error;
   if (!settings_save(app->arena, app->settings_path, app->saved_options,
                      app->recent, &error)) {
+    // Keep dirty so a later attempt (including shutdown) can still succeed;
+    // pace retries with the debounce timestamp to avoid status spam.
+    app->settings_saved_ns = frontend_now_ns();
     if (!app->settings_failed) {
       app->settings_failed = true;
       app_status(app, error);
     }
     return;
   }
+  app->settings_dirty = false;
+  app->settings_failed = false;
   app->settings_saved_ns = frontend_now_ns();
 }
 

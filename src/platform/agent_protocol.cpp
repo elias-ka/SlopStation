@@ -5,25 +5,20 @@
 static bool agent_is_separator(char c) { return c == ' ' || c == '\t'; }
 
 bool agent_parse_address(Str address, char* host, iz host_cap, u16* port) {
-  if (!host || !port || host_cap <= 0) {
-    return false;
-  }
   Str host_part{};
   Str port_part = address;
-  if (address.len > 0) {
-    iz colon = -1;
-    for (iz i = 0; i < address.len; i++) {
-      if (address.data[i] == ':') {
-        if (colon >= 0) {
-          return false; // [ADDR:]PORT allows at most one colon
-        }
-        colon = i;
+  iz colon = -1;
+  for (iz i = 0; i < address.len; i++) {
+    if (address.data[i] == ':') {
+      if (colon >= 0) {
+        return false; // [ADDR:]PORT allows at most one colon
       }
+      colon = i;
     }
-    if (colon >= 0) {
-      host_part = str_take_head(address, colon);
-      port_part = str_cut_head(address, colon + 1);
-    }
+  }
+  if (colon >= 0) {
+    host_part = str_take_head(address, colon);
+    port_part = str_cut_head(address, colon + 1);
   }
   u64 port_value = 0;
   if (address.len > 0) {
@@ -119,16 +114,17 @@ iz agent_help_json(char* out, iz cap) {
   u32 command_count = (u32)countof(AGENT_COMMAND_HELP);
   for (u32 i = 0; i < command_count && at > 0 && (size_t)at < (size_t)cap;
        i++) {
-    at += (iz)std::snprintf(
+    iz written = std::snprintf(
         out + at, (size_t)(cap - at),
         "%s{\"name\":\"%s\",\"usage\":\"%s\",\"example\":\"%s\"}", i ? "," : "",
         AGENT_COMMAND_HELP[i].name, AGENT_COMMAND_HELP[i].usage,
         AGENT_COMMAND_HELP[i].example);
+    if (written <= 0 || (size_t)(at + written) >= (size_t)cap) {
+      return at;
+    }
+    at += written;
   }
-  if (at > 0 && (size_t)at < (size_t)cap) {
-    at += (iz)std::snprintf(out + at, (size_t)(cap - at), "]}");
-  }
-  return at;
+  return at + (iz)std::snprintf(out + at, (size_t)(cap - at), "]}");
 }
 
 iz agent_schema_json(char* out, iz cap) {

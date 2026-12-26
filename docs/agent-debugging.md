@@ -234,6 +234,7 @@ These commands are shorthand for a useful depth over the same schema:
 & $dbg --connect 127.0.0.1:12345 --json dma
 & $dbg --connect 127.0.0.1:12345 --json irq
 & $dbg --connect 127.0.0.1:12345 --json spu
+& $dbg --connect 127.0.0.1:12345 --json cd
 & $dbg --connect 127.0.0.1:12345 --json cdrom
 & $dbg --connect 127.0.0.1:12345 --json mdec
 & $dbg --connect 127.0.0.1:12345 --json sio0

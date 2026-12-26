@@ -3,7 +3,6 @@
 #include "base.h"
 
 struct Machine;
-struct DebugState;
 struct DebugServer;
 
 struct DebugServerConfig {

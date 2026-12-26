@@ -3,7 +3,7 @@
 #include "base.h"
 
 // Agent wire helpers: one request per line, simple quoted tokens, and the
-// versioned JSON envelope. The server and its tests share these helpers.
+// versioned JSON envelope. Shared by the server, the CLI, and tests.
 inline constexpr iz AGENT_REQUEST_LINE_MAX = 1024;
 inline constexpr char AGENT_DEFAULT_HOST[] = "127.0.0.1";
 inline constexpr u16 AGENT_DEFAULT_PORT = 1234;
@@ -26,7 +26,6 @@ iz agent_json_string(char* out, iz cap, char const* value);
 inline constexpr u32 AGENT_INLINE_READ_MAX = 4096;
 inline constexpr u32 AGENT_FILE_READ_MAX = 1u << 20;
 inline constexpr u32 AGENT_DISAS_MAX = 64;
-// Both limits keep the largest response under DEBUG_RESPONSE_TEXT_MAX (16384).
 inline constexpr u32 AGENT_VRAM_RECT_MAX_PIXELS = 2048;
 inline constexpr u32 AGENT_TRACE_RING = 128;
 

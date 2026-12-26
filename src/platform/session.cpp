@@ -68,7 +68,6 @@ static SideloadStep sideload_step(Machine* machine, SideloadState* sideload,
                : SideloadStep::Failed;
   }
   if (*boot_budget <= cycles) {
-    *boot_budget = 0;
     LOG_ERROR(Host, "BIOS did not reach the sideload hook");
     return SideloadStep::Failed;
   }
@@ -102,16 +101,19 @@ static void maybe_dump_tags(Machine* machine, TagDump* dump) {
   }
   dump->done = true;
 
-  Arena* scratch = arena_create(8 << 20);
-  DEFER({ arena_destroy(scratch); });
-  Str tags_path = str_concat(scratch, dump->path, str_from_cstr(".tags"));
-  Str vram_path = str_concat(scratch, dump->path, str_from_cstr(".vram"));
+  CHECK(dump->path.len + 5 < FILE_PATH_CAPACITY);
+  char path[FILE_PATH_CAPACITY];
+  mem_copy(path, dump->path.data, dump->path.len);
 
   iz const bytes = (iz)sizeof(u16) * (iz)GPU_VRAM_PIXELS;
-  bool const tags_written =
-      file_write(tags_path, (u8 const*)machine->gpu.tag_snapshot, bytes);
+  mem_copy(path + dump->path.len, ".tags", 6);
+  bool const tags_written = file_write({path, dump->path.len + 5},
+                                       (u8 const*)machine->gpu.tag_snapshot,
+                                       bytes);
+  mem_copy(path + dump->path.len, ".vram", 6);
   bool const vram_written =
-      file_write(vram_path, (u8 const*)machine->gpu.vram, bytes);
+      file_write({path, dump->path.len + 5}, (u8 const*)machine->gpu.vram,
+                 bytes);
 
   GpuDisplayArea area = gpu_display_area(&machine->gpu);
   LOG_INFO(Host, "trace: field {} tags {} vram {} display {},{} {}x{}",
@@ -165,8 +167,7 @@ static void host_audio_step(HostAudioPacer* pacer, Machine* machine,
   if (!finish_field && now - pacer->last_cycle < HOST_AUDIO_CHUNK_CYCLES) {
     return;
   }
-  u64 const elapsed =
-      now > pacer->field_start_cycle ? now - pacer->field_start_cycle : 0;
+  u64 const elapsed = now - pacer->field_start_cycle;
   u64 target;
   if (finish_field || elapsed >= pacer->field_cycles) {
     target = pacer->wanted;
@@ -192,19 +193,20 @@ static void host_audio_end(HostAudioPacer* pacer, Machine* machine) {
 
 SessionResult session_run(SessionConfig const& config) {
   CHECK(config.machine);
+  CHECK(config.host.should_continue);
   Machine* machine = config.machine;
   DebugServer* debug = config.debug;
   HostFrontend const& host = config.host;
 
   Tty tty{};
-  bool const sideload_started_pending = config.sideload_pending;
+  bool* sideload_pending_out = config.sideload_pending_out;
   SideloadState sideload{config.exe_data, config.sideload_pending};
   u64 boot_budget = SIDELOAD_BOOT_BUDGET;
   TagDump dump{config.tag_dump_path};
   u64 fields = 0;
 
   for (;;) {
-    if (host.should_continue && !host.should_continue(host.ctx)) {
+    if (!host.should_continue(host.ctx)) {
       break;
     }
     HostAudioPacer audio{};
@@ -214,16 +216,15 @@ SessionResult session_run(SessionConfig const& config) {
 
     // A listener with nothing attached costs one non-blocking poll per
     // field. It must never wait: the accept timeout is what turned a
-    // leftover halt into 50 ms per field. The precise path and the
-    // per-instruction hooks only engage while a client is attached, so
-    // `--debug-json` can stay open for a whole session without changing
-    // emulation speed.
+    // leftover halt into 50 ms per field. Precise stepping also engages
+    // when debug_server_requires_control is true (wait mode or an armed
+    // entry breakpoint), even with no client attached.
     if (debug && !debug_server_has_client(debug)) {
       debug_server_poll_idle(debug);
     }
 
     for (;;) {
-      if (host.should_continue && !host.should_continue(host.ctx)) {
+      if (!host.should_continue(host.ctx)) {
         return {true, fields};
       }
       bool attached = debug != nullptr && debug_server_has_client(debug);
@@ -250,9 +251,9 @@ SessionResult session_run(SessionConfig const& config) {
                         config.break_at_entry) == SideloadStep::Failed) {
         return {false, fields};
       }
-      if (sideload_started_pending && !sideload.pending &&
-          config.sideload_pending_out) {
-        *config.sideload_pending_out = false;
+      if (sideload_pending_out && !sideload.pending) {
+        *sideload_pending_out = false;
+        sideload_pending_out = nullptr;
       }
       if (!use_precise) {
         ack_watch(machine, &sideload);
@@ -271,7 +272,7 @@ SessionResult session_run(SessionConfig const& config) {
     if (host.after_field) {
       host.after_field(host.ctx);
     }
-    if (host.pace && host.now_ns) {
+    if (host.pace) {
       host.pace(host.ctx, frame_start + gpu_field_duration_ns(&machine->gpu));
     }
   }

@@ -2,13 +2,6 @@
 
 #include "bus.h"
 
-static bool bios_file_size_matches(Str path) {
-  u64 size = 0;
-  return os_file_size(path, &size) && size == (u64)BUS_BIOS_SIZE;
-}
-
-
-
 static void bios_sort_by_name(BiosFileList* list) {
   for (u32 i = 1; i < list->count; i++) {
     BiosFile key = list->entries[i];
@@ -22,11 +15,10 @@ static void bios_sort_by_name(BiosFileList* list) {
 }
 
 void bios_find_in_directory(Arena* arena, Str directory, BiosFileList* out) {
-  if (!out) {
-    return;
-  }
+  CHECK(arena);
+  CHECK(out);
   *out = {};
-  if (!arena || directory.len <= 0) {
+  if (directory.len <= 0) {
     return;
   }
 
@@ -39,33 +31,35 @@ void bios_find_in_directory(Arena* arena, Str directory, BiosFileList* out) {
   u32 matches = 0;
   {
     ScratchGuard scratch(arena);
+    Arena* scratch_arena = scratch.scratch.arena;
+    Str* paths = push_array(scratch_arena, Str, name_count);
     for (u32 i = 0; i < name_count; i++) {
-      if (bios_file_size_matches(str_join(arena, directory, names[i]))) {
-        names[matches++] = names[i];
+      paths[i] = str_join(scratch_arena, directory, names[i]);
+      u64 size = 0;
+      if (os_file_size(paths[i], &size) && size == (u64)BUS_BIOS_SIZE) {
+        names[matches] = names[i];
+        paths[matches] = paths[i];
+        matches++;
       }
     }
-  }
-  if (matches == 0) {
-    return;
-  }
+    if (matches == 0) {
+      return;
+    }
 
-  BiosFile* entries = push_array(arena, BiosFile, matches);
-  for (u32 i = 0; i < matches; i++) {
-    entries[i] = {names[i], str_join(arena, directory, names[i])};
+    BiosFile* entries = push_array(arena, BiosFile, matches);
+    for (u32 i = 0; i < matches; i++) {
+      entries[i] = {names[i], str_clone(arena, paths[i])};
+    }
+    out->entries = entries;
+    out->count = matches;
   }
-  out->entries = entries;
-  out->count = matches;
   bios_sort_by_name(out);
 }
 
 void bios_find_beside_executable(Arena* arena, BiosFileList* out) {
-  if (!out) {
-    return;
-  }
+  CHECK(arena);
+  CHECK(out);
   *out = {};
-  if (!arena) {
-    return;
-  }
   Str directory;
   if (!os_executable_dir(arena, &directory)) {
     return;

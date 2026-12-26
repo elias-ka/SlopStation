@@ -23,28 +23,6 @@ static bool launch_fail(Launch* launch, std::string_view message) {
   return false;
 }
 
-static bool read_file_or_fail(Arena* persistent, Str path, Str* data,
-                              char const* kind, Launch* launch) {
-  if (!file_read(persistent, path, data)) {
-    return launch_fail(launch,
-                       std::format("could not read {}: {}", kind, path));
-  }
-  return true;
-}
-
-static bool load_bios(Arena* persistent, Str path, Str* bios_data,
-                      Launch* launch) {
-  if (!read_file_or_fail(persistent, path, bios_data, "BIOS", launch)) {
-    return false;
-  }
-  if (bios_data->len != (iz)BUS_BIOS_SIZE) {
-    return launch_fail(launch,
-                       std::format("invalid BIOS size: expected {}, got {}",
-                                   (iz)BUS_BIOS_SIZE, bios_data->len));
-  }
-  return true;
-}
-
 // Returns the BIOS image to run: the original, or a patched copy when fast
 // boot applies. Sets `*patched` when a copy was made.
 static u8 const* apply_fast_boot_patch(Arena* persistent,
@@ -91,16 +69,23 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   Arena* persistent = launch->persistent;
 
   Str bios_data;
-  if (options.bios.len > 0 &&
-      !load_bios(persistent, options.bios, &bios_data, launch)) {
-    return false;
+  if (options.bios.len > 0) {
+    if (!file_read(persistent, options.bios, &bios_data)) {
+      return launch_fail(
+          launch, std::format("could not read BIOS: {}", options.bios));
+    }
+    if (bios_data.len != (iz)BUS_BIOS_SIZE) {
+      return launch_fail(launch,
+                         std::format("invalid BIOS size: expected {}, got {}",
+                                     (iz)BUS_BIOS_SIZE, bios_data.len));
+    }
   }
 
   // Read the host EXE first: its header marker can name the console region.
   Str exe_data;
-  if (options.exe.len > 0 &&
-      !read_file_or_fail(persistent, options.exe, &exe_data, "EXE", launch)) {
-    return false;
+  if (options.exe.len > 0 && !file_read(persistent, options.exe, &exe_data)) {
+    return launch_fail(launch,
+                       std::format("could not read EXE: {}", options.exe));
   }
 
   // The BIOS names the console's region; it supplies the disc default so a
@@ -138,11 +123,10 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
   bool fast_boot_patched = false;
   u8 const* machine_bios = apply_fast_boot_patch(
       persistent, options, launch->disc.present, bios_data, &fast_boot_patched);
-  iz machine_bios_len = bios_data.len;
 
   MachineConfig config{
       .bios = machine_bios,
-      .bios_len = machine_bios_len,
+      .bios_len = bios_data.len,
       .pad_input = host.pad_input,
       .pad_input_ctx = host.pad_input_ctx,
       .pad_output = host.pad_output,
@@ -260,9 +244,7 @@ bool launch_prepare(Options const& options, LaunchHost const& host,
 }
 
 void launch_finish(Launch* launch) {
-  if (!launch) {
-    return;
-  }
+  CHECK(launch);
   if (launch->machine) {
     launch->machine->trace_dev = nullptr;
     if (launch->machine->gpu.trace_file) {

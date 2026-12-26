@@ -7,8 +7,7 @@
 struct HostFrontend {
   void* ctx = nullptr;
 
-  // Returns false when the host wants the session to stop. Null runs until
-  // the host is interrupted.
+  // Returns false when the host wants the session to stop.
   bool (*should_continue)(void* ctx) = nullptr;
 
   // True when the scheduled run should stop at a field boundary so the host

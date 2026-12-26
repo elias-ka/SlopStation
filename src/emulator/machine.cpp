@@ -32,7 +32,6 @@ enum : u32 {
   MACHINE_DELAY_SIZE_END_OFFSET = 0x20,
   MACHINE_BIOS_ROM_CYCLES_SLOW = 33,
   MACHINE_BIOS_ROM_CYCLES_FAST = 27,
-  MACHINE_IO_SIZE = 0x1000,
   MACHINE_DELAY_SIZE_READ_MASK = 0xBFu,
   MACHINE_MAX_CHUNK_CYCLES = 0x7FFFFFFFu,
   MACHINE_MAX_DEVICE_DELTA = 0xFFFFFFFFu,
@@ -197,7 +196,7 @@ static void machine_update_cpu_line(Machine* machine, u32 line_before) {
 
 static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
   Machine* machine = (Machine*)ctx;
-  u32 const p = offset & (MACHINE_IO_SIZE - 1u);
+  u32 const p = offset;
   if (machine_io_overlaps(p, CDROM_IO_OFFSET, CDROM_SIZE)) {
     u32 value = 0;
     if (machine->cdrom.disc.present) {
@@ -257,7 +256,7 @@ static u32 machine_io_read(void* ctx, u32 offset, u32 width) {
 
 static void machine_io_write(void* ctx, u32 offset, u32 value, u32 width) {
   Machine* machine = (Machine*)ctx;
-  u32 const p = offset & (MACHINE_IO_SIZE - 1u);
+  u32 const p = offset;
   if (machine_io_overlaps(p, CDROM_IO_OFFSET, CDROM_SIZE)) {
     machine_trace_access(machine, "cd", p - CDROM_IO_OFFSET, true, value);
     if (machine->cdrom.disc.present) {

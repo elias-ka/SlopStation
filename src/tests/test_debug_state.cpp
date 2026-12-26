@@ -567,6 +567,7 @@ void test_debug_state_integration() {
           "integration field path");
     check(view.data != nullptr && view.size == check_item.size,
           "integration field size");
+    check(view.size <= sizeof(u64), "integration field fits in u64");
     u64 value = 0;
     std::memcpy(&value, view.data, view.size);
     check(value == check_item.expected, "integration field value");

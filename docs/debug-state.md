@@ -88,7 +88,7 @@ Every field is categorized as `guest`, `emulator`, `host`, or `excluded`.
 - `guest`: emulated device state that a game can observe.
 - `emulator`: cycle counters, scheduler cursors, code-cache internals, and
   other implementation state. A guest-only view omits these.
-- `host`: presentation/debug options such as the bilinear filter.
+- `host`: host debugging options such as the CD-ROM trace setting.
 - `excluded`: host pointers, function pointers, `FILE*`, arena pointers, strings
   and file mappings. The field is listed with a reason but its mirror bytes are
   zero.
@@ -102,16 +102,15 @@ manifest.
 Raw values are always available. Status-heavy fields also carry a decoder id:
 
 - GPUSTAT: DMA direction, DMA/VRAM ready, display enable, IRQ.
-- Timer mode: GATF/GATM sync, reset/IRQ sources, repeat, level, external clock,
-  and prescaler.
+- Timer mode: GATF/GATM sync, reset/IRQ sources, repeat, LEVL pulse/toggle,
+  external clock, and prescaler.
 - DMA CHCR/DPCR/DICR: direction, step, sync mode, start/trigger, channel enables
   and flags.
 - SPU control/status/ADSR: transfer mode, IRQ/reverb/noise, envelope fields.
-- CD-ROM status/cause/mode, plus the decoded command name, pickup and spacing
+- CD-ROM cause/mode, plus the decoded command name, pickup and spacing
   deadlines, and the drive-cause queue.
 - SIO0 control, pad state and output (buttons, analog axes, mode, lock, and
-  motor values), memory-card flag, plus the sticky controller request and the
-  receive latch.
+  motor values), and memory-card flag.
 
 ```cpp
 debug_state_decode(view.decoder, raw_value, visitor, ctx);
@@ -160,8 +159,9 @@ python tools/gen_debug_state.py
 python tools/gen_debug_state.py --check
 ```
 
-`--check` regenerates into a temporary file and fails when the committed table
-is stale. A CMake developer target is available when Python and `clang++` are
+`--check` regenerates the table in memory (using a temporary shim directory)
+and fails when the committed table is stale. A CMake developer target is
+available when Python and `clang++` are
 on `PATH`:
 
 ```text

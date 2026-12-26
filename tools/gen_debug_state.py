@@ -155,7 +155,6 @@ CATEGORY_FIELDS = {
     ("Gpu", "prim_ordinal"): "Emulator",
     ("Gpu", "field_index"): "Emulator",
     ("Gpu", "trace_field"): "Emulator",
-    ("Gpu", "filter_bilinear"): "Host",
     ("Cdrom", "trace"): "Host",
     ("Spu", "stage"): "Emulator",
     ("Spu", "stage_frames"): "Emulator",

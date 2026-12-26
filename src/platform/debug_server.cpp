@@ -1470,9 +1470,19 @@ static void agent_error(DebugServer* server, char const* code,
 
 static void agent_send_text(DebugServer* server, TextBuffer* text) {
   if (text->truncated) {
-    agent_error(server, "response_too_large",
-                "response exceeded the 16384-byte limit",
-                "reduce depth, count, or --limit");
+    char message[96];
+    std::snprintf(message, sizeof(message),
+                  "response exceeded the %d-byte limit",
+                  (int)DEBUG_RESPONSE_TEXT_MAX - 1);
+    char const* hint = "reduce depth, count, or --limit";
+    if (server->agent_command &&
+        strcmp(server->agent_command, "vram") == 0) {
+      hint = "request a smaller vram rect";
+    } else if (server->agent_command &&
+               strcmp(server->agent_command, "trace") == 0) {
+      hint = "reduce --limit or narrow --region";
+    }
+    agent_error(server, "response_too_large", message, hint);
     return;
   }
   agent_send(server, {text->data, text->len});
@@ -2514,14 +2524,21 @@ static void agent_vram_hash(DebugServer* server) {
 }
 
 static void agent_vram_rect(DebugServer* server, char** tokens) {
-  u32 x = parse_u32_auto(tokens[2]);
-  u32 y = parse_u32_auto(tokens[3]);
-  u32 w = parse_u32_auto(tokens[4]);
-  u32 h = parse_u32_auto(tokens[5]);
+  u32 x = 0;
+  u32 y = 0;
+  u32 w = 0;
+  u32 h = 0;
+  if (!parse_u32_auto(tokens[2], &x) || !parse_u32_auto(tokens[3], &y) ||
+      !parse_u32_auto(tokens[4], &w) || !parse_u32_auto(tokens[5], &h)) {
+    agent_error(server, "bad_request", "invalid rectangle coordinates", "");
+    return;
+  }
   if (w == 0 || h == 0 ||
       (u64)w * (u64)h > (u64)AGENT_VRAM_RECT_MAX_PIXELS) {
-    agent_error(server, "rect_too_large", "rectangle is limited to 4096 pixels",
-                "");
+    char message[96];
+    std::snprintf(message, sizeof(message), "rectangle is limited to %u pixels",
+                  AGENT_VRAM_RECT_MAX_PIXELS);
+    agent_error(server, "rect_too_large", message, "");
     return;
   }
   TextBuffer text = {server->text, (iz)sizeof(server->text), 0};
@@ -2655,6 +2672,7 @@ static void agent_handle_line(DebugServer* server, char* line) {
     return;
   }
   char const* command = tokens[0];
+  server->agent_command = command;
   for (u32 i = 0; i < countof(AGENT_COMMAND_HELP); i++) {
     if (strcmp(command, AGENT_COMMAND_HELP[i].name) == 0) {
       AGENT_COMMAND_HANDLERS[i](server, command, tokens, count);

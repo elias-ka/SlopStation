@@ -290,7 +290,8 @@ branch targets are printed in their readable forms; unknown encodings print as
 ```
 
 `vram hash` is FNV-1a over the 1 MiB little-endian VRAM. `vram rect` is bounded
-to 4096 pixels and returns decimal 16-bit pixels. `vram dump` writes exactly
+to 2048 pixels so the response fits the 16 KiB limit, and returns decimal 16-bit
+pixels. `vram dump` writes exactly
 1,048,576 bytes. `screenshot` writes the current display area as a PNG using the
 emulator's scanout conversion and reports its dimensions.
 
@@ -306,7 +307,7 @@ For a quick visual check, enable display and draw a pixel:
 
 ## Trace
 
-Both traces are bounded rings of 256 entries.
+Both traces are bounded rings of 128 entries.
 
 ```powershell
 & $dbg --connect 127.0.0.1:12345 --json trace last-pcs 64
@@ -321,7 +322,7 @@ returned `count`, and whether older entries were dropped. Device entries carry
 the accessing `pc`, `cycle`, `region`, register `offset`, `write` flag, and
 `value`. Regions are `cd`, `sio`, `sio1`, `timer`, `irq`, `spu`, `mdec`, `dma`,
 `io`,
-and `gpu`. `--limit N` caps the returned entries at `N` (maximum 256), which
+and `gpu`. `--limit N` caps the returned entries at `N` (maximum 128), which
 keeps a filtered trace inside the 16 KiB response limit.
 
 ## Cookbook
@@ -408,8 +409,8 @@ PLAYSTATION CONTROLLER".
 | Inline read | 4096 bytes |
 | File read per request | 1,048,576 bytes |
 | Disassembly | 64 instructions |
-| VRAM rectangle | 4096 pixels |
-| Trace ring | 256 entries |
+| VRAM rectangle | 2048 pixels |
+| Trace ring | 128 entries |
 | Named snapshots | 4 |
 | Agent clients | 1 |
 

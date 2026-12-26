@@ -697,11 +697,6 @@ bool bus_fetch_is_cacheable(Bus const* bus, u32 addr) {
          page_in_region(page, bus->bios, BUS_BIOS_SIZE);
 }
 
-u8* bus_fastmem_base(Bus const* bus) {
-  DCHECK(bus);
-  return bus->fastmem_base;
-}
-
 static bool is_valid_access_width(u32 width) {
   return width == 1 || width == 2 || width == 4;
 }
@@ -722,37 +717,6 @@ bool bus_can_fastmem(Bus const* bus, u32 addr, u32 width, bool write) {
   // guards or read-only views, so containment with the requested access is the
   // whole predicate. ps1_docs/system/memorymap.md
   return guest_window_contains(bus->window, addr, width, write);
-}
-
-u32 bus_read_checked(Bus* bus, u32 addr, u32 width) {
-  switch (width) {
-  case 1:
-    return bus_read8(bus, addr);
-  case 2:
-    return bus_read16(bus, addr);
-  case 4:
-    return bus_read32(bus, addr);
-  default:
-    bus->fault = true;
-    return 0;
-  }
-}
-
-void bus_write_checked(Bus* bus, u32 addr, u32 value, u32 width) {
-  switch (width) {
-  case 1:
-    bus_write8(bus, addr, value);
-    break;
-  case 2:
-    bus_write16(bus, addr, value);
-    break;
-  case 4:
-    bus_write32(bus, addr, value);
-    break;
-  default:
-    bus->fault = true;
-    break;
-  }
 }
 
 void bus_write8(Bus* bus, u32 addr, u32 value) {

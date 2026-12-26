@@ -162,17 +162,11 @@ bool bus_fetch_is_low_ram(Bus const* bus, u32 addr);
 // also the JIT eligibility predicate.
 bool bus_fetch_is_cacheable(Bus const* bus, u32 addr);
 
-// Guest-window accessors. `bus_can_fastmem` is true only when the window maps
-// the exact bytes and the checked path would not need a fault or device side
-// effect. RAM accepts reads and writes; BIOS accepts reads only; scratch, I/O,
-// KSEG2, the KUSEG hole, and misaligned accesses stay checked.
-u8* bus_fastmem_base(Bus const* bus);
+// True when the window maps the exact bytes and the checked bus path would not
+// need a fault or device side effect. RAM accepts reads and writes; BIOS
+// accepts reads only; scratch, I/O, KSEG2, the KUSEG hole, and misaligned
+// accesses stay checked.
 bool bus_can_fastmem(Bus const* bus, u32 addr, u32 width, bool write);
-
-// Checked access for the JIT's slow stubs. These never touch the window and
-// keep the existing LUT, region, and bus->fault behavior.
-u32 bus_read_checked(Bus* bus, u32 addr, u32 width);
-void bus_write_checked(Bus* bus, u32 addr, u32 value, u32 width);
 
 // Low-RAM write tracking for hosts with a protectable guest window. Protect
 // returns true when the protected path is active (or protection is

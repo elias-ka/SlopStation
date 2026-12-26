@@ -713,15 +713,13 @@ void test_bus_fastmem_surface() {
       .fastmem = false,
   };
   Machine* fallback = machine_create(arena, off_config);
-  check(bus_fastmem_base(&fallback->bus) == nullptr,
-        "fallback has no fastmem base");
+  check(fallback->bus.fastmem_base == nullptr, "fallback has no fastmem base");
   check(!bus_can_fastmem(&fallback->bus, 0x00100000u, 4, false),
         "fallback rejects fastmem reads");
 
   Machine* machine = machine_create(arena, MachineConfig{});
   Bus* bus = &machine->bus;
   if (bus->fastmem_base != nullptr) {
-    check(bus_fastmem_base(bus) == bus->fastmem_base, "fastmem base accessor");
     check(bus_can_fastmem(bus, 0x00100000u, 4, false),
           "fastmem KUSEG RAM read");
     check(bus_can_fastmem(bus, 0x80100000u, 2, true),
@@ -752,20 +750,15 @@ void test_bus_fastmem_surface() {
     check(!bus_can_fastmem(bus, BUS_RAM_MIRROR_SIZE, 4, false),
           "fastmem rejects past mirror");
 
-    bus_write_checked(bus, 0x00100000u, 0xA1B2C3D4u, 4);
-    check(bus_read_checked(bus, 0x00100000u, 4) == 0xA1B2C3D4u,
-          "checked RAM round trip");
+    bus_write32(bus, 0x00100000u, 0xA1B2C3D4u);
+    check(bus_read32(bus, 0x00100000u) == 0xA1B2C3D4u, "checked RAM round trip");
     check(*(u32*)(bus->fastmem_base + 0x00100000u) == 0xA1B2C3D4u,
           "checked writes reach the window");
 
     u32 host_value = 0x55667788u;
     mem_copy(bus->fastmem_base + 0x00100004u, &host_value, sizeof(host_value));
-    check(bus_read_checked(bus, 0xA0100004u, 4) == 0x55667788u,
+    check(bus_read32(bus, 0xA0100004u) == 0x55667788u,
           "window writes reach the checked path");
-
-    bus->fault = false;
-    (void)bus_read_checked(bus, 0x00100000u, 3);
-    check(bus->fault, "checked access rejects width 3");
   }
 
   arena_destroy(arena);

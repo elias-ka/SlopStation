@@ -123,20 +123,26 @@ void test_log() {
   while (rest.len > 0) {
     Cut cut = str_cut(rest, '\n');
     rest = cut.tail;
-    Str line = cut.head;
-    if (line.len == 0) {
+    Str record_line = cut.head;
+    while (record_line.len > 0 &&
+           (record_line[record_line.len - 1] == '\r' ||
+            record_line[record_line.len - 1] == '\n')) {
+      record_line = str_take_head(record_line, record_line.len - 1);
+    }
+    if (record_line.len == 0) {
       continue;
     }
     lines++;
-    check(str_starts_with(line, str_from_cstr("[machine] <info> test_base.cpp:")),
+    check(str_starts_with(record_line,
+                          str_from_cstr("[machine] <info> test_base.cpp:")),
           "concurrent line has the record header");
-    iz a_tag = str_find(line, str_from_cstr("thread a "));
-    iz b_tag = str_find(line, str_from_cstr("thread b "));
+    iz a_tag = str_find(record_line, str_from_cstr("thread a "));
+    iz b_tag = str_find(record_line, str_from_cstr("thread b "));
     check((a_tag >= 0) != (b_tag >= 0),
           "concurrent line names exactly one writer");
     iz tag = a_tag >= 0 ? a_tag : b_tag;
     u32 writer = a_tag >= 0 ? 0 : 1;
-    Str body{line.data + tag, line.len - tag};
+    Str body{record_line.data + tag, record_line.len - tag};
     check(body.len > 9 + 4 && str_ends_with(body, str_from_cstr("=end")),
           "concurrent line ends with one complete record");
     u32 id = 0;

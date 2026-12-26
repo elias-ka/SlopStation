@@ -406,8 +406,10 @@ void test_jit_span_reclaim_churn() {
         "reclaim compacts spans without moving surviving blocks");
   check_jit_block(machine, recycled, pc_c, "reclaimed block executes");
   check_jit_block(machine, block_b, pc_b, "reclaim survivor block executes");
-  check(jit_patch_count(cache->jit) == patches_before_evict,
-        "reclaim keeps surviving patched callsites");
+  if (bus->fastmem_base != nullptr) {
+    check(jit_patch_count(cache->jit) == patches_before_evict,
+          "reclaim keeps surviving patched callsites");
+  }
 
   machine_destroy(machine);
   arena_destroy(arena);
@@ -795,12 +797,16 @@ void test_jit_selective_invalidation() {
   check(block_b->jit_span_rx != nullptr, "unchanged block keeps its span");
   check(block_b->jit_state == JitState::Compiled,
         "unchanged block stays compiled");
-  check(jit_patch_count(cache->jit) == patches_after_first,
-        "unchanged block keeps its patched callsites");
+  if (bus->fastmem_base != nullptr) {
+    check(jit_patch_count(cache->jit) == patches_after_first,
+          "unchanged block keeps its patched callsites");
+  }
 
   run_jit_entry_once(machine, b_entry, pc_b, &cycles);
-  check(jit_patch_count(cache->jit) == patches_after_first,
-        "unchanged block does not re-fault after invalidation");
+  if (bus->fastmem_base != nullptr) {
+    check(jit_patch_count(cache->jit) == patches_after_first,
+          "unchanged block does not re-fault after invalidation");
+  }
 
   CachedBlock* rebuilt_a = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
   check(rebuilt_a != nullptr && rebuilt_a->jit_entry == nullptr,

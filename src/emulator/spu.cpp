@@ -302,7 +302,6 @@ static SLOP_FORCEINLINE void voice_env_step(Spu* spu, SpuVoice* voice,
     }
     break;
   case SpuEnvPhase::Sustain:
-  case SpuEnvPhase::Off:
   default:
     break;
   }
@@ -760,9 +759,10 @@ static SLOP_FORCEINLINE s16 voice_output(Spu* spu, SpuVoice* voice, u32 step) {
 
 // Advances one voice by one 44.1 kHz frame and returns its envelope-scaled
 // sample.
-static SLOP_FORCEINLINE s16 voice_finish_tick(Spu* spu, SpuVoice* voice,
-                                              u32 index, bool noise, bool sweep,
-                                              bool pmon, s16 noise_sample) {
+static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
+                                       bool noise, bool sweep, bool pmon,
+                                       s16 noise_sample) {
+  voice_env_tick(spu, voice, index);
   if (!voice->playing) {
     return 0;
   }
@@ -785,13 +785,6 @@ static SLOP_FORCEINLINE s16 voice_finish_tick(Spu* spu, SpuVoice* voice,
     step = (u32)scaled & 0xFFFFu;
   }
   return voice_output(spu, voice, step);
-}
-
-static SLOP_FORCEINLINE s16 voice_tick(Spu* spu, SpuVoice* voice, u32 index,
-                                       bool noise, bool sweep, bool pmon,
-                                       s16 noise_sample) {
-  voice_env_tick(spu, voice, index);
-  return voice_finish_tick(spu, voice, index, noise, sweep, pmon, noise_sample);
 }
 
 // Fast path when no voice uses pitch modulation, noise, or volume sweep.
@@ -890,13 +883,11 @@ static SLOP_FORCEINLINE void spu_mix_voice(SpuVoice* voice, s64* mix_left,
                                            s64* mix_right, s16 sample) {
   voice->out = sample;
   s32 left = ((s32)sample * (s32)voice->volume_left) >> SPU_VOLUME_SHIFT;
-  if (voice->volume_right == voice->volume_left) {
-    *mix_left += left;
-    *mix_right += left;
-  } else {
-    *mix_left += left;
-    *mix_right += ((s32)sample * (s32)voice->volume_right) >> SPU_VOLUME_SHIFT;
-  }
+  *mix_left += left;
+  *mix_right += voice->volume_right == voice->volume_left
+                    ? left
+                    : ((s32)sample * (s32)voice->volume_right) >>
+                          SPU_VOLUME_SHIFT;
 }
 
 static void spu_sample_tick(Spu* spu) {

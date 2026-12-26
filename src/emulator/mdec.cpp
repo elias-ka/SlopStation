@@ -16,7 +16,16 @@ constexpr u16 MDEC_PADDING_HALFWORD = 0xFE00;
 constexpr u32 MDEC_PARAM_SHIFT = 10;
 constexpr u32 MDEC_PARAM_VALUE_MASK = 0x3FFu;
 constexpr u32 MDEC_PARAM_RUN_MASK = 0x3Fu;
-constexpr u32 MDEC_COMMAND_SHIFT = 29;
+
+// MDEC0 command word. ps1_docs/cpu/mdec/macroblockdecodermdec.md, MDEC0.
+union MdecCommandBits {
+  u32 value;
+  BitField<0, 16, u32> word_count;
+  BitField<25, 1, u32> bit15;
+  BitField<26, 1, u32> signed_output;
+  BitField<27, 2, u32> depth;
+  BitField<29, 3, u32> command;
+};
 constexpr u32 MDEC_CONTROL_ENABLE_MASK = 0x60000000u;
 constexpr u32 MDEC_CONTROL_RESET = 0x80000000u;
 
@@ -122,12 +131,9 @@ s32 clamp_s32(s32 value, s32 low, s32 high) {
   return value < low ? low : (value > high ? high : value);
 }
 
-s32 round_s32(f32 value) {
-  return (s32)(value >= 0.0f ? value + 0.5f : value - 0.5f);
-}
-
 s32 round_color_channel(f32 value) {
-  return clamp_s32(round_s32(value), MDEC_COLOR_CHANNEL_MIN,
+  f32 rounded = value >= 0.0f ? value + 0.5f : value - 0.5f;
+  return clamp_s32((s32)rounded, MDEC_COLOR_CHANNEL_MIN,
                    MDEC_COLOR_CHANNEL_MAX);
 }
 
@@ -424,9 +430,6 @@ MdecDrain mdec_drain_macroblock(Mdec* mdec) {
   }
   compose_macroblock(mdec, pixels);
   mdec->decode_cursor = (u32)cursor;
-  if (mdec->output_bytes + MDEC_MACROBLOCK_MIN_BYTES > MDEC_OUTPUT_BYTES) {
-    return MdecDrain::Finished;
-  }
   return MdecDrain::Progress;
 }
 
@@ -466,10 +469,6 @@ void load_scale_table(Mdec* mdec) {
   mdec->scale_standard = standard;
 }
 
-MdecCommand mdec_command(Mdec const* mdec) {
-  return (MdecCommand)(mdec->command >> MDEC_COMMAND_SHIFT);
-}
-
 void mdec_start_input(Mdec* mdec, u32 words) {
   mdec->remaining = words;
   mdec->input_words = 0;
@@ -477,7 +476,9 @@ void mdec_start_input(Mdec* mdec, u32 words) {
 }
 
 void finish_command(Mdec* mdec) {
-  MdecCommand command = mdec_command(mdec);
+  MdecCommandBits cmd;
+  cmd.value = mdec->command;
+  MdecCommand command = (MdecCommand)cmd.command.value();
   if (command == MdecCommand::Decode) {
     if (mdec->depth < 2 || mdec->input_words == 0) {
       // Monochrome output is not decoded; an empty parameter stream has
@@ -571,16 +572,6 @@ u32 mdec_read(Mdec* mdec, u32 offset) {
   return value;
 }
 
-// MDEC0 command word. ps1_docs/cpu/mdec/macroblockdecodermdec.md, MDEC0.
-union MdecCommandBits {
-  u32 value;
-  BitField<0, 16, u32> word_count;
-  BitField<25, 1, u32> bit15;
-  BitField<26, 1, u32> signed_output;
-  BitField<27, 2, u32> depth;
-  BitField<29, 3, u32> command;
-};
-
 void mdec_write(Mdec* mdec, u32 offset, u32 value) {
   DCHECK(mdec);
   if ((offset & 4u) != 0) {
@@ -605,10 +596,8 @@ void mdec_write(Mdec* mdec, u32 offset, u32 value) {
       return;
     }
     iz index = mdec->input_words;
-    if (index < (iz)MDEC_INPUT_WORDS) {
-      mdec->input[index] = value;
-      mdec->input_words = index + 1;
-    }
+    mdec->input[index] = value;
+    mdec->input_words = index + 1;
     mdec->remaining--;
     if (mdec->remaining == 0) {
       finish_command(mdec);

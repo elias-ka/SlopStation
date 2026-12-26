@@ -58,7 +58,6 @@ inline constexpr SpuNibbleTable SPU_NIBBLE{};
 enum : u32 {
   SPU_BASE = 0x1F801C00,
   SPU_SIZE = 0x400,
-  SPU_IO_OFFSET = SPU_BASE - 0x1F801000,
   SPU_REG_COUNT = SPU_SIZE / 2,
   SPU_RAM_SIZE = 512 * 1024,
   SPU_RAM_MASK = SPU_RAM_SIZE - 1,
@@ -74,8 +73,6 @@ enum : u32 {
   SPU_VOICE_REG_SIZE = 0x10,
   SPU_OFFSET_MVOLL = 0x180,
   SPU_OFFSET_MVOLR = 0x182,
-  SPU_OFFSET_EVOLL = 0x184,
-  SPU_OFFSET_EVOLR = 0x186,
   SPU_OFFSET_KON0 = 0x188,
   SPU_OFFSET_KON1 = 0x18A,
   SPU_OFFSET_KOF0 = 0x18C,
@@ -84,11 +81,8 @@ enum : u32 {
   SPU_OFFSET_PMON1 = 0x192,
   SPU_OFFSET_NON0 = 0x194,
   SPU_OFFSET_NON1 = 0x196,
-  SPU_OFFSET_EON0 = 0x198,
-  SPU_OFFSET_EON1 = 0x19A,
   SPU_OFFSET_ENDX0 = 0x19C,
   SPU_OFFSET_ENDX1 = 0x19E,
-  SPU_OFFSET_ESA = 0x1A2,
   SPU_OFFSET_IRQA = 0x1A4,
   SPU_OFFSET_TSA = 0x1A6,
   SPU_OFFSET_FIFO = 0x1A8,
@@ -97,12 +91,7 @@ enum : u32 {
   SPU_OFFSET_SPUSTAT = 0x1AE,
   SPU_OFFSET_AVOLL = 0x1B0,
   SPU_OFFSET_AVOLR = 0x1B2,
-  SPU_OFFSET_BVOLL = 0x1B4,
-  SPU_OFFSET_BVOLR = 0x1B6,
-  SPU_OFFSET_MVOLXL = 0x1B8,
-  SPU_OFFSET_MVOLXR = 0x1BA,
   SPU_OFFSET_VOLXL = 0x200,
-  SPU_OFFSET_VOLXR = 0x202,
 };
 
 // Voice register sub-offsets, in halfwords from the voice base.
@@ -119,8 +108,7 @@ enum : u32 {
 
 // ps1_docs/spu/soundprocessingunitspu.md, ATTR (SPUCNT).
 enum : u32 {
-  // Transfer-mode bits 4-5, mirrored into SPUSTAT; the register fields
-  // themselves live in the Spu.control view above.
+  // Transfer-mode bits 4-5, mirrored into SPUSTAT.
   SPU_CNT_MODE_SHIFT = 4,
   SPU_CNT_MODE_MASK = 3u << SPU_CNT_MODE_SHIFT,
 };
@@ -169,7 +157,7 @@ struct SpuSweep {
 };
 
 struct SpuVoice {
-  // Register images, kept so a read returns what software wrote.
+  // Voice register images used by playback.
   u16 pitch_reg;
   u16 start_address; // SSA, in 8-byte units
   // ADSR1/ADSR2 segment fields. ps1_docs/spu/soundprocessingunitspu.md
@@ -191,7 +179,7 @@ struct SpuVoice {
     BitField<15, 1, u16> adsr2_sustain_exp;
   };
 
-  // Sweep volumes. 1F801C00h bit 15 selects sweep mode.
+  // Sweep volumes; VOLL/VOLR bit 15 selects sweep mode for this voice.
   s16 volume_left;
   s16 volume_right;
   SpuSweep sweep_left;
@@ -271,12 +259,7 @@ struct Spu {
   union {
     u16 control;
     BitField<0, 1, u16> control_i2sa_input;
-    BitField<1, 1, u16> control_i2sb_input;
-    BitField<2, 1, u16> control_i2sa_reverb;
-    BitField<3, 1, u16> control_i2sb_reverb;
-    BitField<4, 2, u16> control_mode;
     BitField<6, 1, u16> control_irq_enable;
-    BitField<7, 1, u16> control_reverb_enable;
     BitField<8, 2, u16> control_noise_step;
     BitField<10, 4, u16> control_noise_shift;
     BitField<14, 1, u16> control_unmute;

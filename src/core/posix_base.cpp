@@ -54,8 +54,6 @@ bool os_commit_range(void* start, iz len) {
 
 void os_release(void* map, uz cap) { munmap(map, cap); }
 
-static u32 g_guest_window_count;
-
 GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
                                  iz backing_size) {
   CHECK(arena);
@@ -88,11 +86,8 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
   window->backing_size = backing_size;
   // Store fd + 1 so a valid descriptor 0 is not mistaken for the null sentinel.
   window->backing = (void*)(intptr_t)(fd + 1);
-  g_guest_window_count++;
   return window;
 }
-
-u32 guest_window_live_count() { return g_guest_window_count; }
 
 void guest_window_destroy(GuestWindow* window) {
   if (!window) {
@@ -108,7 +103,6 @@ void guest_window_destroy(GuestWindow* window) {
   }
   window->map_count = 0;
   window->view_count = 0;
-  g_guest_window_count--;
 }
 
 bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,

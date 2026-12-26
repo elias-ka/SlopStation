@@ -996,15 +996,24 @@ void test_memory_map() {
   test_memory_map_mode(true);
 }
 void test_machine_lifetime() {
-  u32 before = guest_window_live_count();
   for (u32 i = 0; i < 16; i++) {
     Arena* arena = arena_create(64 << 20);
     Machine* machine = machine_create(arena, MachineConfig{});
-    (void)machine;
+    bool const has_window = machine->bus.window != nullptr;
+    check(has_window == (machine->bus.fastmem_base != nullptr),
+          "machine window and fastmem base agree");
+    if (has_window) {
+      check(bus_can_fastmem(&machine->bus, 0x00100000u, 4, false),
+            "live machine has a fastmem window");
+    }
+    machine_destroy(machine);
+    check(machine->bus.window == nullptr &&
+              machine->bus.fastmem_base == nullptr,
+          "machine destroy releases the guest window");
+    check(!bus_can_fastmem(&machine->bus, 0x00100000u, 4, false),
+          "destroyed machine has no fastmem window");
     arena_destroy(arena);
   }
-  check(guest_window_live_count() == before,
-        "machine lifetime releases guest windows");
 }
 
 void test_guest_window() {

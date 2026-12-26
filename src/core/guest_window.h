@@ -45,9 +45,6 @@ GuestWindow* guest_window_create(Arena* arena, iz reserve_size,
                                  iz backing_size);
 void guest_window_destroy(GuestWindow* window);
 
-// Number of live windows in this process. Used by the machine lifetime test.
-u32 guest_window_live_count();
-
 // Maps `size` bytes of the backing object at `backing_offset` to
 // `base + guest_offset`. Offsets and sizes are page-aligned.
 bool guest_window_map(GuestWindow* window, iz backing_offset, u32 guest_offset,

@@ -103,7 +103,8 @@ static void print_help(char const* program, bool app) {
                "japan (default auto)");
   std::println("  --trace-cd     log CD-ROM commands, responses, and sectors");
   std::println("  --trace-gpu PATH  log GP0 commands and tag written pixels");
-  std::println("  --tag-dump PATH   dump the pixel tags and VRAM of one field");
+  std::println("  --tag-dump PATH   dump the pixel tags and VRAM of one field "
+               "(requires --trace-gpu)");
   std::println("  --trace-dev PATH  log device register accesses and hot PCs "
                "for one field");
   std::println("  --trace-field N   field to dump (default 0)");
@@ -283,6 +284,10 @@ int options_parse(int argc, char** argv, FrontendKind frontend,
       std::println(stderr, "unexpected argument: {}", arg);
       return -1;
     }
+  }
+  if (options->tag_dump.len > 0 && options->trace_gpu.len == 0) {
+    std::println(stderr, "--tag-dump requires --trace-gpu");
+    return -1;
   }
   return 0;
 }

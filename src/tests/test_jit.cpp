@@ -1732,9 +1732,11 @@ void test_jit_chain_differential() {
   u32 stored = bus_read32(bus, 0x00000180);
 
   reset_cpu_for_program(machine, pc);
-  while (machine->cpu.pc != exit_pc) {
+  u32 guard = 0;
+  while (machine->cpu.pc != exit_pc && guard++ < 200000) {
     cpu_step(&machine->cpu, bus);
   }
+  check(machine->cpu.pc == exit_pc, "chained reference reaches the exit pc");
   check_cpu_same(&jit_cpu, &machine->cpu, "chained blocks match single-step");
   check(stored == 100u, "chained loop runs every iteration");
 
@@ -2026,9 +2028,12 @@ void test_jit_helper_chain_differential() {
   u32 stored = bus_read32(bus, 0x00000180);
 
   reset_cpu_for_program(machine, pc);
-  while (machine->cpu.pc != exit_pc) {
+  u32 guard = 0;
+  while (machine->cpu.pc != exit_pc && guard++ < 200000) {
     cpu_step(&machine->cpu, bus);
   }
+  check(machine->cpu.pc == exit_pc,
+        "helper chain reference reaches the exit pc");
   check_cpu_same(&jit_cpu, &machine->cpu,
                  "helper chained blocks match single-step");
   check(stored == 10000u, "helper chained loop runs every iteration");

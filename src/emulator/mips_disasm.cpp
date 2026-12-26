@@ -52,13 +52,9 @@ static void fmt_imm(char* out, iz cap, char const* op, u32 a, u32 b, u32 imm) {
   fmt(out, cap, "%s %s, %s, 0x%X", op, reg_name(a), reg_name(b), imm);
 }
 
-static void fmt_offset(char* out, iz cap, char const* op, u32 reg, s32 offset,
-                       u32 base) {
-  fmt(out, cap, "%s %s, %d(%s)", op, reg_name(reg), offset, reg_name(base));
-}
-
 static void fmt_offset_word(char* out, iz cap, char const* op, u32 word) {
-  fmt_offset(out, cap, op, rt(word), imm_se_signed(word), rs(word));
+  fmt(out, cap, "%s %s, %d(%s)", op, reg_name(rt(word)),
+      imm_se_signed(word), reg_name(rs(word)));
 }
 
 static void fmt_branch(char* out, iz cap, char const* op, u32 a, u32 b,
@@ -70,13 +66,9 @@ static void fmt_target(char* out, iz cap, char const* op, u32 address) {
   fmt(out, cap, "%s 0x%08X", op, address);
 }
 
-static void fmt_li(char* out, iz cap, u32 reg, s32 imm) {
-  fmt(out, cap, "li %s, %d", reg_name(reg), imm);
-}
-
 static void fmt_addi_like(char* out, iz cap, char const* op, u32 word) {
   if (rs(word) == 0) {
-    fmt_li(out, cap, rt(word), imm_se_signed(word));
+    fmt(out, cap, "li %s, %d", reg_name(rt(word)), imm_se_signed(word));
   } else {
     fmt_imm(out, cap, op, rt(word), rs(word), imm_se(word));
   }

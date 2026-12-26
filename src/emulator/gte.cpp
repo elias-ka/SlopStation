@@ -160,10 +160,6 @@ static inline s32 clamp_ir0_flag(u32* flag, s32 value) {
   return value;
 }
 
-static inline s32 clamp_ir0(Gte* gte, s32 value) {
-  return clamp_ir0_flag(&gte->flag, value);
-}
-
 static inline s32 clamp_sxy_flag(u32* flag, u32 index, s64 value) {
   if (value < GTE_SXY_MIN) {
     *flag |= GTE_FLAG_SXY1 >> (index - 1);
@@ -174,10 +170,6 @@ static inline s32 clamp_sxy_flag(u32* flag, u32 index, s64 value) {
     return (s32)GTE_SXY_MAX;
   }
   return (s32)value;
-}
-
-static inline s32 clamp_sxy(Gte* gte, u32 index, s64 value) {
-  return clamp_sxy_flag(&gte->flag, index, value);
 }
 
 static inline s32 clamp_sz3(Gte* gte, s32 value) {
@@ -235,10 +227,6 @@ static inline u32 gte_divide_impl(u32 h, u32 sz3, u32* flag) {
     return 0x1FFFFu;
   }
   return (u32)result;
-}
-
-static inline u32 gte_divide(Gte* gte, u32 h, u32 sz3) {
-  return gte_divide_impl(h, sz3, &gte->flag);
 }
 
 static inline void gte_sxy_shift(Gte* gte) {
@@ -376,21 +364,21 @@ static void gte_update_sz(Gte* gte, s64 mac3) {
 }
 
 static void gte_project(Gte* gte, bool depth_cue) {
-  u32 div = gte_divide(gte, gte->h & 0xFFFFu, gte->sz[3]);
+  u32 div = gte_divide_impl(gte->h & 0xFFFFu, gte->sz[3], &gte->flag);
   gte_sxy_shift(gte);
-  gte->sxy[2][0] = (s16)clamp_sxy(
-      gte, 1,
+  gte->sxy[2][0] = (s16)clamp_sxy_flag(
+      &gte->flag, 1,
       clamp_mac0(gte, (s64)(s32)gte->ofx + (s64)gte->ir[1] * (s64)(s32)div) >>
           16);
-  gte->sxy[2][1] = (s16)clamp_sxy(
-      gte, 2,
+  gte->sxy[2][1] = (s16)clamp_sxy_flag(
+      &gte->flag, 2,
       clamp_mac0(gte, (s64)(s32)gte->ofy + (s64)gte->ir[2] * (s64)(s32)div) >>
           16);
 
   if (depth_cue) {
     s64 mac0 = clamp_mac0(gte, (s64)gte->dqb + (s64)gte->dqa * (s64)(s32)div);
     gte->mac[0] = (s32)mac0;
-    gte->ir[0] = (s16)clamp_ir0(gte, (s32)(mac0 >> 12));
+    gte->ir[0] = (s16)clamp_ir0_flag(&gte->flag, (s32)(mac0 >> 12));
   }
 }
 
@@ -1009,11 +997,13 @@ static constexpr GteRegAccess GTE_CONTROL_REGS[32] = {
 };
 
 GteRegAccess const* gte_data_access(u32 reg) {
-  return reg < 32u ? &GTE_DATA_REGS[reg] : nullptr;
+  DCHECK(reg < 32u);
+  return &GTE_DATA_REGS[reg];
 }
 
 GteRegAccess const* gte_control_access(u32 reg) {
-  return reg >= 32u && reg < 64u ? &GTE_CONTROL_REGS[reg - 32u] : nullptr;
+  DCHECK(reg >= 32u && reg < 64u);
+  return &GTE_CONTROL_REGS[reg - 32u];
 }
 
 static u32 gte_read_stored(Gte const* gte, GteRegAccess const* access) {
@@ -1040,9 +1030,6 @@ static void gte_write_stored(Gte* gte, GteRegAccess const* access, u32 value) {
 
 u32 gte_read_data(Gte* gte, u32 reg) {
   GteRegAccess const* access = gte_data_access(reg);
-  if (access == nullptr) {
-    return 0;
-  }
   if (access->read == GteRegRead::Irgb) {
     return irgb_value(gte);
   }
@@ -1051,9 +1038,6 @@ u32 gte_read_data(Gte* gte, u32 reg) {
 
 void gte_write_data(Gte* gte, u32 reg, u32 value) {
   GteRegAccess const* access = gte_data_access(reg);
-  if (access == nullptr) {
-    return;
-  }
   switch (access->write) {
   case GteRegWrite::None:
     break;
@@ -1098,9 +1082,6 @@ void gte_write_data(Gte* gte, u32 reg, u32 value) {
 
 u32 gte_read_control(Gte* gte, u32 reg) {
   GteRegAccess const* access = gte_control_access(reg);
-  if (access == nullptr) {
-    return 0;
-  }
   if (access->read == GteRegRead::Flag) {
     u32 flag = gte->flag & GTE_FLAG_WRITABLE_MASK;
     if ((gte->flag & GTE_FLAG_ERROR_SOURCES_MASK) != 0) {
@@ -1113,9 +1094,6 @@ u32 gte_read_control(Gte* gte, u32 reg) {
 
 void gte_write_control(Gte* gte, u32 reg, u32 value) {
   GteRegAccess const* access = gte_control_access(reg);
-  if (access == nullptr) {
-    return;
-  }
   if (access->write == GteRegWrite::Flag) {
     gte->flag = value & GTE_FLAG_WRITABLE_MASK;
     return;

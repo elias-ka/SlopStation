@@ -78,13 +78,8 @@ struct Gte {
   // ps1_docs/cpu/gte/geometrytransformationenginegte.md, GTE Saturation.
   union {
     u32 flag;
-    BitField<12, 1, u32> flag_ir0_overflow;
-    BitField<15, 1, u32> flag_mac0_underflow;
-    BitField<16, 1, u32> flag_mac0_overflow;
-    BitField<17, 1, u32> flag_divide_overflow;
     BitField<18, 1, u32> flag_sz3_overflow;
     BitField<22, 1, u32> flag_ir3_overflow;
-    BitField<31, 1, u32> flag_error;
   };
 
   // Command fields latched from the COP2 command word.
@@ -133,6 +128,7 @@ struct GteRegAccess {
 };
 
 // `reg` is 0..31 for data registers and 32..63 for control registers.
+// Callers must supply an in-range index.
 GteRegAccess const* gte_data_access(u32 reg);
 GteRegAccess const* gte_control_access(u32 reg);
 

@@ -664,17 +664,31 @@ Machine* machine_create(Arena* persistent, MachineConfig const& config) {
       port->card.data = card_data + (iz)(card_slot++) * MEMORY_CARD_SIZE;
       port->card.flag = 0x08;
       bool loaded = false;
+      bool read_failed = false;
       if (config.card_path[i].len > 0) {
         iz mark = arena_pos(persistent);
         Str contents{};
-        if (file_read(persistent, config.card_path[i], &contents) &&
-            contents.len >= (iz)MEMORY_CARD_SIZE) {
+        // An existing but unreadable or short image must not be replaced with a
+        // blank format and written back over the host file on shutdown.
+        if (!file_exists(config.card_path[i])) {
+          // No image yet: format a blank card in memory below.
+        } else if (file_read(persistent, config.card_path[i], &contents) &&
+                   contents.len >= (iz)MEMORY_CARD_SIZE) {
           mem_copy(port->card.data, contents.data, MEMORY_CARD_SIZE);
           loaded = true;
+        } else {
+          read_failed = true;
         }
         arena_pop_to(persistent, mark);
       }
-      if (!loaded) {
+      if (read_failed) {
+        LOG_WARNING(Card,
+                    "could not read memory card image: {} (leaving host file "
+                    "untouched)",
+                    config.card_path[i]);
+        mem_zero(port->card.data, MEMORY_CARD_SIZE);
+        machine->card_path[i] = {};
+      } else if (!loaded) {
         memory_card_format(port->card.data);
       }
     } else {

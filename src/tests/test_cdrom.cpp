@@ -563,6 +563,7 @@ void test_cdrom_drive_state() {
   cdrom_send_command(machine, CDROM_CMD_RESET);
   machine_step(machine);
   check(machine->cdrom.cause == CDROM_CAUSE_ACK, "reset acknowledges");
+  check(!machine->cdrom.motor_on, "reset clears the motor");
 
   arena_destroy(arena);
 }
@@ -800,6 +801,16 @@ void test_cdrom_command_edges() {
   check(q[0] == 0x10 && q[1] == 0x02 && q[2] == 0x01, "getq adr and point");
   check(q[7] == 0x00 && q[8] == 0x04 && q[9] == 0x00, "getq lead-in msf");
   check(q[10] == 0, "getq peak");
+  cdrom_clear_cause(machine);
+  machine_step(machine);
+
+  // GetQ validates that the requested point is a BCD track number.
+  cdrom_send_param(machine, 0x01); // ADR=1
+  cdrom_send_param(machine, 0x0A); // non-BCD point
+  cdrom_send_command(machine, CDROM_CMD_GETQ);
+  machine_step(machine);
+  check(machine->cdrom.cause == CDROM_CAUSE_ERROR, "getq non-bcd point errors");
+  check(cdrom_result(machine) == 0x10, "getq non-bcd error byte 10h");
   cdrom_clear_cause(machine);
   machine_step(machine);
 

@@ -103,6 +103,7 @@ add_library(slopstation_core STATIC
     "emulator/memory_card.h"
     "emulator/memory_card.cpp"
     "emulator/mips_constants.h"
+    "emulator/mode_option.h"
     "emulator/mips_disasm.h"
     "emulator/mips_disasm.cpp"
     "emulator/pad.h"

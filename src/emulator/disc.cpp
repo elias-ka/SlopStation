@@ -165,6 +165,25 @@ static bool parse_cue_time(Str text, u32* out) {
   return true;
 }
 
+// Cumulative CUE LBA/gap additions are u32; reject wraps instead of loading a
+// plausible but wrong track layout.
+static bool cue_add_lba(u32 a, u32 b, u32 c, u32* out) {
+  u64 const sum = (u64)a + (u64)b + (u64)c;
+  if (sum > 0xFFFFFFFFu) {
+    return false;
+  }
+  *out = (u32)sum;
+  return true;
+}
+
+static bool cue_u64_to_u32(u64 value, u32* out) {
+  if (value > 0xFFFFFFFFu) {
+    return false;
+  }
+  *out = (u32)value;
+  return true;
+}
+
 static bool path_separator(char c) { return c == '/' || c == '\\'; }
 
 static Str path_directory(Str path) {
@@ -323,9 +342,13 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
         if (!file_has_track || file_sector_size == 0) {
           return disc_parse_fail(disc, error, "cue: file without a track");
         }
-        file_sectors =
-            (u32)(disc->files[file_index].map.size / file_sector_size);
-        file_base_lba += file_sectors + pregap_lba;
+        if (!cue_u64_to_u32(
+                disc->files[file_index].map.size / file_sector_size,
+                &file_sectors) ||
+            !cue_add_lba(file_base_lba, file_sectors, pregap_lba,
+                         &file_base_lba)) {
+          return disc_parse_fail(disc, error, "cue: LBA overflow");
+        }
         pregap_lba = 0;
       }
 
@@ -410,31 +433,38 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
                                "cue: INDEX beyond the end of its file");
       }
 
-      u32 lba = file_base_lba + pregap_lba + cue_lba;
+      u32 lba = 0;
+      if (!cue_add_lba(file_base_lba, pregap_lba, cue_lba, &lba)) {
+        return disc_parse_fail(disc, error, "cue: LBA overflow");
+      }
       if (number == CUE_INDEX_PREGAP) {
         track->index0_lba = lba;
       } else if (number == CUE_INDEX_TRACK_START) {
+        u32 file_offset = 0;
+        if (!cue_u64_to_u32(offset, &file_offset)) {
+          return disc_parse_fail(disc, error, "cue: file offset too large");
+        }
         track->start_lba = lba;
-        track->file_offset = (u32)offset;
+        track->file_offset = file_offset;
         if (track->index0_lba == DISC_LBA_UNSET) {
           track->index0_lba = lba;
         }
       }
-    } else if (str_equal_fold(keyword, "PREGAP")) {
+    } else if (str_equal_fold(keyword, "PREGAP") ||
+               str_equal_fold(keyword, "POSTGAP")) {
+      if (!have_file || !file_has_track) {
+        return disc_parse_fail(disc, error,
+                               "cue: PREGAP/POSTGAP before TRACK");
+      }
+      // A postgap only extends the disc; neither gap carries file data.
       Str time_text = cue_token(&cursor);
       u32 length = 0;
       if (!parse_cue_time(time_text, &length)) {
-        return disc_parse_fail(disc, error, "cue: invalid PREGAP entry");
+        return disc_parse_fail(disc, error, "cue: invalid gap entry");
       }
-      pregap_lba += length;
-    } else if (str_equal_fold(keyword, "POSTGAP")) {
-      // A postgap only extends the disc; it carries no data.
-      Str time_text = cue_token(&cursor);
-      u32 length = 0;
-      if (!parse_cue_time(time_text, &length)) {
-        return disc_parse_fail(disc, error, "cue: invalid POSTGAP entry");
+      if (!cue_add_lba(pregap_lba, length, 0, &pregap_lba)) {
+        return disc_parse_fail(disc, error, "cue: LBA overflow");
       }
-      pregap_lba += length;
     }
   }
 
@@ -446,9 +476,13 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
     return disc_parse_fail(disc, error, "cue: file without a track");
   }
 
-  file_sectors =
-      (u32)(disc->files[disc->file_count - 1].map.size / file_sector_size);
-  disc->lead_out_lba = file_base_lba + file_sectors + pregap_lba;
+  if (!cue_u64_to_u32(
+          disc->files[disc->file_count - 1].map.size / file_sector_size,
+          &file_sectors) ||
+      !cue_add_lba(file_base_lba, file_sectors, pregap_lba,
+                   &disc->lead_out_lba)) {
+    return disc_parse_fail(disc, error, "cue: LBA overflow");
+  }
 
   for (iz i = 0; i < disc->track_count; i++) {
     DiscTrack* track = &disc->tracks[i];
@@ -469,10 +503,16 @@ bool disc_parse_cue(Disc* disc, Str text, Str directory,
     // next track's INDEX 01 lies 150 sectors past the end of this file.
     DiscFile const* file = &disc->files[track->file_index];
     if (file->sector_size != 0 && track->file_offset <= file->map.size) {
-      u32 remaining =
-          (u32)((file->map.size - track->file_offset) / file->sector_size);
-      if (track->start_lba + remaining < end) {
-        end = track->start_lba + remaining;
+      u32 remaining = 0;
+      u32 clamped_end = 0;
+      if (!cue_u64_to_u32(
+              (file->map.size - track->file_offset) / file->sector_size,
+              &remaining) ||
+          !cue_add_lba(track->start_lba, remaining, 0, &clamped_end)) {
+        return disc_parse_fail(disc, error, "cue: LBA overflow");
+      }
+      if (clamped_end < end) {
+        end = clamped_end;
       }
     }
     if (end <= track->start_lba) {

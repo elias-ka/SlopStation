@@ -683,8 +683,13 @@ static void list_struct(DebugState* state, DebugSubsystem subsystem,
     }
     u32 field_offset = base + field->offset;
     DebugFieldView view;
-    fill_view(state, subsystem, field, field_offset, false,
-              {child_path.data, child_path.len}, &view);
+    if (field->kind == DebugFieldKind::Child) {
+      fill_view(state, field->child, field, 0, false,
+                {child_path.data, child_path.len}, &view);
+    } else {
+      fill_view(state, subsystem, field, field_offset, false,
+                {child_path.data, child_path.len}, &view);
+    }
     visitor(ctx, view);
 
     if (depth <= 1) {

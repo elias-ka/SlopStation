@@ -76,8 +76,6 @@ KnownBios const* bios_identify(u8 const* image, iz size) {
 }
 
 KnownBios const* bios_known_table(u32* count) {
-  if (count) {
-    *count = (u32)countof(KNOWN_PS1_BIOS);
-  }
+  *count = (u32)countof(KNOWN_PS1_BIOS);
   return KNOWN_PS1_BIOS;
 }

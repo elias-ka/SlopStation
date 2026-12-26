@@ -109,7 +109,7 @@ static bool machine_io_overlaps(u32 offset, u32 base, u32 size) {
 }
 
 static void machine_write_io_word(Machine* machine, u32 offset, u32 value) {
-  for (u32 i = 0; i < 4 && offset + i < (u32)sizeof(machine->io_regs); i++) {
+  for (u32 i = 0; i < 4; i++) {
     machine->io_regs[offset + i] = (u8)(value >> (i * 8));
   }
 }
@@ -548,12 +548,9 @@ static bool machine_map_guest_window(GuestWindow* window) {
 static void machine_destroy_cb(void* ctx) { machine_destroy((Machine*)ctx); }
 
 void machine_destroy(Machine* machine) {
-  if (!machine) {
-    return;
-  }
   // The JIT registry lives in a process-wide allocator, not this arena;
   // release its spans now so they do not accumulate across machines.
-  if (machine->cache.jit != nullptr && machine->cache.jit->flush != nullptr) {
+  if (machine->cache.jit != nullptr) {
     machine->cache.jit->flush(machine->cache.jit->ctx);
   }
   if (machine->bus.window) {

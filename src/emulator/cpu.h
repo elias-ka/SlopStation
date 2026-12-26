@@ -160,8 +160,8 @@ struct CpuWatch {
 // the table stays below half full and the average probe is one slot.
 enum : u32 { CPU_WATCH_HASH_SLOTS = 64 };
 
-// Builds `slots` from `pc`/`count`. Returns false when the list is longer than
-// the table can hold at a 50% load factor; callers then keep the linear scan.
+// Builds `slots` from `pc`/`count`. Returns false when the list exceeds the
+// table's 50% load factor (machine watch sets are capped below that).
 bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots);
 
 struct CodeCache;

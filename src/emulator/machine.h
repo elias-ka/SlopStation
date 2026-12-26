@@ -27,9 +27,8 @@
 inline constexpr u32 MACHINE_DEVICE_BATCH_CYCLES = 768;
 
 // Addresses the scheduled run must stop before executing so the caller can
-// observe them: the PS-EXE sideload hook and the BIOS TTY call sites. The TTY
-// sites are matched by physical offset in the poller, so both the KSEG0 and
-// KSEG1 aliases are listed.
+// observe them: the PS-EXE sideload hook and the BIOS TTY call sites. TTY
+// sites are matched by physical offset across the KUSEG/KSEG0/KSEG1 aliases.
 enum : u32 {
   MACHINE_WATCH_COUNT = 16,
 };
@@ -211,7 +210,7 @@ void machine_audio_flush(Machine* machine);
 // Scheduled fast path: run the CPU until the next device deadline, an
 // observation PC, or `cycle_limit`. `stop_on_frame` returns at the field
 // boundary so the frontend can present. The precise `machine_step` remains the
-// reference path and must not be interleaved with this one on the same machine.
+// reference path and resyncs device cursors when interleaved with this one.
 u64 machine_run(Machine* machine, u64 cycle_limit, bool stop_on_frame);
 
 bool machine_add_watch_pc(Machine* machine, u32 pc);

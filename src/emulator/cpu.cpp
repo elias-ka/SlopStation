@@ -41,24 +41,11 @@ static inline u32 op_fetch_cycles(CachedOp const* op) {
 // Cached interrupt predicate: nonzero when SR.IEC is set and a masked pending
 // CAUSE bit is set. Keeping the result in the CPU turns an idle block-entry
 // check into one load and a branch.
-static inline u32 irq_pending_bits(u32 sr, u32 cause) {
-  if ((sr & SR_IEC) == 0) {
-    return 0;
-  }
-  return cause & sr & CAUSE_IP_MASK;
-}
-
-static inline u32 irq_pending_from_cpu(Cpu const* cpu) {
-  return irq_pending_bits(cpu->cop0[COP0_SR], cpu->cop0[COP0_CAUSE]);
-}
-
-static inline void refresh_irq_pending(Cpu* cpu) {
-  cpu->irq_pending = irq_pending_from_cpu(cpu);
-}
-
 void cpu_refresh_irq_pending(Cpu* cpu) {
   DCHECK(cpu);
-  refresh_irq_pending(cpu);
+  u32 const sr = cpu->cop0[COP0_SR];
+  cpu->irq_pending =
+      (sr & SR_IEC) != 0 ? cpu->cop0[COP0_CAUSE] & sr & CAUSE_IP_MASK : 0;
 }
 
 static inline u32 watch_hash_slot(u32 pc) {
@@ -67,9 +54,6 @@ static inline u32 watch_hash_slot(u32 pc) {
 
 bool cpu_watch_hash_build(u32 const* pc, iz count, u32* slots) {
   DCHECK(slots);
-  if (count > (iz)(CPU_WATCH_HASH_SLOTS / 2)) {
-    return false;
-  }
   mem_zero(slots, (iz)(CPU_WATCH_HASH_SLOTS * sizeof(u32)));
   for (iz i = 0; i < count; i++) {
     u32 const entry = pc[i] | 1u;
@@ -115,10 +99,6 @@ static inline void set_gpr(Cpu* cpu, u32 index, u32 value) {
   }
 }
 
-static bool exception_has_badvaddr(u32 code) {
-  return code == EXC_ADEL || code == EXC_ADES;
-}
-
 static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   bool const delay = cpu->in_delay_slot;
   u32 const epc = delay ? cpu->current_pc - INST_BYTES : cpu->current_pc;
@@ -149,7 +129,7 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   cpu->cop0[COP0_CAUSE] = cause;
   cpu->cop0[COP0_EPC] = epc;
 
-  if (exception_has_badvaddr(code)) {
+  if (code == EXC_ADEL || code == EXC_ADES) {
     cpu->cop0[COP0_BADVADDR] = badvaddr;
   }
 
@@ -158,7 +138,7 @@ static void take_exception(Cpu* cpu, u32 code, u32 badvaddr, u32 ce = 0) {
   u32 const sr = cpu->cop0[COP0_SR];
   cpu->cop0[COP0_SR] =
       (sr & ~SR_MODE_MASK) | ((sr & SR_MODE_STACK_MASK) << SR_MODE_SHIFT);
-  refresh_irq_pending(cpu);
+  cpu_refresh_irq_pending(cpu);
 
   cpu->pc = CPU_EXCEPTION_VECTOR;
   cpu->next_pc = (u32)CPU_EXCEPTION_VECTOR + INST_BYTES;
@@ -182,7 +162,8 @@ static void check_interrupt(Cpu* cpu, Bus* bus) {
   // masked by SR bits 8-9; the interrupt controller drives IP2 through SR bit
   // 10. ps1_docs/cpu/cpuspecifications.md, cop0r13 and SR bit table.
   u32 const sr = cpu->cop0[COP0_SR];
-  if (irq_pending_bits(sr, cpu->cop0[COP0_CAUSE]) == 0) {
+  if ((sr & SR_IEC) == 0 ||
+      (cpu->cop0[COP0_CAUSE] & sr & CAUSE_IP_MASK) == 0) {
     return;
   }
   // A command in a branch delay slot is excluded: the documented BIOS
@@ -270,9 +251,7 @@ static void icache_write(Cpu* cpu, Bus const* bus, u32 addr, u32 value) {
   cpu->icache_code[icache_code_index(addr)] = value;
 }
 
-// Width and sign are compile-time classes on the interpreter hot path. The
-// cold dispatchers below keep the runtime callers (the JIT helper entries) on
-// the same fixed instantiation set. ps1_docs/cpu/cpuspecifications.md
+// Width and sign are compile-time classes on the interpreter hot path.
 template <u32 Width, bool Sign>
 static bool load_bus(Cpu* cpu, Bus* bus, u32 addr, u32* out) {
   static_assert(Width == 1 || Width == 2 || Width == 4);
@@ -617,7 +596,8 @@ static void sp_sltu(Cpu* cpu, Bus*, InstFields f) {
 
 // Decoded directly rather than through a function-pointer table: the arms are
 // static functions and the compiler can inline them at a call site whose target
-// it knows. `openspec/changes/fast-core/design.md` records the reasoning.
+// it knows. `openspec/changes/archive/2026-11-19-fast-core/design.md` records
+// the reasoning.
 static void op_special(Cpu* cpu, Bus* bus, InstFields f) {
   switch (f.funct) {
   case SPECIAL_SLL:
@@ -889,11 +869,11 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
       u32 const sw_ip_mask = CAUSE_IP0 | CAUSE_IP1;
       cpu->cop0[COP0_CAUSE] =
           (cause & ~sw_ip_mask) | (get_gpr(cpu, f.rt) & sw_ip_mask);
-      refresh_irq_pending(cpu);
+      cpu_refresh_irq_pending(cpu);
     } else if (f.rd != COP0_PRID) {
       cpu->cop0[f.rd] = get_gpr(cpu, f.rt);
       if (f.rd == COP0_SR) {
-        refresh_irq_pending(cpu);
+        cpu_refresh_irq_pending(cpu);
       }
     }
     break;
@@ -911,13 +891,12 @@ static void op_cop0(Cpu* cpu, Bus*, InstFields f) {
       u32 const sr = cpu->cop0[COP0_SR];
       cpu->cop0[COP0_SR] = (sr & ~SR_MODE_STACK_MASK) |
                            ((sr >> SR_MODE_SHIFT) & SR_MODE_STACK_MASK);
-      refresh_irq_pending(cpu);
+      cpu_refresh_irq_pending(cpu);
     } else {
       take_exception(cpu, EXC_RI, 0);
     }
     break;
   default:
-    // The PS1 leaves unimplemented COP0 encodings as no-ops.
     break;
   }
 }
@@ -1327,14 +1306,6 @@ static SLOP_FORCEINLINE bool finish_pending_load(PendingLoad* pending,
   return false;
 }
 
-static SLOP_FORCEINLINE void
-block_complete_pending_load(Cpu* cpu, BlockState* state, CachedOp const* op) {
-  PendingLoad* pending = &state->pending_load;
-  if (finish_pending_load(pending, op)) {
-    state_set_gpr(cpu, state, pending->reg, pending->value);
-  }
-}
-
 static SLOP_FORCEINLINE void block_execute_local(Cpu* cpu, CachedOp const* op,
                                                  BlockState* state, u32 pc) {
   switch ((BlockOp)op->id) {
@@ -1462,13 +1433,6 @@ static SLOP_FORCEINLINE void block_execute_local(Cpu* cpu, CachedOp const* op,
   }
 }
 
-static void complete_cpu_pending_load(Cpu* cpu, CachedOp const* op) {
-  PendingLoad* pending = &cpu->pending_load;
-  if (finish_pending_load(pending, op)) {
-    set_gpr(cpu, pending->reg, pending->value);
-  }
-}
-
 // One op's architectural bookkeeping, shared by the block interpreter and the
 // phase-1 JIT backend. Returns Continue when the op completed, Immediate when
 // the scheduler must service a device boundary, or Exception when an exception
@@ -1485,7 +1449,9 @@ static JitStepResult step_cached_op(Cpu* cpu, Bus* bus,
   PendingLoad const previous = begin_cpu_instruction(cpu);
   execute(cpu, bus, block->words[index]);
   commit_previous_load(cpu, previous);
-  complete_cpu_pending_load(cpu, op);
+  if (finish_pending_load(&cpu->pending_load, op)) {
+    set_gpr(cpu, cpu->pending_load.reg, cpu->pending_load.value);
+  }
   (void)cpu_finish_step(cpu);
   if (cpu->exception_taken) {
     return JitStepResult::Exception;
@@ -1557,9 +1523,6 @@ static bool block_mem_access_shape(BlockOp id, MemAccessShape* shape) {
 // the caller takes the existing full `step_cached_op` path unchanged.
 static SLOP_FORCEINLINE bool
 block_run_fast_mem(Cpu* cpu, Bus* bus, CachedOp const* op, BlockState* state) {
-  if ((op->flags & (BLOCK_OP_LOADS | BLOCK_OP_STORE)) == 0) {
-    return false;
-  }
   if (cpu_in_isolated_mode(cpu)) {
     return false;
   }
@@ -1622,7 +1585,10 @@ block_run_fast_mem(Cpu* cpu, Bus* bus, CachedOp const* op, BlockState* state) {
   }
 
   block_finish_local(cpu, state, previous);
-  block_complete_pending_load(cpu, state, op);
+  if (finish_pending_load(&state->pending_load, op)) {
+    state_set_gpr(cpu, state, state->pending_load.reg,
+                  state->pending_load.value);
+  }
 
   u32 const cycles = op_fetch_cycles(op) + load_data_cycles;
   state->cycles = cycles;
@@ -1753,21 +1719,18 @@ static void cpu_step_timed(Cpu* cpu, Bus* bus, ExecutionStats* stats) {
                start_ticks, start_cycles, cpu, bus, pc);
 }
 
-static bool chain_block_matches(CachedBlock const* block, u32 pc, u32 code_gen,
-                                u32 map_gen, bool trace) {
-  return block != nullptr && block->pc == pc && block->generation == code_gen &&
-         block->map_generation == map_gen && block->count != 0 &&
-         ((block->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
-         (block->flags & BLOCK_FLAG_LOW_RAM) == 0;
-}
-
 static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
                                         u32 code_gen, u32 map_gen, bool trace) {
   if (previous == nullptr) {
     return nullptr;
   }
   CachedBlock* const predicted = previous->chain_block;
-  return chain_block_matches(predicted, pc, code_gen, map_gen, trace)
+  return predicted != nullptr && predicted->pc == pc &&
+                 predicted->generation == code_gen &&
+                 predicted->map_generation == map_gen &&
+                 predicted->count != 0 &&
+                 ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
+                 (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0
              ? predicted
              : nullptr;
 }
@@ -1909,14 +1872,6 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
   return CpuRunStop::Budget;
 }
 
-static ExecutionStats* active_stats(CodeCache* cache) {
-  ExecutionStats* stats = cache->stats;
-  if (stats != nullptr && stats->now_ticks == nullptr) {
-    return nullptr;
-  }
-  return stats;
-}
-
 static void stats_add_scheduler(ExecutionStats* stats, u64 start_ticks) {
   u64 const elapsed = stats->now_ticks() - start_ticks;
   stats->total_ticks += elapsed;
@@ -1945,11 +1900,8 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
     }
     cache->compiled_count = 0;
     cache->jit->flush(cache->jit->ctx);
-    if (cache->jit->clear_slow != nullptr) {
-      cache->jit->clear_slow(cache->jit->ctx);
-    }
+    cache->jit->clear_slow(cache->jit->ctx);
   } else {
-    bool const can_retire = cache->jit->retire != nullptr;
     for (u32 position = 0; position < cache->compiled_count;) {
       CachedBlock* block = &cache->blocks[cache->compiled_blocks[position]];
       bool const words_match =
@@ -1961,7 +1913,7 @@ static void cpu_run_reconcile_cache(Bus* bus, CodeCache* cache) {
         position++;
         continue;
       }
-      if (can_retire && block->jit_span_rx != nullptr) {
+      if (block->jit_span_rx != nullptr) {
         cache->jit->retire(cache->jit->ctx, block->jit_span_rx);
       }
       code_cache_clear_jit_state(block);
@@ -1978,21 +1930,19 @@ void cpu_run_session_begin(Cpu* cpu, Bus* bus, CodeCache* cache,
   DCHECK(bus);
   DCHECK(cache);
 
-  ExecutionStats* const stats = active_stats(cache);
+  ExecutionStats* const stats = cache->stats;
   u64 const start_ticks = stats ? stats->now_ticks() : 0;
 
   cpu_run_reconcile_cache(bus, cache);
   // Safe point for span reclamation: no compiled code is executing on this
   // thread, so retired spans can be released and registries compacted.
-  if (cache->jit != nullptr && cache->jit->reclaim != nullptr) {
+  if (cache->jit != nullptr) {
     cache->jit->reclaim(cache->jit->ctx);
-  }
-  if (cache->jit != nullptr && cache->jit->bind != nullptr) {
     cache->jit->bind(cache->jit->ctx, bus);
   }
   cache->jit_watch_pc = watch.pc;
   cache->jit_watch_count = watch.count;
-  refresh_irq_pending(cpu);
+  cpu_refresh_irq_pending(cpu);
   if (stats != nullptr) {
     stats_add_scheduler(stats, start_ticks);
   }
@@ -2005,10 +1955,9 @@ void cpu_run_session_end(Cpu* cpu, Bus* bus, CodeCache* cache) {
   (void)cpu;
   (void)bus;
 
-  ExecutionStats* const stats = active_stats(cache);
+  ExecutionStats* const stats = cache->stats;
   u64 const start_ticks = stats ? stats->now_ticks() : 0;
-  if (cache->jit != nullptr && cache->jit->bind != nullptr &&
-      cache->jit->unbind != nullptr) {
+  if (cache->jit != nullptr) {
     cache->jit->unbind(cache->jit->ctx);
   }
   if (stats != nullptr) {
@@ -2022,7 +1971,7 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
   DCHECK(bus);
   DCHECK(cache);
 
-  ExecutionStats* const stats = active_stats(cache);
+  ExecutionStats* const stats = cache->stats;
   u64 const stats_start_ticks = stats ? stats->now_ticks() : 0;
   u64 const stats_tiers_before =
       stats ? stats->jit_ticks + stats->block_ticks + stats->precise_ticks : 0;

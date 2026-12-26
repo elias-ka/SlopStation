@@ -33,5 +33,5 @@ inline char const* fastmem_mode_name(FastmemMode mode) {
   case FastmemMode::Auto:
     return "auto";
   }
-  return "auto";
+  NOTREACHED();
 }

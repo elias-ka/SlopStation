@@ -33,5 +33,5 @@ inline char const* jit_mode_name(JitMode mode) {
   case JitMode::Auto:
     return "auto";
   }
-  return "auto";
+  NOTREACHED();
 }

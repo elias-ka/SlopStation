@@ -37,8 +37,7 @@ static_assert((iz)sizeof(SHELL_RETURN_STUB) == FAST_BOOT_STUB_SIZE,
 
 static bool shell_launch_at(u8 const* p) {
   for (iz i = 0; i < SHELL_LAUNCH_PATTERN_SIZE; i++) {
-    if ((p[i] & SHELL_LAUNCH_MASK[i]) !=
-        (SHELL_LAUNCH_PATTERN[i] & SHELL_LAUNCH_MASK[i])) {
+    if ((p[i] & SHELL_LAUNCH_MASK[i]) != SHELL_LAUNCH_PATTERN[i]) {
       return false;
     }
   }
@@ -52,9 +51,7 @@ bool fast_boot_find_shell_routine(u8 const* bios, iz len, iz* offset) {
   iz const last = len - SHELL_LAUNCH_PATTERN_SIZE;
   for (iz i = 0; i <= last; i++) {
     if (shell_launch_at(bios + i)) {
-      if (offset) {
-        *offset = i;
-      }
+      *offset = i;
       return true;
     }
   }

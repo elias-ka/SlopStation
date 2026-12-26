@@ -1339,10 +1339,12 @@ void test_cdrom_xa_burst_consumption() {
     check(xa_consume_frame(burst) == 0, "priming frames are silence");
   }
 
+  s16 burst_frames[2 * XA_TEST_SECTOR_FRAMES];
   u32 mismatches = 0;
   s16 boundary = 0;
   for (u32 i = 0; i < 2 * XA_TEST_SECTOR_FRAMES; i++) {
     s16 frame = xa_consume_frame(burst);
+    burst_frames[i] = frame;
     if (i == XA_TEST_SECTOR_FRAMES) {
       boundary = frame;
     }
@@ -1358,7 +1360,8 @@ void test_cdrom_xa_burst_consumption() {
         "sector boundary lands at frame 2352");
   arena_destroy(arena);
 
-  // Interleaved: the same sectors consumed at delivery pace agree.
+  // Interleaved: the same sectors consumed at delivery pace produce the same
+  // output as the retained burst frames.
   Arena* arena2 = arena_create(64 << 20);
   Machine* paced = xa_queue_machine(arena2, nibbles, 4);
   mismatches = 0;
@@ -1372,7 +1375,9 @@ void test_cdrom_xa_burst_consumption() {
       }
     }
     for (u32 i = 0; i < XA_TEST_SECTOR_FRAMES; i++) {
-      if (xa_consume_frame(paced) != (s16)(nibbles[s] << 12)) {
+      s16 frame = xa_consume_frame(paced);
+      if (frame != (s16)(nibbles[s] << 12) ||
+          frame != burst_frames[s * XA_TEST_SECTOR_FRAMES + i]) {
         mismatches++;
       }
     }

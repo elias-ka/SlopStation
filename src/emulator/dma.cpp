@@ -61,19 +61,6 @@ static void dma_set_pending(Dma* dma, u32 channel, bool pending) {
   }
 }
 
-static bool dma_channel_has_start_bit(u32 channel) {
-  switch (channel) {
-  case DMA_CHANNEL_GPU:
-  case DMA_CHANNEL_CDROM:
-  case DMA_CHANNEL_SPU:
-  case DMA_CHANNEL_MDEC_IN:
-  case DMA_CHANNEL_MDEC_OUT:
-    return true;
-  default:
-    return false;
-  }
-}
-
 static u64 min_u64(u64 a, u64 b) { return a < b ? a : b; }
 
 static u32 dma_advance_address(u32 address, u32 delta) {
@@ -189,7 +176,7 @@ bool dma_write(Dma* dma, u32 offset, u32 value, u32 width) {
         dma_set_pending(dma, channel, start);
       } else {
         ch->chcr = value;
-        if (dma_channel_has_start_bit(channel)) {
+        if (channel <= DMA_CHANNEL_SPU) {
           dma_set_pending(dma, channel, ch->chcr_start != 0);
           if (channel == DMA_CHANNEL_MDEC_OUT && ch->chcr_start == 0) {
             dma->mdec_wait_active = false;
@@ -264,10 +251,9 @@ static void dma_finish_channel(Machine* machine, u32 channel, bool bus_error,
     irq3 = dma_set_bus_error(dma) || irq3;
   }
   if (irq3 && !dma->irq_pending) {
-    // ps1_docs/system/dmachannels.md: a GPU DMA takes about one cycle per
-    // word plus fixed overhead. Keep the DICR flag immediate and defer the
-    // CPU interrupt so it cannot preempt an exception handler's context
-    // restore.
+    // Keep the DICR flag immediate and defer the CPU interrupt so it cannot
+    // preempt an exception handler's context restore.
+    // ps1_docs/system/dmachannels.md
     u32 delay = words + DMA_IRQ_BASE_DELAY;
     if (delay < DMA_IRQ_MIN_DELAY) {
       delay = DMA_IRQ_MIN_DELAY;
@@ -590,8 +576,7 @@ static void dma_run_spu(Machine* machine) {
       break;
     }
 
-    if (mode_ok && (addr & DMA_WORD_ALIGN_MASK) == 0 &&
-        !dma_trace_active(machine)) {
+    if (mode_ok && !dma_trace_active(machine)) {
       u64 run = word_count - i;
       u64 const budget = DMA_SPU_WORD_BUDGET - words;
       run = min_u64(run, budget);
@@ -771,9 +756,7 @@ void dma_tick(Machine* machine, u32 cycles) {
       remaining -= elapsed;
       dma->delay_active = false;
       dma->delay_cycles = 0;
-      if (dma->delay_channel == DMA_CHANNEL_SPU) {
-        machine->spu.transfer_busy = false;
-      }
+      machine->spu.transfer_busy = false;
       dma_finish_channel(machine, dma->delay_channel, dma->delay_bus_error,
                          dma->delay_words);
     } else {

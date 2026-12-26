@@ -59,21 +59,15 @@ static Region* find_region(Bus* bus, u32 paddr) {
 
 // A region that shares a page with a mapped RAM or BIOS page would be served by
 // the fast path instead of its handler. Reject that at registration time.
-static bool overlaps_fast_page(Bus* bus, u32 paddr, u32 size) {
-  u32 first = page_index(paddr);
-  u32 last = page_index(paddr + size - 1);
-  for (u32 i = first; i <= last; i++) {
-    if (bus->read_page[i] || bus->write_page[i]) {
-      return true;
-    }
-  }
-  return false;
-}
-
 static bool region_overlaps_fast_page(Bus* bus, u32 base, u32 size) {
   for (iz i = 0; i < countof(SEGMENT_BASES); i++) {
-    if (overlaps_fast_page(bus, SEGMENT_BASES[i] + base, size)) {
-      return true;
+    u32 const paddr = SEGMENT_BASES[i] + base;
+    u32 const first = page_index(paddr);
+    u32 const last = page_index(paddr + size - 1);
+    for (u32 page = first; page <= last; page++) {
+      if (bus->read_page[page] || bus->write_page[page]) {
+        return true;
+      }
     }
   }
   return false;
@@ -180,10 +174,8 @@ static void bus_low_ram_drop_protection(Bus* bus, bool mark_dirty) {
   bus_low_ram_registry_remove(bus);
 }
 
-static void bus_low_ram_release_internal(Bus* bus) {
-  if (!bus) {
-    return;
-  }
+void bus_low_ram_forget(Bus* bus) {
+  DCHECK(bus);
   if (bus->low_ram_protected) {
     bus_low_ram_drop_protection(bus, false);
     return;
@@ -210,20 +202,15 @@ bool bus_low_ram_protect(Bus* bus) {
   return true;
 }
 
-void bus_low_ram_forget(Bus* bus) { bus_low_ram_release_internal(bus); }
-
 static bool is_ram_segment(u32 segment) {
   // KUSEG, KSEG0, KSEG1. ps1_docs/system/memorymap.md
   return segment == 0u || segment == 4u || segment == 5u;
 }
 
 bool bus_low_ram_handle_fault(u8* fault_address) {
-  if (fault_address == nullptr) {
-    return false;
-  }
   for (u32 i = 0; i < t_low_ram_guard_count; i++) {
     Bus* bus = t_low_ram_guards[i];
-    if (bus == nullptr || !bus->low_ram_protected || bus->low_ram_dirty ||
+    if (!bus->low_ram_protected || bus->low_ram_dirty ||
         bus->window == nullptr || bus->fastmem_base == nullptr) {
       continue;
     }
@@ -250,9 +237,7 @@ bool bus_low_ram_handle_fault(u8* fault_address) {
     bus->low_ram_generation++;
     bus_low_ram_registry_remove(bus);
     (void)bus_apply_low_ram_protection(bus, false);
-    if (bus->cache != nullptr) {
-      code_cache_note_low_ram_write(bus->cache, bus, physical);
-    }
+    code_cache_note_low_ram_write(bus->cache, bus, physical);
     return true;
   }
   return false;
@@ -400,7 +385,7 @@ void bus_init(Bus* bus, Arena* arena, u8* ram, u8* bios, u8* scratch,
 
 void bus_reset(Bus* bus) {
   DCHECK(bus);
-  bus_low_ram_release_internal(bus);
+  bus_low_ram_forget(bus);
   bus->low_ram_generation = 0;
   bus->low_ram_dirty = false;
   bus->fault = false;
@@ -561,20 +546,15 @@ static u32 bus_read(Bus* bus, u32 addr) {
   return bus_read_slow<Width>(bus, addr);
 }
 
-static bool is_fetchable_device_paddr(u32 paddr) {
-  // The PS1 permits instruction fetch from SPU and DMA register space.
+static u32 bus_fetch_slow(Bus* bus, u32 addr) {
+  // The PS1 permits instruction fetch from SPU and DMA register space, but not
+  // from the scratchpad, MDEC, or interrupt control.
+  u32 const paddr = addr & BUS_PHYSICAL_MASK;
   bool const spu = paddr >= BUS_SPU_REGISTER_BASE &&
                    paddr < BUS_SPU_REGISTER_BASE + BUS_SPU_REGISTER_SIZE;
   bool const dma = paddr >= BUS_DMA_REGISTER_BASE &&
                    paddr < BUS_DMA_REGISTER_BASE + BUS_DMA_REGISTER_SIZE;
-  return spu || dma;
-}
-
-static u32 bus_fetch_slow(Bus* bus, u32 addr) {
-  // The PS1 permits instruction fetch from SPU and DMA register space, but not
-  // from the scratchpad, MDEC, or interrupt control.
-  if (addr < BUS_KSEG2_BASE &&
-      is_fetchable_device_paddr(addr & BUS_PHYSICAL_MASK)) {
+  if (addr < BUS_KSEG2_BASE && (spu || dma)) {
     return bus_read_slow<4>(bus, addr);
   }
   bus->fault = true;

@@ -8,8 +8,7 @@
 // trace records one GPU field only (the `--trace-field` window) so the file
 // stays small enough to read by hand. It never changes emulated state.
 //
-// `openspec/changes/investigate-sotn-stall/design.md` records the format and
-// the reasoning; `ps1_docs/system/iomap.md` lists the register windows.
+// `ps1_docs/system/iomap.md` lists the register windows.
 inline constexpr u32 TRACE_DEV_PC_SLOTS = 4096;
 inline constexpr u32 TRACE_DEV_LAST_PCS = 64;
 inline constexpr u32 TRACE_DEV_TOP_PCS = 16;
@@ -34,7 +33,6 @@ struct TraceDev {
   bool finished; // the field-end section is already written
   TraceDevPcEntry pc_table[TRACE_DEV_PC_SLOTS];
   u32 last_pc[TRACE_DEV_LAST_PCS];
-  u32 last_count;
   u32 last_head; // next ring slot to write
 };
 

@@ -48,12 +48,8 @@ void trace_dev_access(TraceDev* trace, u32 field, u64 cycle, u32 pc,
                value);
 }
 
-static u32 pc_hash_slot(u32 pc) {
-  return ((pc >> 2) * PC_HASH_MULTIPLIER) & PC_SLOT_MASK;
-}
-
 static void pc_record(TraceDev* trace, u32 pc) {
-  u32 index = pc_hash_slot(pc);
+  u32 index = ((pc >> 2) * PC_HASH_MULTIPLIER) & PC_SLOT_MASK;
   for (u32 probe = 0; probe < TRACE_DEV_PC_SLOTS; probe++) {
     TraceDevPcEntry* entry = &trace->pc_table[index];
     if (entry->count == 0) {
@@ -79,9 +75,6 @@ void trace_dev_sample(TraceDev* trace, u32 field, u32 pc) {
   pc_record(trace, pc);
   trace->last_pc[trace->last_head] = pc;
   trace->last_head = (trace->last_head + 1) % TRACE_DEV_LAST_PCS;
-  if (trace->last_count < TRACE_DEV_LAST_PCS) {
-    trace->last_count++;
-  }
 }
 
 // Top-PC ordering key: higher count first, then lower address.
@@ -111,10 +104,6 @@ static void top_pc_insert(u32* top_pc, u32* top_count, u32* top_n,
   if (*top_n < TRACE_DEV_TOP_PCS) {
     (*top_n)++;
   }
-}
-
-static u32 last_pc_ring_start(TraceDev const* trace) {
-  return trace->last_count < TRACE_DEV_LAST_PCS ? 0 : trace->last_head;
 }
 
 void trace_dev_field_end(TraceDev* trace) {
@@ -148,9 +137,12 @@ void trace_dev_field_end(TraceDev* trace) {
     std::fprintf(trace->file, "%08X %u\n", top_pc[i], top_count[i]);
   }
 
-  u32 const start = last_pc_ring_start(trace);
-  std::fprintf(trace->file, "# last-pcs %u\n", trace->last_count);
-  for (u32 i = 0; i < trace->last_count; i++) {
+  u32 const last_count = trace->samples < TRACE_DEV_LAST_PCS
+                             ? (u32)trace->samples
+                             : TRACE_DEV_LAST_PCS;
+  u32 const start = last_count < TRACE_DEV_LAST_PCS ? 0 : trace->last_head;
+  std::fprintf(trace->file, "# last-pcs %u\n", last_count);
+  for (u32 i = 0; i < last_count; i++) {
     std::fprintf(trace->file, "%08X\n",
                  trace->last_pc[(start + i) % TRACE_DEV_LAST_PCS]);
   }

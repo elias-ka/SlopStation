@@ -1778,6 +1778,8 @@ static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
 // the same way cpu_step does and returns true when an exception was taken.
 static bool block_entry_interrupt(Cpu* cpu, Bus* bus, u32 current_pc) {
   cpu->current_pc = current_pc;
+  cpu->in_delay_slot = cpu->delay_next;
+  cpu->delay_next = false;
   cpu->cycles = 0;
   cpu->exception_taken = false;
   check_interrupt(cpu, bus);
@@ -1791,10 +1793,11 @@ static bool block_entry_interrupt(Cpu* cpu, Bus* bus, u32 current_pc) {
 
 // True when the next fetch cannot enter a cached block and must take the
 // exact single-step path: a delay slot, non-linear successor, isolated-mode
-// fetch, or non-cacheable address.
+// fetch, or non-cacheable address. `delay_next` describes the upcoming fetch,
+// while `in_delay_slot` describes the instruction just executed.
 static bool fetch_needs_single_step(Cpu const* cpu, Bus const* bus, u32 pc,
-                                    bool in_delay_slot, u32 next_pc) {
-  if (in_delay_slot || next_pc != pc + INST_BYTES) {
+                                    bool delay_next, u32 next_pc) {
+  if (delay_next || next_pc != pc + INST_BYTES) {
     return true;
   }
   if (cpu_in_isolated_mode(cpu)) {
@@ -1844,7 +1847,7 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
     }
     if (block == nullptr) {
       bool const single_step = fetch_needs_single_step(
-          cpu, bus, pc, state_live ? state.in_delay_slot : cpu->in_delay_slot,
+          cpu, bus, pc, state_live ? state.delay_next : cpu->delay_next,
           state_live ? state.next_pc : cpu->next_pc);
       if (!single_step) {
         block = code_cache_lookup(cache, bus, pc, watch.pc, watch.count);
@@ -2058,7 +2061,7 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
 
     CachedBlock* block = nullptr;
     if (cache->enabled &&
-        !fetch_needs_single_step(cpu, bus, cpu->pc, cpu->in_delay_slot,
+        !fetch_needs_single_step(cpu, bus, cpu->pc, cpu->delay_next,
                                  cpu->next_pc)) {
       if (chain_blocks) {
         block = predict_chain_block(previous, cpu->pc, bus->code_generation,

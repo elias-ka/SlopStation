@@ -223,6 +223,7 @@ int main() {
   test_gpu_deadlines();
   test_machine_scheduled_timer_materialize();
   test_wait_loop_fast_forward();
+  test_scheduler_zero_cycle_device_deadlines();
   test_machine_scheduled_timers_differential();
   test_machine_scheduled_gpu_wakes();
   test_machine_scheduled_sio0();

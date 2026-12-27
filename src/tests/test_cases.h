@@ -45,6 +45,7 @@ void test_timer_deadlines();
 void test_gpu_deadlines();
 void test_machine_scheduled_timer_materialize();
 void test_wait_loop_fast_forward();
+void test_scheduler_zero_cycle_device_deadlines();
 void test_machine_scheduled_timers_differential();
 void test_machine_scheduled_gpu_wakes();
 void test_machine_scheduled_sio0();

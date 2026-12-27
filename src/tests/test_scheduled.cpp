@@ -311,6 +311,55 @@ void test_wait_loop_fast_forward() {
   arena_destroy(precise_arena);
 }
 
+void test_scheduler_zero_cycle_device_deadlines() {
+  // A deferred MDEC-out retry can arm with zero remaining cycles. The
+  // scheduler must service that zero-delay deadline instead of spinning at
+  // the same cycle.
+  Arena* dma_arena = arena_create(64 << 20);
+  Machine* dma_machine = machine_create(dma_arena, MachineConfig{});
+  machine_set_spu_clock(dma_machine, SpuClock::Host);
+  setup_nop_loop(dma_machine, 0x00100000);
+  dma_machine->mdec.decoding = true;
+  dma_machine->mdec.decode_cycles = 0;
+  dma_machine->dma.channel[DMA_CHANNEL_MDEC_OUT].chcr = DMA_CHCR_START;
+  dma_machine->dma.channel[DMA_CHANNEL_MDEC_OUT].bcr = 1;
+  dma_machine->dma.mdec_wait_active = true;
+  dma_machine->dma.mdec_wait_cycles = 0;
+  machine_run(dma_machine, 256, false);
+  check(dma_machine->cpu.cycles_total >= 256,
+        "scheduler advances past a zero-cycle DMA deadline");
+  check(dma_machine->dma.mdec_wait_active &&
+            dma_machine->dma.mdec_wait_cycles > 0,
+        "zero-cycle MDEC-out wait re-arms for a later retry");
+  arena_destroy(dma_arena);
+
+  // A macroblock whose budget already elapsed has a zero-cycle MDEC deadline.
+  Arena* mdec_arena = arena_create(64 << 20);
+  Machine* mdec_machine = machine_create(mdec_arena, MachineConfig{});
+  machine_set_spu_clock(mdec_machine, SpuClock::Host);
+  setup_nop_loop(mdec_machine, 0x00100000);
+  mdec_load_tables(mdec_machine);
+  MdecTestStream stream{};
+  for (u32 block = 0; block < 6; block++) {
+    mdec_test_block(&stream, 0, nullptr, nullptr, 0);
+  }
+  u32 const words = (stream.count + 1u) / 2u;
+  bus_write32(&mdec_machine->bus, MDEC_BASE,
+              (1u << 29) | (2u << 27) | (1u << 25) | words);
+  for (u32 i = 0; i < words; i++) {
+    u32 lo = stream.halfwords[i * 2u];
+    u32 hi = (i * 2u + 1u < stream.count) ? stream.halfwords[i * 2u + 1u]
+                                          : 0xFE00u;
+    bus_write32(&mdec_machine->bus, MDEC_BASE, lo | (hi << 16));
+  }
+  check(mdec_machine->mdec.decoding, "MDEC decode is draining before the run");
+  mdec_machine->mdec.decode_cycles = MDEC_MB_CYCLES;
+  machine_run(mdec_machine, 1, false);
+  check(mdec_machine->mdec.output_bytes > 0,
+        "zero-cycle MDEC deadline drains the due macroblock");
+  arena_destroy(mdec_arena);
+}
+
 void test_machine_scheduled_timers_differential() {
   // Budgets are multiples of both the 64-cycle cache block and the 768-cycle
   // precise timer batch, so the precise path has no residual batch to flush.

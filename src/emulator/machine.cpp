@@ -1073,10 +1073,14 @@ static void machine_sync_dma(Machine* machine) {
     return;
   }
   u64 const now = machine->cpu.cycles_total;
-  if (now <= machine->last_cycle[MACHINE_DEVICE_DMA_BIT]) {
+  DCHECK(now >= machine->last_cycle[MACHINE_DEVICE_DMA_BIT]);
+  u64 const elapsed = now - machine->last_cycle[MACHINE_DEVICE_DMA_BIT];
+  // A zero-delay DMA/MDEC event can become due at the current cycle. Service
+  // it even when no time has elapsed (dma_tick(0) makes progress), otherwise
+  // the scheduler would keep selecting the same deadline forever.
+  if (elapsed == 0 && !machine_dma_pending(machine)) {
     return;
   }
-  u64 const elapsed = now - machine->last_cycle[MACHINE_DEVICE_DMA_BIT];
   u32 const delta = elapsed > MACHINE_MAX_DEVICE_DELTA
                         ? MACHINE_MAX_DEVICE_DELTA
                         : (u32)elapsed;
@@ -1092,18 +1096,21 @@ static void machine_sync_mdec(Machine* machine) {
     return;
   }
   u64 const now = machine->cpu.cycles_total;
-  if (now <= machine->last_cycle[MACHINE_DEVICE_MDEC_BIT]) {
+  DCHECK(now >= machine->last_cycle[MACHINE_DEVICE_MDEC_BIT]);
+  u64 const elapsed = now - machine->last_cycle[MACHINE_DEVICE_MDEC_BIT];
+  // A macroblock whose budget already elapsed has a zero-cycle deadline; step
+  // it even with zero elapsed cycles so the due event drains.
+  if (elapsed == 0 && !machine->mdec.decoding) {
     return;
   }
-  u64 const elapsed = now - machine->last_cycle[MACHINE_DEVICE_MDEC_BIT];
   u32 const delta = elapsed > MACHINE_MAX_DEVICE_DELTA
                         ? MACHINE_MAX_DEVICE_DELTA
                         : (u32)elapsed;
   if (machine->mdec.decoding) {
     mdec_step(&machine->mdec, delta);
+    machine_mark_deadlines(machine, MACHINE_DEVICE_MDEC);
   }
   machine->last_cycle[MACHINE_DEVICE_MDEC_BIT] = now;
-  machine_mark_deadlines(machine, MACHINE_DEVICE_MDEC);
 }
 
 static void machine_sync_spu(Machine* machine) {

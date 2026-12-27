@@ -157,8 +157,9 @@ static void usage(char const* program) {
                "each block end");
   std::println("  --trace-cd   log CD-ROM commands and responses");
   std::println("  --tty        print guest BIOS TTY output");
-  std::println(
-      "  --profile    report precise-path per-subsystem wall-time shares");
+  std::println("  --profile    report per-subsystem wall-time shares (precise, "
+               "scheduled, "
+               "JIT, game)");
   std::println("  --stats      report JIT/block/precise/raster wall time and "
                "fetch-region cycles");
   std::println(
@@ -389,7 +390,7 @@ static bool run_precise(Str rom, u64 budget, bool profile, bool stats,
 }
 
 static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
-                          bool fastmem, bool stats, bool validate,
+                          bool fastmem, bool profile, bool stats, bool validate,
                           RunResult* out) {
   Machine* machine = nullptr;
   Arena* arena = nullptr;
@@ -399,6 +400,10 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   DEFER({ arena_destroy(arena); });
   machine->cache.enabled = use_cache;
   machine->scheduler_validate = validate;
+  MachineProfile profile_data{};
+  if (profile) {
+    machine->profile = &profile_data;
+  }
   ExecutionStats stats_data{};
   if (stats) {
     attach_execution_stats(machine, &stats_data);
@@ -424,6 +429,7 @@ static bool run_scheduled(Str rom, u64 budget, bool use_cache, bool use_jit,
   out->cycles = machine->cpu.cycles_total - start_cycles;
   out->seconds = ns_to_seconds(end_ns - start_ns);
   record_jit_counts(&machine->cache, &out->compiles, &out->patches);
+  out->profile = profile_data;
   out->stats = stats_data;
   out->gpu_stats = machine->gpu.gpu_stats;
   return true;
@@ -1879,7 +1885,8 @@ int main(int argc, char** argv) {
   RunResult scheduled{};
   if (run_scheduled_path) {
     if (!run_scheduled(options.rom, options.cycles, true, false, fastmem,
-                       options.stats, options.validate_scheduler, &scheduled)) {
+                       options.profile, options.stats,
+                       options.validate_scheduler, &scheduled)) {
       return 1;
     }
   }
@@ -1887,7 +1894,8 @@ int main(int argc, char** argv) {
   RunResult jit{};
   if (run_jit_path) {
     if (!run_scheduled(options.rom, options.cycles, true, true, fastmem,
-                       options.stats, options.validate_scheduler, &jit)) {
+                       options.profile, options.stats,
+                       options.validate_scheduler, &jit)) {
       return 1;
     }
   }
@@ -1895,7 +1903,8 @@ int main(int argc, char** argv) {
   RunResult nocache{};
   if (run_nocache_path) {
     if (!run_scheduled(options.rom, options.cycles, false, false, fastmem,
-                       options.stats, options.validate_scheduler, &nocache)) {
+                       options.profile, options.stats,
+                       options.validate_scheduler, &nocache)) {
       return 1;
     }
   }
@@ -1916,6 +1925,9 @@ int main(int argc, char** argv) {
   if (run_nocache_path) {
     std::println("nocache:   {:.3f} s  {:.0f} cycles/s", nocache.seconds,
                  rate(nocache));
+    if (options.profile) {
+      print_profile(nocache.profile, nocache.seconds);
+    }
     if (options.stats) {
       print_run_stats(nocache.stats, nocache.gpu_stats);
     }
@@ -1923,6 +1935,9 @@ int main(int argc, char** argv) {
   if (run_scheduled_path) {
     std::println("scheduled: {:.3f} s  {:.0f} cycles/s", scheduled.seconds,
                  rate(scheduled));
+    if (options.profile) {
+      print_profile(scheduled.profile, scheduled.seconds);
+    }
     if (options.stats) {
       print_run_stats(scheduled.stats, scheduled.gpu_stats);
     }
@@ -1931,6 +1946,9 @@ int main(int argc, char** argv) {
     std::println(
         "jit:       {:.3f} s  {:.0f} cycles/s  ({} compiles, {} patches)",
         jit.seconds, rate(jit), jit.compiles, jit.patches);
+    if (options.profile) {
+      print_profile(jit.profile, jit.seconds);
+    }
     if (options.stats) {
       print_run_stats(jit.stats, jit.gpu_stats);
     }

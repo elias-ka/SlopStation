@@ -172,6 +172,9 @@ enum : u8 {
   BLOCK_FLAG_RESIDENT = 1u << 3,  // has a slot in the per-chunk LUT
   BLOCK_FLAG_ENDS_CALL = 1u << 4, // terminal control is Jal/Jalr
   BLOCK_FLAG_ENDS_RETURN = 1u << 5, // terminal control is Jr
+  // Pure self-loop poll candidate: fast-forward eligible when an iteration
+  // leaves architectural state unchanged and its loads are side-effect free.
+  BLOCK_FLAG_SPIN = 1u << 6,
 };
 
 enum : u32 { JIT_RETURN_STACK_SLOTS = 16 };

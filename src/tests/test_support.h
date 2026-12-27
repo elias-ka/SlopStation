@@ -257,6 +257,42 @@ inline void emit_test_load_imm(Bus* bus, u32* pos, u32 reg, u32 value) {
   *pos += 4;
 }
 
+// Guest poll loop waiting for the VBlank interrupt status bit in I_STAT, then
+// storing a completion marker. Used by the wait-loop fast-forward tests.
+inline constexpr u32 WAIT_LOOP_ENTRY_PC = 0x00100000u;
+inline constexpr u32 WAIT_LOOP_POLL_PC = 0x00100008u;
+inline constexpr u32 WAIT_LOOP_MARKER_ADDR = 0x00100200u;
+inline constexpr u32 WAIT_LOOP_MARKER_VALUE = 0x123u;
+
+inline void emit_wait_vblank_loop(Machine* machine) {
+  Bus* bus = &machine->bus;
+  u32 pos = WAIT_LOOP_ENTRY_PC;
+  emit_test_load_imm(bus, &pos, 8, 0x1F801070u); // t0 = I_STAT
+  check(pos == WAIT_LOOP_POLL_PC, "wait-loop poll pc");
+  bus_write32(bus, pos + 0, 0x8D090000);                     // lw t1, 0(t0)
+  bus_write32(bus, pos + 4, 0);                              // load-delay slot
+  bus_write32(bus, pos + 8, 0x31290001);                     // andi t1, t1, 1
+  bus_write32(bus, pos + 12, encode_i(0x04, 9, 0, 0xFFFCu)); // beq t1,zero,-4
+  bus_write32(bus, pos + 16, 0);                             // nop
+  u32 mark = pos + 20;
+  emit_test_load_imm(bus, &mark, 10, WAIT_LOOP_MARKER_ADDR); // t2 = marker
+  bus_write32(bus, mark, 0x240B0123); // addiu t3, zero, 0x123
+  mark += 4;
+  bus_write32(bus, mark, 0xAD4B0000); // sw t3, 0(t2)
+  mark += 4;
+  write_jump(machine, mark, mark); // spin after completion
+  mark += 4;
+  bus_write32(bus, mark, 0);
+  cpu_set_entry_pc(&machine->cpu, WAIT_LOOP_ENTRY_PC);
+  machine->bus.immediate = false;
+}
+
+inline void setup_fast_vblank(Machine* machine) {
+  machine->gpu.display_v_start = 0;
+  machine->gpu.display_v_end = 10;
+  machine->gpu.vblank = false;
+}
+
 inline void mdec_load_tables(Machine* machine) {
   u32 quant[32];
   for (u32 i = 0; i < 32; i++) {

@@ -2008,6 +2008,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
 struct JitSharedStubs {
   void* root_entry;
   void* return_entry;
+  void* spin_return_entry;
   void* chain_entry;
 };
 
@@ -2227,10 +2228,19 @@ static JitSharedStubs const* jit_shared_stubs() {
     asmjit::JitRuntime& runtime = jit_runtime();
     JitEncoder encoder;
     asmjit::Label return_label = encoder.new_label();
+    asmjit::Label spin_return_label = encoder.new_label();
     emit_shared_root(encoder);
     u32 const return_offset = (u32)encoder.offset();
     encoder.bind(return_label);
     emit_shared_return(encoder);
+    // Pure wait-loop candidates return to the prepared runner after each
+    // iteration so it can detect a fixed point and fast-forward to the
+    // deadline. Keeping this on its own stub avoids a per-block check in the
+    // normal chain dispatch.
+    u32 const spin_return_offset = (u32)encoder.offset();
+    encoder.bind(spin_return_label);
+    emit_chain_publish_cold(encoder);
+    encoder.jmp(return_label);
     u32 const chain_offset = (u32)encoder.offset();
     emit_chain_dispatch(encoder, return_label);
     if (!encoder.finalize()) {
@@ -2252,6 +2262,7 @@ static JitSharedStubs const* jit_shared_stubs() {
     }
     storage.root_entry = span.rx();
     storage.return_entry = (u8*)span.rx() + return_offset;
+    storage.spin_return_entry = (u8*)span.rx() + spin_return_offset;
     storage.chain_entry = (u8*)span.rx() + chain_offset;
     return &storage;
   }();
@@ -2454,8 +2465,12 @@ void emit_block(JitEncoder& a, Bus const* bus, CachedBlock const* block,
   // can change COP0 SR (including SR.IsC) must return to the runner so the
   // next execution mode is selected there; only the run deadline and chain
   // controls remain for other blocks.
-  void* tail = (block->flags & BLOCK_FLAG_WRITES_SR) != 0 ? shared->return_entry
-                                                          : shared->chain_entry;
+  void* tail = shared->chain_entry;
+  if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
+    tail = shared->return_entry;
+  } else if ((block->flags & BLOCK_FLAG_SPIN) != 0) {
+    tail = shared->spin_return_entry;
+  }
   a.mov(x86::rax, asmjit::imm((uint64_t)(uintptr_t)tail));
   a.jmp(x86::rax);
 

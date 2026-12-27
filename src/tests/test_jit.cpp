@@ -2502,6 +2502,52 @@ void test_jit_low_ram_tracking() {
 #endif
 
 #if SLOP_ENABLE_JIT
+void test_jit_wait_loop_differential() {
+  Arena* block_arena = arena_create(64 << 20);
+  Machine* block = machine_create(block_arena, MachineConfig{});
+  machine_set_spu_clock(block, SpuClock::Host);
+  setup_fast_vblank(block);
+  emit_wait_vblank_loop(block);
+  machine_run(block, 100'000, false);
+  CachedBlock* block_poll = code_cache_lookup(&block->cache, &block->bus,
+                                              WAIT_LOOP_POLL_PC, nullptr, 0);
+  check(block_poll != nullptr && (block_poll->flags & BLOCK_FLAG_SPIN) != 0,
+        "block poll loop is a spin candidate");
+  check(bus_read32(&block->bus, WAIT_LOOP_MARKER_ADDR) ==
+            WAIT_LOOP_MARKER_VALUE,
+        "block path completes the wait loop");
+
+  Arena* jit_arena = arena_create(64 << 20);
+  Machine* jit = machine_create(jit_arena, MachineConfig{});
+  jit->cache.jit = jit_create(jit->persistent);
+  check(jit->cache.jit != nullptr, "wait-loop JIT created");
+  ExecutionStats jit_stats{};
+  jit_stats.now_ticks = machine_profile_now_ticks;
+  jit_stats.ticks_per_second = machine_profile_tsc_hz();
+  jit->cache.stats = &jit_stats;
+  machine_set_spu_clock(jit, SpuClock::Host);
+  setup_fast_vblank(jit);
+  emit_wait_vblank_loop(jit);
+  machine_run(jit, 100'000, false);
+  CachedBlock* jit_poll =
+      code_cache_lookup(&jit->cache, &jit->bus, WAIT_LOOP_POLL_PC, nullptr, 0);
+  check(jit_poll != nullptr && (jit_poll->flags & BLOCK_FLAG_SPIN) != 0 &&
+            jit_poll->jit_entry != nullptr,
+        "JIT poll loop is compiled and marked spin");
+  check(bus_read32(&jit->bus, WAIT_LOOP_MARKER_ADDR) == WAIT_LOOP_MARKER_VALUE,
+        "JIT path completes the wait loop");
+  check(jit_stats.spin_cycles > 0, "JIT path fast-forwards poll loop");
+  check(jit->cpu.cycles_total == block->cpu.cycles_total,
+        "JIT and block wait-loop paths consume the same cycles");
+  check(jit->cpu.pc == block->cpu.pc,
+        "JIT and block wait-loop paths end at the same pc");
+
+  arena_destroy(block_arena);
+  arena_destroy(jit_arena);
+}
+#endif
+
+#if SLOP_ENABLE_JIT
 void test_jit_compiled_block_list_flush() {
   Arena* arena = arena_create(64 << 20);
   Machine* machine = machine_create(arena, MachineConfig{});

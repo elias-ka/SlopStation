@@ -222,6 +222,7 @@ int main() {
   test_timer_deadlines();
   test_gpu_deadlines();
   test_machine_scheduled_timer_materialize();
+  test_wait_loop_fast_forward();
   test_machine_scheduled_timers_differential();
   test_machine_scheduled_gpu_wakes();
   test_machine_scheduled_sio0();
@@ -255,6 +256,7 @@ int main() {
   test_jit_overflow_differential();
   test_jit_block_differential();
   test_jit_chain_differential();
+  test_jit_wait_loop_differential();
   test_jit_two_way_chain_differential();
   test_jit_helper_chain_differential();
   test_jit_muldiv_differential();

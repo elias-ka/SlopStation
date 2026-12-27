@@ -1769,6 +1769,82 @@ static bool fetch_needs_single_step(Cpu const* cpu, Bus const* bus, u32 pc,
   return !bus_fetch_is_cacheable(bus, pc);
 }
 
+// Wait-loop fast-forward support. A spin candidate is a pure self-loop block
+// whose loads use addresses computed from its entry register state. When one
+// iteration leaves the architectural state unchanged, whole iterations can be
+// charged up to the runner's deadline so the scheduler services the device
+// event that can change the loop condition.
+struct SpinSnapshot {
+  u32 gpr[32];
+  u32 hi;
+  u32 lo;
+  PendingLoad pending_load;
+  PendingLoad previous_load;
+};
+
+static inline void spin_snapshot(SpinSnapshot* snap, Cpu const* cpu,
+                                 PendingLoad pending, PendingLoad previous) {
+  mem_copy(snap->gpr, cpu->gpr, (iz)sizeof(snap->gpr));
+  snap->hi = cpu->hi;
+  snap->lo = cpu->lo;
+  snap->pending_load = pending;
+  snap->previous_load = previous;
+}
+
+static inline bool spin_matches(SpinSnapshot const* snap, Cpu const* cpu,
+                                PendingLoad pending, PendingLoad previous) {
+  return cpu->hi == snap->hi && cpu->lo == snap->lo &&
+         pending.reg == snap->pending_load.reg &&
+         pending.value == snap->pending_load.value &&
+         pending.valid == snap->pending_load.valid &&
+         previous.reg == snap->previous_load.reg &&
+         previous.value == snap->previous_load.value &&
+         previous.valid == snap->previous_load.valid &&
+         memcmp(snap->gpr, cpu->gpr, sizeof(snap->gpr)) == 0;
+}
+
+static bool block_spin_loads_pure(Bus const* bus, CachedBlock const* block,
+                                  Cpu const* cpu) {
+  for (u32 i = 0; i < block->count; i++) {
+    CachedOp const* op = &block->ops[i];
+    u32 width = 0;
+    switch ((BlockOp)op->id) {
+    case BlockOp::Lb:
+    case BlockOp::Lbu:
+      width = 1;
+      break;
+    case BlockOp::Lh:
+    case BlockOp::Lhu:
+      width = 2;
+      break;
+    case BlockOp::Lw:
+      width = 4;
+      break;
+    default:
+      continue;
+    }
+    u32 const addr = cpu->gpr[op->rs] + op->aux;
+    if ((addr & (width - 1u)) != 0) {
+      return false;
+    }
+    if (!bus_spin_read_pure(bus, addr, width)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static inline u64 cpu_spin_fast_forward(u64* cycles_total, u64 iteration_cycles,
+                                        u64 deadline) {
+  if (iteration_cycles == 0 || *cycles_total >= deadline) {
+    return 0;
+  }
+  u64 const iterations = (deadline - *cycles_total) / iteration_cycles;
+  u64 const skipped = iterations * iteration_cycles;
+  *cycles_total += skipped;
+  return skipped;
+}
+
 // Interpreter-only scheduled loop. Consecutive cacheable blocks keep their
 // architectural state in a stack-local BlockState instead of writing it back
 // to Cpu and reloading it at every block boundary. Cpu is synchronized before
@@ -1845,6 +1921,14 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       block_state_load(&state, cpu);
       state_live = true;
     }
+    bool const spin_candidate = (block->flags & BLOCK_FLAG_SPIN) != 0 &&
+                                block_spin_loads_pure(bus, block, cpu);
+    SpinSnapshot spin_snap{};
+    u64 spin_start = 0;
+    if (spin_candidate) {
+      spin_snapshot(&spin_snap, cpu, state.pending_load, state.previous_load);
+      spin_start = state.cycles_total;
+    }
     if (block_run_ops_dispatch(cpu, bus, block, &state)) {
       // Exception or device boundary: the block stopped early with the state
       // synced back through the cold op. Let the scheduler-style loop handle
@@ -1862,6 +1946,13 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
       block_state_flush(cpu, &state, &state_live);
       previous = nullptr;
       continue;
+    }
+    if (spin_candidate && state.pc == block->pc &&
+        state.next_pc == block->pc + INST_BYTES && !state.delay_next &&
+        spin_matches(&spin_snap, cpu, state.pending_load,
+                     state.previous_load)) {
+      cpu_spin_fast_forward(&state.cycles_total,
+                            state.cycles_total - spin_start, deadline);
     }
     // The delay-slot bit describes the instruction just executed, not the
     // next fetch, matching cpu_run_block's exit state.
@@ -2051,6 +2142,15 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
       (void)code_cache_compile_jit(cache, bus, block);
     }
 
+    bool const spin_candidate = (block->flags & BLOCK_FLAG_SPIN) != 0 &&
+                                block_spin_loads_pure(bus, block, cpu);
+    SpinSnapshot spin_snap{};
+    u64 spin_start = 0;
+    if (spin_candidate) {
+      spin_snapshot(&spin_snap, cpu, cpu->pending_load, cpu->previous_load);
+      spin_start = cpu->cycles_total;
+    }
+
     if (cache->jit != nullptr && block->jit_entry != nullptr) {
       using JitEntry = u32 (*)(Cpu*, Bus*, CodeCache*, u64);
       JitEntry const entry = (JitEntry)block->jit_entry;
@@ -2077,6 +2177,15 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
     }
     if ((block->flags & BLOCK_FLAG_WRITES_SR) != 0) {
       previous = nullptr;
+    }
+    if (spin_candidate && !cpu->exception_taken && cpu->pc == block->pc &&
+        cpu->next_pc == block->pc + INST_BYTES && !cpu->delay_next &&
+        spin_matches(&spin_snap, cpu, cpu->pending_load, cpu->previous_load)) {
+      u64 const skipped = cpu_spin_fast_forward(
+          &cpu->cycles_total, cpu->cycles_total - spin_start, deadline);
+      if (stats != nullptr) {
+        stats->spin_cycles += skipped;
+      }
     }
   }
   return CpuRunStop::Budget;

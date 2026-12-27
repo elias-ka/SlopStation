@@ -2,10 +2,6 @@
 
 #include "cpu.h"
 
-enum : u32 {
-  INTERRUPTS_MASK_OFFSET = 0x4,
-};
-
 void interrupts_reset(Interrupts* interrupts) {
   DCHECK(interrupts);
   interrupts->status = 0;

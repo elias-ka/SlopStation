@@ -804,6 +804,9 @@ static void print_stats(ExecutionStats const& stats) {
                ms(stats.scheduler_ticks));
   std::println("  raster   {:6.1f}%  {:8.1f} ms", pct(stats.raster_ticks),
                ms(stats.raster_ticks));
+  if (stats.spin_cycles != 0) {
+    std::println("  spin fast-forwarded {} cycles", stats.spin_cycles);
+  }
 
   u64 region = stats.ram_cycles + stats.bios_cycles + stats.low_ram_cycles +
                stats.scratch_cycles + stats.other_cycles;

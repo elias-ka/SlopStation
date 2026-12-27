@@ -698,6 +698,109 @@ static void assign_load_modes(CachedOp* ops, u32 count) {
   }
 }
 
+static bool spin_pure_local_op(BlockOp id) {
+  switch (id) {
+  case BlockOp::Nop:
+  case BlockOp::Sll:
+  case BlockOp::Srl:
+  case BlockOp::Sra:
+  case BlockOp::Sllv:
+  case BlockOp::Srlv:
+  case BlockOp::Srav:
+  case BlockOp::Addu:
+  case BlockOp::Subu:
+  case BlockOp::And:
+  case BlockOp::Or:
+  case BlockOp::Xor:
+  case BlockOp::Nor:
+  case BlockOp::Slt:
+  case BlockOp::Sltu:
+  case BlockOp::Addiu:
+  case BlockOp::Slti:
+  case BlockOp::Sltiu:
+  case BlockOp::Andi:
+  case BlockOp::Ori:
+  case BlockOp::Xori:
+  case BlockOp::Lui:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// A spin candidate is a straight-line block ending in a branch back to its own
+// first instruction, with only pure local ALU ops and aligned loads whose base
+// register is not written earlier in the block. Load addresses are therefore
+// computed from the entry register state and can be checked by the runner
+// before fast-forwarding a fixed-point iteration.
+static bool block_is_spin_candidate(CachedBlock const* block) {
+  if ((block->flags & (BLOCK_FLAG_LOW_RAM | BLOCK_FLAG_WRITES_SR)) != 0 ||
+      block->side_exit_count != 0) {
+    return false;
+  }
+  u8 const count = block->count;
+  if (count < 2 || block->slot_index != count - 1) {
+    return false;
+  }
+  u32 const branch_index = (u32)count - 2;
+  CachedOp const* branch = &block->ops[branch_index];
+  BlockOp const branch_id = (BlockOp)branch->id;
+  bool const branch_ok = branch_id == BlockOp::Beq ||
+                         branch_id == BlockOp::Bne ||
+                         branch_id == BlockOp::Blez ||
+                         branch_id == BlockOp::Bgtz || branch_id == BlockOp::J;
+  if (!branch_ok || branch->aux != block->pc) {
+    return false;
+  }
+  CachedOp const* slot = &block->ops[count - 1];
+  if ((slot->flags & BLOCK_OP_DELAY_SLOT) == 0 ||
+      !spin_pure_local_op((BlockOp)slot->id)) {
+    return false;
+  }
+  bool has_load = false;
+  u32 load_dest_mask = 0;
+  u32 local_write_mask = 0;
+  for (u32 i = 0; i < branch_index; i++) {
+    CachedOp const* op = &block->ops[i];
+    BlockOp const id = (BlockOp)op->id;
+    if (spin_pure_local_op(id)) {
+      if (op->writes_reg < BLOCK_NO_REGISTER) {
+        local_write_mask |= 1u << op->writes_reg;
+      }
+      continue;
+    }
+    bool const load = id == BlockOp::Lb || id == BlockOp::Lbu ||
+                      id == BlockOp::Lh || id == BlockOp::Lhu ||
+                      id == BlockOp::Lw;
+    if (!load || (op->flags & BLOCK_OP_LOADS) == 0) {
+      return false;
+    }
+    has_load = true;
+    if (op->rt < BLOCK_NO_REGISTER) {
+      load_dest_mask |= 1u << op->rt;
+    }
+    for (u32 j = 0; j < i; j++) {
+      if (block->ops[j].writes_reg == op->rs) {
+        return false;
+      }
+    }
+  }
+  if (slot->writes_reg < BLOCK_NO_REGISTER) {
+    local_write_mask |= 1u << slot->writes_reg;
+  }
+  // State-changing loop scaffolding (timeout counters, delay loops) keeps a
+  // register that is not a load destination; those loops cannot reach a fixed
+  // point and would only lose chaining. Load-free unconditional self-jumps
+  // remain candidates because they cannot leave the loop on their own.
+  if ((local_write_mask & ~load_dest_mask) != 0) {
+    return false;
+  }
+  if (!has_load && branch_id != BlockOp::J) {
+    return false;
+  }
+  return true;
+}
+
 void code_cache_compiled_remove(CodeCache* cache, CachedBlock* block) {
   u16 const position = block->compiled_index;
   if (position == BLOCK_NO_INDEX) {
@@ -895,6 +998,9 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
       cache->free_block = index;
     }
     return nullptr;
+  }
+  if (block_is_spin_candidate(block)) {
+    block->flags |= BLOCK_FLAG_SPIN;
   }
   if (!resident) {
     block_insert(cache, block, pc);

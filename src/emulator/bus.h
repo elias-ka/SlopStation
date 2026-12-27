@@ -128,6 +128,13 @@ void bus_set_bios_mirror(Bus* bus, bool enabled);
 bool bus_is_cached(u32 addr);
 u32 bus_data_cycles(Bus const* bus, u32 addr);
 u32 bus_fetch_cycles(Bus const* bus, u32 addr);
+
+// True when a read from `addr` has no side effects and its observed value can
+// only change through scheduler-serviced device events. Reads whose value can
+// change between deadlines (such as the GPUSTAT scanline parity bit) are not
+// pure. Used to decide when a tight guest poll loop can be fast-forwarded to
+// the next device deadline.
+bool bus_spin_read_pure(Bus const* bus, u32 addr, u32 width);
 void bus_set_bios_cycles(Bus* bus, u8 cycles);
 
 // Fast-path accesses dereference a host pointer directly. That is only valid

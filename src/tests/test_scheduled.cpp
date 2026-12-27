@@ -239,6 +239,78 @@ static void run_timer_differential(u16 const modes[3], u16 const targets[3],
   arena_destroy(precise_arena);
 }
 
+void test_wait_loop_fast_forward() {
+  // Pure-read predicate: mapped RAM and side-effect-free status registers are
+  // allowed; FIFO/data ports and timer counters are not.
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  check(bus_spin_read_pure(bus, 0x00100000u, 4), "ram poll read is pure");
+  check(bus_spin_read_pure(bus, 0x1F801070u, 4), "i_stat poll read is pure");
+  check(bus_spin_read_pure(bus, 0x1F801080u, 4), "dma poll read is pure");
+  check(!bus_spin_read_pure(bus, 0x1F801814u, 4),
+        "gpustat poll read is not pure (line parity has no deadline)");
+  check(!bus_spin_read_pure(bus, 0x1F801810u, 4), "gpu read fifo not pure");
+  check(!bus_spin_read_pure(bus, 0x1F801100u, 4), "timer counter not pure");
+  check(!bus_spin_read_pure(bus, 0x1F801801u, 1), "cd result fifo not pure");
+
+  machine_set_spu_clock(machine, SpuClock::Host);
+  setup_fast_vblank(machine);
+  emit_wait_vblank_loop(machine);
+  CachedBlock* poll =
+      code_cache_lookup(&machine->cache, bus, WAIT_LOOP_POLL_PC, nullptr, 0);
+  check(poll != nullptr && (poll->flags & BLOCK_FLAG_SPIN) != 0,
+        "pure poll loop marked as spin candidate");
+
+  machine_run(machine, 100'000, false);
+  check(bus_read32(bus, WAIT_LOOP_MARKER_ADDR) == WAIT_LOOP_MARKER_VALUE,
+        "scheduled block path leaves the poll loop on vblank");
+  check(machine->cpu.cycles_total >= 100'000,
+        "scheduled run consumes the cycle budget");
+
+  // A store in the loop prevents the spin candidate flag.
+  u32 store_loop = 0x00100440;
+  bus_write32(bus, store_loop + 0, 0x24080001); // addiu t0, zero, 1
+  bus_write32(bus, store_loop + 4, 0xAC080000); // sw t0, 0(zero)
+  write_jump(machine, store_loop + 8, store_loop);
+  bus_write32(bus, store_loop + 12, 0);
+  CachedBlock* store_block =
+      code_cache_lookup(&machine->cache, bus, store_loop, nullptr, 0);
+  check(store_block != nullptr && (store_block->flags & BLOCK_FLAG_SPIN) == 0,
+        "store loop is not a spin candidate");
+  arena_destroy(arena);
+
+  // A prepared-stats run exercises the non-JIT prepared path and records
+  // skipped wait-loop cycles.
+  Arena* stats_arena = arena_create(64 << 20);
+  Machine* stats_machine = machine_create(stats_arena, MachineConfig{});
+  machine_set_spu_clock(stats_machine, SpuClock::Host);
+  setup_fast_vblank(stats_machine);
+  emit_wait_vblank_loop(stats_machine);
+  ExecutionStats stats{};
+  stats.now_ticks = machine_profile_now_ticks;
+  stats.ticks_per_second = machine_profile_tsc_hz();
+  stats_machine->cache.stats = &stats;
+  machine_run(stats_machine, 100'000, false);
+  check(bus_read32(&stats_machine->bus, WAIT_LOOP_MARKER_ADDR) ==
+            WAIT_LOOP_MARKER_VALUE,
+        "prepared block path leaves the poll loop on vblank");
+  check(stats.spin_cycles > 0, "prepared block path fast-forwards poll loop");
+  arena_destroy(stats_arena);
+
+  // Precise stepping leaves the same loop and marker state.
+  Arena* precise_arena = arena_create(64 << 20);
+  Machine* precise = machine_create(precise_arena, MachineConfig{});
+  machine_set_spu_clock(precise, SpuClock::Host);
+  setup_fast_vblank(precise);
+  emit_wait_vblank_loop(precise);
+  run_precise_until(precise, 100'000);
+  check(bus_read32(&precise->bus, WAIT_LOOP_MARKER_ADDR) ==
+            WAIT_LOOP_MARKER_VALUE,
+        "precise path leaves the poll loop on vblank");
+  arena_destroy(precise_arena);
+}
+
 void test_machine_scheduled_timers_differential() {
   // Budgets are multiples of both the 64-cycle cache block and the 768-cycle
   // precise timer batch, so the precise path has no residual batch to flush.

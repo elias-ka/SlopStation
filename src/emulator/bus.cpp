@@ -1,7 +1,11 @@
 #include "bus.h"
 
 #include "block_cache.h"
+#include "cdrom.h"
+#include "dma.h"
 #include "guest_window.h"
+#include "interrupts.h"
+#include "spu.h"
 
 enum : u32 {
   BUS_SEGMENT_MASK = 0xE0000000u,
@@ -464,6 +468,41 @@ u32 bus_data_cycles(Bus const* bus, u32 addr) {
 
 u32 bus_fetch_cycles(Bus const* bus, u32 addr) {
   return bus_is_cached(addr) ? 1u : bus_data_cycles(bus, addr);
+}
+
+bool bus_spin_read_pure(Bus const* bus, u32 addr, u32 width) {
+  DCHECK(bus);
+  if (addr >= BUS_KSEG2_BASE) {
+    return false;
+  }
+  u32 const paddr = addr & BUS_PHYSICAL_MASK;
+  bool const kseg1 = is_kseg1(addr);
+  // Scratchpad reads are side-effect free.
+  if (is_scratchpad_paddr(paddr, kseg1)) {
+    return true;
+  }
+  if (bus->read_page[page_index(addr)] != nullptr) {
+    return true;
+  }
+  if (width == 4) {
+    if (paddr == INTERRUPTS_BASE ||
+        paddr == INTERRUPTS_BASE + INTERRUPTS_MASK_OFFSET) {
+      return true;
+    }
+    if (paddr >= DMA_BASE && paddr < DMA_BASE + DMA_SIZE) {
+      return true;
+    }
+  } else if (width == 1) {
+    if (paddr == CDROM_BASE + CDROM_STATUS_OFFSET ||
+        paddr == CDROM_BASE + CDROM_CONTROL_OFFSET) {
+      return true;
+    }
+  } else if (width == 2) {
+    if (paddr == SPU_BASE + SPU_OFFSET_SPUSTAT) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void bus_set_bios_cycles(Bus* bus, u8 cycles) {

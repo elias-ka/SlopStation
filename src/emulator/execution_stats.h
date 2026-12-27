@@ -22,6 +22,7 @@ struct ExecutionStats {
   u64 precise_ticks;
   u64 scheduler_ticks;
   u64 raster_ticks;
+  u64 spin_cycles; // emulated cycles fast-forwarded in pure wait loops
   u64 total_ticks;
   u64 ticks_per_second;
   u64 (*now_ticks)(void);

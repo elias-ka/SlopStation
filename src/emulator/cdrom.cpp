@@ -1110,10 +1110,15 @@ static void xa_decode_block(Cdrom* cdrom, u8 const* portion, u32 block,
   for (u32 j = 0; j < CDROM_XA_SAMPLES_PER_BLOCK; j++) {
     u8 const byte = portion[CDROM_XA_DATA_OFFSET + block +
                             j * CDROM_XA_BLOCK_SAMPLE_STRIDE];
+    // Keep the numerator signed; the enum constants are u32 and would
+    // otherwise turn negative predictions into huge unsigned quotients.
+    // ps1_docs/cdr/cdromformat.md, decode_28_nibbles.
+    s32 const predictor =
+        (old * f0 + older * f1 + (s32)CDROM_XA_FILTER_ROUNDING) /
+        (s32)CDROM_XA_FILTER_SCALE;
     s32 s = (s32)samples[(byte >> (nibble * CDROM_XA_NIBBLE_BITS)) &
                          CDROM_XA_SHIFT_MASK] +
-            ((old * f0 + older * f1 + CDROM_XA_FILTER_ROUNDING) /
-             CDROM_XA_FILTER_SCALE);
+            predictor;
     if (s > PCM_S16_MAX) {
       s = PCM_S16_MAX;
     } else if (s < PCM_S16_MIN) {

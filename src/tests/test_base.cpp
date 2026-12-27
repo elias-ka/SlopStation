@@ -307,6 +307,7 @@ int main() {
   test_cdrom_data_window();
   test_cdrom_xa_filter();
   test_cdrom_xa_decode();
+  test_cdrom_xa_signed_filter();
   test_cdrom_xa_burst_consumption();
   test_cdrom_xa_queue_overflow();
   test_cdrom_xa_queue_clear();

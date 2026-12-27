@@ -123,6 +123,7 @@ void test_cdrom_read();
 void test_cdrom_data_window();
 void test_cdrom_xa_filter();
 void test_cdrom_xa_decode();
+void test_cdrom_xa_signed_filter();
 void test_cdrom_xa_burst_consumption();
 void test_cdrom_xa_queue_overflow();
 void test_cdrom_xa_queue_clear();

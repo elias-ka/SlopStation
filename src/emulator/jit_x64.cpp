@@ -1988,7 +1988,7 @@ static void* cpu_jit_chain(Cpu* cpu, Bus* bus, CodeCache* cache,
       u32 const idx = (cache->jit_ras_top + JIT_RETURN_STACK_SLOTS - 1u) &
                       JIT_RAS_SLOT_MASK;
       if (return_pc != 0 && cache->jit_ras_pc[idx] == return_pc) {
-        CachedBlock* return_block = code_cache_lookup(
+        CachedBlock* return_block = code_cache_lookup_hint(
             cache, bus, return_pc, cache->jit_watch_pc, cache->jit_watch_count);
         if (return_block != nullptr) {
           cache->jit_ras_block[idx] = return_block;
@@ -2126,6 +2126,11 @@ static void emit_chain_dispatch(JitEncoder& a, asmjit::Label return_label) {
     a.jne(fail);
     a.cmp(x86::byte_ptr(block, offsetof(CachedBlock, count)), asmjit::imm(0));
     a.je(fail);
+    a.mov(x86::ecx,
+          x86::dword_ptr(cache_reg, offsetof(CodeCache, icache_epoch)));
+    a.cmp(x86::dword_ptr(block, offsetof(CachedBlock, icache_epoch)),
+          x86::ecx);
+    a.jne(fail);
     a.mov(x86::rax,
           x86::qword_ptr(block, offsetof(CachedBlock, jit_chain_entry)));
     a.test(x86::rax, x86::rax);

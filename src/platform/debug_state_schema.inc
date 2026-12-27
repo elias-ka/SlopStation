@@ -4,7 +4,7 @@
 static constexpr u32 DEBUG_STATE_SCHEMA_VERSION = 1;
 
 using DebugRingBufferDiscSector4 = RingBuffer<DiscSector, CDROM_XA_QUEUE_SECTORS>;
-static constexpr u32 DEBUG_STATE_BUILD_TAG = 0xD8338B84;
+static constexpr u32 DEBUG_STATE_BUILD_TAG = 0x99892CDE;
 
 
 static DebugFieldDesc const debug_fields_Sio1[] = {
@@ -118,6 +118,10 @@ static DebugFieldDesc const debug_fields_CodeCache[] = {
     {"free_block", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, free_block), sizeof(((CodeCache *)0)->free_block), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"evict_cursor", DebugValueType::U16, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, evict_cursor), sizeof(((CodeCache *)0)->evict_cursor), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
     {"ram_code_bits", DebugValueType::Pointer, DebugFieldKind::Excluded, DebugFieldCategory::Excluded, DebugDecoder::None, "host pointer", offsetof(CodeCache, ram_code_bits), sizeof(((CodeCache *)0)->ram_code_bits), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"icache_line", DebugValueType::U32, DebugFieldKind::Array, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, icache_line), sizeof(((CodeCache *)0)->icache_line[0]), sizeof(((CodeCache *)0)->icache_line) / (sizeof(((CodeCache *)0)->icache_line[0])), 1, {256, 1}, nullptr, DebugSubsystem::Count},
+    {"icache_epoch", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, icache_epoch), sizeof(((CodeCache *)0)->icache_epoch), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"icache_code_generation", DebugValueType::U32, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, icache_code_generation), sizeof(((CodeCache *)0)->icache_code_generation), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
+    {"icache_active", DebugValueType::Bool, DebugFieldKind::Scalar, DebugFieldCategory::Emulator, DebugDecoder::None, nullptr, offsetof(CodeCache, icache_active), sizeof(((CodeCache *)0)->icache_active), 1, 0, {0, 0}, nullptr, DebugSubsystem::Count},
 };
 static DebugStructDesc const debug_struct_CodeCache = {"CodeCache", DebugSubsystem::Cache, debug_fields_CodeCache, (u32)countof(debug_fields_CodeCache), sizeof(CodeCache)};
 

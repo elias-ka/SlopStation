@@ -881,6 +881,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
   block->pc = pc;
   block->generation = bus->code_generation;
   block->map_generation = bus->map_generation;
+  block->icache_epoch = 0;
   block->slot_index = BLOCK_NO_SLOT;
   block->side_exit_count = 0;
   u8 flags = cache->trace ? (u8)BLOCK_FLAG_TRACE : 0;
@@ -999,6 +1000,7 @@ static CachedBlock* code_cache_build(CodeCache* cache, Bus* bus, u32 pc,
     }
     return nullptr;
   }
+  cache->icache_active = true;
   if (block_is_spin_candidate(block)) {
     block->flags |= BLOCK_FLAG_SPIN;
   }
@@ -1020,6 +1022,12 @@ void code_cache_init(CodeCache* cache, Arena* arena) {
   mem_zero(cache->block_pages, (iz)sizeof(u16*) * (iz)BLOCK_PAGE_LUT_SIZE);
   cache->ram_code_bits = push_array_no_zero(arena, u8, RAM_CODE_BYTES);
   mem_zero(cache->ram_code_bits, (iz)RAM_CODE_BYTES);
+  mem_set(cache->icache_line, 0xFF, (iz)sizeof(cache->icache_line));
+  // Start above zero so a freshly built block that has not been entered
+  // through the line model cannot match the current epoch.
+  cache->icache_epoch = 1;
+  cache->icache_code_generation = 0;
+  cache->icache_active = false;
   cache->compiled_blocks = push_array_no_zero(arena, u16, BLOCK_CACHE_BLOCKS);
   cache->compiled_count = 0;
   cache->arena = arena;
@@ -1059,6 +1067,66 @@ bool code_cache_words_match(CachedBlock const* block, Bus* bus) {
     }
   }
   return true;
+}
+
+static void code_cache_icache_sync_generation(CodeCache* cache, Bus* bus) {
+  if (cache->icache_code_generation == bus->code_generation) {
+    return;
+  }
+  // A FlushCache (or other code-generation change) clears every line's tag
+  // on hardware; the next fetches refill lines from RAM.
+  mem_set(cache->icache_line, 0xFF, (iz)sizeof(cache->icache_line));
+  cache->icache_code_generation = bus->code_generation;
+  cache->icache_epoch++;
+}
+
+bool code_cache_icache_enter(CodeCache* cache, Bus* bus, CachedBlock* block) {
+  DCHECK(cache);
+  DCHECK(bus);
+  DCHECK(block);
+  code_cache_icache_sync_generation(cache, bus);
+  if (block->count == 0) {
+    block->icache_epoch = cache->icache_epoch;
+    return true;
+  }
+  u32 const start = block->pc & BUS_PHYSICAL_MASK;
+  u32 const bytes = (u32)block->count * BLOCK_INSTRUCTION_BYTES;
+  u32 pos = 0;
+  bool evicted = false;
+  while (pos < bytes) {
+    u32 const addr = start + pos;
+    u32 const index = (addr >> 4) & (BLOCK_ICACHE_LINES - 1u);
+    u32 const tag = addr & ~0xFFFu;
+    if (cache->icache_line[index] != tag) {
+      cache->icache_line[index] = tag;
+      evicted = true;
+    }
+    u32 const in_line = addr & 0xFu;
+    u32 const step = 16u - in_line;
+    u32 const left = bytes - pos;
+    pos += step < left ? step : left;
+  }
+  if (evicted) {
+    cache->icache_epoch++;
+  }
+  block->icache_epoch = cache->icache_epoch;
+  return !evicted || code_cache_words_match(block, bus);
+}
+
+void code_cache_icache_fetch(CodeCache* cache, Bus* bus, u32 pc) {
+  DCHECK(cache);
+  DCHECK(bus);
+  if (!cache->icache_active) {
+    return;
+  }
+  code_cache_icache_sync_generation(cache, bus);
+  u32 const paddr = pc & BUS_PHYSICAL_MASK;
+  u32 const index = (paddr >> 4) & (BLOCK_ICACHE_LINES - 1u);
+  u32 const tag = paddr & ~0xFFFu;
+  if (cache->icache_line[index] != tag) {
+    cache->icache_line[index] = tag;
+    cache->icache_epoch++;
+  }
 }
 
 void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
@@ -1116,11 +1184,26 @@ bool code_cache_refresh_fetch_cycles(Bus* bus, CachedBlock* block) {
   return changed;
 }
 
-CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
-                               u32 const* watch_pc, iz watch_count) {
+static CachedBlock* code_cache_build_entered(CodeCache* cache, Bus* bus,
+                                             u32 pc, CachedBlock* block,
+                                             bool resident,
+                                             u32 const* watch_pc,
+                                             iz watch_count, bool enter) {
+  CachedBlock* built =
+      code_cache_build(cache, bus, pc, block, resident, watch_pc, watch_count);
+  if (built != nullptr && enter) {
+    (void)code_cache_icache_enter(cache, bus, built);
+  }
+  return built;
+}
+
+static CachedBlock* code_cache_lookup_impl(CodeCache* cache, Bus* bus, u32 pc,
+                                           u32 const* watch_pc,
+                                           iz watch_count, bool enter) {
   DCHECK(cache);
   DCHECK(cache->blocks);
   DCHECK(bus);
+  code_cache_icache_sync_generation(cache, bus);
 
   CachedBlock* block = block_find(cache, pc);
   if (block != nullptr) {
@@ -1129,38 +1212,66 @@ CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
     if (block->map_generation == bus->map_generation && block->count > 0 &&
         trace_match) {
       bool const stale = block->generation != bus->code_generation;
-      if (!stale && (block->flags & BLOCK_FLAG_LOW_RAM) != 0) {
-        if (bus->low_ram_protected && !bus->low_ram_dirty) {
-          // Protected low-RAM views fault before any store can change the
-          // cached instruction words, so no per-lookup comparison is needed.
-          return block;
+      if (!stale) {
+        bool words_ok = true;
+        if ((block->flags & BLOCK_FLAG_LOW_RAM) != 0 &&
+            !(bus->low_ram_protected && !bus->low_ram_dirty)) {
+          words_ok = low_ram_words_match(bus, pc, block);
         }
-        if (low_ram_words_match(bus, pc, block)) {
-          return block;
+        if (words_ok) {
+          if (!enter) {
+            return block;
+          }
+          // Protected low-RAM views fault before stores change cached words.
+          // Otherwise the block enters through the i-cache line model: a
+          // resident line keeps stale instructions, while an evicted line
+          // compares the cached words against current RAM.
+          if (code_cache_icache_enter(cache, bus, block)) {
+            return block;
+          }
+          block->count = 0;
+        } else {
+          block->count = 0;
         }
-        block->count = 0;
-      } else if (!stale) {
-        return block;
       }
       if (block->count > 0) {
         if (code_cache_words_match(block, bus)) {
           bool const costs_changed =
               code_cache_refresh_fetch_cycles(bus, block);
           if (costs_changed && block->jit_entry != nullptr) {
-            return code_cache_build(cache, bus, pc, block, true, watch_pc,
-                                    watch_count);
+            return code_cache_build_entered(cache, bus, pc, block, true,
+                                            watch_pc, watch_count, enter);
           }
           block->generation = bus->code_generation;
-          return block;
+          if (!enter) {
+            return block;
+          }
+          if (code_cache_icache_enter(cache, bus, block)) {
+            return block;
+          }
+          block->count = 0;
+        } else {
+          block->count = 0;
         }
-        block->count = 0;
       }
     }
-    return code_cache_build(cache, bus, pc, block, true, watch_pc, watch_count);
+    return code_cache_build_entered(cache, bus, pc, block, true, watch_pc,
+                                    watch_count, enter);
   }
 
   CachedBlock* fresh = block_alloc(cache);
-  return code_cache_build(cache, bus, pc, fresh, false, watch_pc, watch_count);
+  return code_cache_build_entered(cache, bus, pc, fresh, false, watch_pc,
+                                  watch_count, enter);
+}
+
+CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
+                               u32 const* watch_pc, iz watch_count) {
+  return code_cache_lookup_impl(cache, bus, pc, watch_pc, watch_count, true);
+}
+
+CachedBlock* code_cache_lookup_hint(CodeCache* cache, Bus* bus, u32 pc,
+                                    u32 const* watch_pc, iz watch_count) {
+  return code_cache_lookup_impl(cache, bus, pc, watch_pc, watch_count, false);
 }
 
 void code_cache_decode_jit_ops(Bus* bus, CachedBlock const* block,

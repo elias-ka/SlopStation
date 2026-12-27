@@ -14,6 +14,7 @@ enum : u32 {
   BLOCK_MAX_OPS = 24,
   BLOCK_NO_SLOT = 0xFF,
   BLOCK_NO_INDEX = 0xFFFF,
+  BLOCK_ICACHE_LINES = 256,
   // Three KUSEG/KSEG0/KSEG1 aliases over the cacheable physical spans: RAM
   // mirrors up to 16 MiB and the 4 MiB BIOS mirror. Each used 4 KiB chunk
   // lazily gets a direct per-word slot LUT, so pages with no blocks cost only
@@ -183,6 +184,9 @@ struct CachedBlock {
   u32 pc;
   u32 generation;
   u32 map_generation;
+  // I-cache epoch when this block last entered through the line model; a
+  // chained transition checks it against CodeCache::icache_epoch.
+  u32 icache_epoch;
   u8 count;
   u8 slot_index;
   u8 side_exit_count;
@@ -284,6 +288,15 @@ struct CodeCache {
   // executed cached block covered, so a DMA write to that word can retire the
   // affected block instead of returning stale code indefinitely.
   u8* ram_code_bits;
+  // Direct-mapped R3000 i-cache tag state: 256 lines of 16 bytes, indexed by
+  // address bits [11:4] and tagged by physical address bits above bit 11.
+  // Stores do not modify these tags (ps1_docs/system/memorymap.md); a later
+  // fetch with a different tag replaces the line, so a cached block whose
+  // line was evicted revalidates against RAM on its next entry.
+  u32 icache_line[BLOCK_ICACHE_LINES];
+  u32 icache_epoch;
+  u32 icache_code_generation;
+  bool icache_active;
 };
 
 // True when `op` reads guest register `reg`. Used by the builder's load-delay
@@ -293,6 +306,12 @@ bool op_reads_reg(CachedOp const* op, u32 reg);
 void code_cache_init(CodeCache* cache, Arena* arena);
 CachedBlock* code_cache_lookup(CodeCache* cache, Bus* bus, u32 pc,
                                u32 const* watch_pc, iz watch_count);
+
+// Resolves a speculative successor (the JIT return-address stack hint) without
+// occupying an i-cache line; the block is still validated when actually
+// entered, so a hint cannot evict or mark live lines.
+CachedBlock* code_cache_lookup_hint(CodeCache* cache, Bus* bus, u32 pc,
+                                    u32 const* watch_pc, iz watch_count);
 
 // A DMA transfer writes RAM behind the CPU's instruction path. If any word in
 // this contiguous run of `words` 32-bit physical-RAM words belonged to an
@@ -305,6 +324,16 @@ void code_cache_note_dma_ram_range(CodeCache* cache, Bus* bus, u32 address,
 // dropped immediately; when the written word covers cached code, advance the
 // code generation so the next session retires/revalidates affected blocks.
 void code_cache_note_low_ram_write(CodeCache* cache, Bus* bus, u32 address);
+
+// Models instruction fetches for a cached block about to execute. Updates the
+// 256 direct-mapped i-cache line tags and advances cache->icache_epoch when a
+// line changes. Returns false when a refilled line no longer matches the
+// block's cached instruction words, telling the caller to rebuild the block.
+bool code_cache_icache_enter(CodeCache* cache, Bus* bus, CachedBlock* block);
+
+// Single-step instruction fetch through a cached address: occupies the line
+// slot (possibly evicting a cached block's line) without decoding a block.
+void code_cache_icache_fetch(CodeCache* cache, Bus* bus, u32 pc);
 
 // Compiles an eligible block through the attached JIT backend using the
 // first-entry compile path. Returns true when the block has a root entry.

@@ -608,6 +608,62 @@ void test_block_flush() {
   arena_destroy(arena);
 }
 
+void test_block_icache_line_eviction() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Bus* bus = &machine->bus;
+  CodeCache* cache = &machine->cache;
+  // Two addresses in different 4 KiB pages but the same i-cache line index.
+  u32 const pc_a = 0x00100400;
+  u32 const pc_b = 0x00101400;
+
+  bus_write32(bus, pc_a + 0, 0x24080001); // addiu t0, zero, 1
+  write_jump(machine, pc_a + 4, pc_a);
+  bus_write32(bus, pc_a + 8, 0); // nop
+
+  CachedBlock* block = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  check(block != nullptr && block->count == 3,
+        "icache test block built");
+  reset_cpu_for_program(machine, pc_a);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 1, "icache test initial value");
+
+  // A store does not invalidate a resident line; the cached block stays stale.
+  bus_write32(bus, pc_a + 0, 0x24080002);
+  bus->immediate = false;
+  block = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  reset_cpu_for_program(machine, pc_a);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 1,
+        "resident icache line serves stale code without flush");
+
+  // Entering a different tag at the same line index evicts pc_a's line, so
+  // its next lookup refetches the changed RAM word.
+  bus_write32(bus, pc_b + 0, 0x24090007); // addiu t1, zero, 7
+  write_jump(machine, pc_b + 4, pc_b);
+  bus_write32(bus, pc_b + 8, 0);
+  CachedBlock* evict = code_cache_lookup(cache, bus, pc_b, nullptr, 0);
+  check(evict != nullptr && evict->count == 3, "evicting block built");
+  block = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  reset_cpu_for_program(machine, pc_a);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 2, "evicted icache line refetches RAM code");
+
+  // Single-step fetches occupy lines too: a fetch at pc_b evicts pc_a's line.
+  bus_write32(bus, pc_a + 0, 0x24080003);
+  bus->immediate = false;
+  reset_cpu_for_program(machine, pc_b);
+  cpu_step(&machine->cpu, bus);
+  block = code_cache_lookup(cache, bus, pc_a, nullptr, 0);
+  reset_cpu_for_program(machine, pc_a);
+  cpu_run_block(&machine->cpu, bus, block);
+  check(machine->cpu.gpr[8] == 3,
+        "single-step fetch evicts a conflicting icache line");
+
+  machine_destroy(machine);
+  arena_destroy(arena);
+}
+
 static u32 mult_then_read(Machine* machine, u32 rs, u32 mult_instruction,
                           u32 read_instruction) {
   Cpu* cpu = &machine->cpu;

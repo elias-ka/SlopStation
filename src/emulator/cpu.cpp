@@ -1187,6 +1187,11 @@ u32 cpu_step(Cpu* cpu, Bus* bus) {
     take_exception(cpu, EXC_IBE, fetch_pc);
     return cpu_finish_step(cpu);
   }
+  if (bus->cache != nullptr && bus->cache->enabled &&
+      bus->cache->icache_active && bus_is_cached(fetch_pc) &&
+      bus_fetch_is_cacheable(bus, fetch_pc)) {
+    code_cache_icache_fetch(bus->cache, bus, fetch_pc);
+  }
 
   PendingLoad const previous = begin_cpu_instruction(cpu);
   execute(cpu, bus, inst);
@@ -1719,8 +1724,9 @@ static void cpu_step_timed(Cpu* cpu, Bus* bus, ExecutionStats* stats) {
                start_ticks, start_cycles, cpu, bus, pc);
 }
 
-static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
-                                        u32 code_gen, u32 map_gen, bool trace) {
+static CachedBlock* predict_chain_block(CodeCache* cache, CachedBlock* previous,
+                                        u32 pc, u32 code_gen, u32 map_gen,
+                                        bool trace) {
   if (previous == nullptr) {
     return nullptr;
   }
@@ -1728,6 +1734,7 @@ static CachedBlock* predict_chain_block(CachedBlock* previous, u32 pc,
   return predicted != nullptr && predicted->pc == pc &&
                  predicted->generation == code_gen &&
                  predicted->map_generation == map_gen &&
+                 predicted->icache_epoch == cache->icache_epoch &&
                  predicted->count != 0 &&
                  ((predicted->flags & BLOCK_FLAG_TRACE) != 0) == trace &&
                  (predicted->flags & BLOCK_FLAG_LOW_RAM) == 0
@@ -1882,7 +1889,8 @@ static CpuRunStop cpu_run_chained(Cpu* cpu, Bus* bus, CodeCache* cache,
     // predicted successor also skips the fetch-eligibility lookup.
     CachedBlock* block = nullptr;
     if (state_live) {
-      block = predict_chain_block(previous, pc, code_gen, map_gen, trace);
+      block = predict_chain_block(cache, previous, pc, code_gen, map_gen,
+                                  trace);
     }
     if (block == nullptr) {
       bool const single_step = fetch_needs_single_step(
@@ -2104,7 +2112,8 @@ CpuRunStop cpu_run_prepared(Cpu* cpu, Bus* bus, CodeCache* cache, u64 deadline,
         !fetch_needs_single_step(cpu, bus, cpu->pc, cpu->delay_next,
                                  cpu->next_pc)) {
       if (chain_blocks) {
-        block = predict_chain_block(previous, cpu->pc, bus->code_generation,
+        block = predict_chain_block(cache, previous, cpu->pc,
+                                    bus->code_generation,
                                     bus->map_generation, cache->trace);
       }
       if (block == nullptr) {

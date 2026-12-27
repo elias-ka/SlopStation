@@ -92,6 +92,7 @@ void test_cpu_state_differential();
 void test_load_delay_modes();
 void test_block_entry_interrupt_epc();
 void test_block_flush();
+void test_block_icache_line_eviction();
 void test_dma_write_invalidates_code_cache();
 void test_muldiv_cycles();
 void test_gte_cycles();

@@ -276,6 +276,7 @@ int main() {
   test_load_delay_modes();
   test_block_entry_interrupt_epc();
   test_block_flush();
+  test_block_icache_line_eviction();
   test_dma_write_invalidates_code_cache();
   test_muldiv_cycles();
   test_gte_cycles();

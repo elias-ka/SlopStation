@@ -5,6 +5,11 @@
 // the OS layer lives in win32_base.cpp / posix_base.cpp.
 #pragma once
 
+#if !defined(_M_X64) && !defined(__x86_64__)
+#error "SlopStation targets x86-64 only"
+#endif
+
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -26,6 +31,12 @@ using f64 = double;
 
 using iz = std::ptrdiff_t; // signed index, pointer difference
 using uz = std::size_t;    // unsigned size
+
+// The emulator stores guest words in host layout; x86-64 is little-endian,
+// matching the PS1, so the byte helpers below can copy directly.
+static_assert(std::endian::native == std::endian::little,
+              "SlopStation requires a little-endian host");
+static_assert(sizeof(void*) == 8, "SlopStation requires 64-bit x86");
 
 // Force inlining for hot per-instruction helpers. MSVC and GCC/Clang spell it
 // differently; keep the attribute in one place.

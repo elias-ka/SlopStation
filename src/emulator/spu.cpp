@@ -1,8 +1,6 @@
 #include "spu.h"
 
-#if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
-#endif
 
 // ps1_docs/cdr/cdromformat.md, Pos/neg Tables. SPU-ADPCM supports five
 // filters; values above four are clamped to the last entry.
@@ -494,7 +492,6 @@ void spu_flush(Spu* spu) {
 
 // --- Playback ---------------------------------------------------------------
 
-#if defined(_M_X64) || defined(__SSE2__)
 static SLOP_FORCEINLINE __m128i filter0_scale(__m128i nibbles, u32 shift,
                                               __m128i scale) {
   __m128i signed_nib = _mm_srai_epi16(_mm_slli_epi16(nibbles, 12), 12);
@@ -536,7 +533,6 @@ static SLOP_FORCEINLINE void voice_decode_filter0(SpuVoice* voice, u32 shift) {
   voice->adpcm_older = voice->decoded[26];
   voice->adpcm_old = voice->decoded[27];
 }
-#endif
 
 static SLOP_FORCEINLINE s16 adpcm_decode_sample(s32 nibble_sample, s32* older,
                                                 s32* old, s32 f0, s32 f1) {
@@ -580,11 +576,9 @@ static void voice_fetch_block(Spu* spu, SpuVoice* voice) {
     voice->repeat_address = (u16)(address / SPU_ADDRESS_UNIT_BYTES);
   }
 
-#if defined(_M_X64) || defined(__SSE2__)
   if (filter == 0) {
     voice_decode_filter0(voice, shift);
   } else
-#endif
   {
     s32 older = voice->adpcm_older;
     s32 old = voice->adpcm_old;

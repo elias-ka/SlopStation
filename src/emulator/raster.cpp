@@ -2,9 +2,7 @@
 
 #include "color.h"
 
-#if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
-#endif
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -138,14 +136,10 @@ struct ExactDiv {
 };
 
 static inline u64 mul_hi_u64(u64 a, u64 b) {
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+#if defined(_MSC_VER)
   return __umulh(a, b);
-#elif defined(__SIZEOF_INT128__)
-  return (u64)(((__uint128_t)a * (__uint128_t)b) >> 64);
 #else
-  (void)a;
-  (void)b;
-  return 0;
+  return (u64)(((__uint128_t)a * (__uint128_t)b) >> 64);
 #endif
 }
 
@@ -162,8 +156,6 @@ static inline ExactDiv make_exact_div(s32 denom) {
 }
 
 static inline s64 exact_div_trunc(ExactDiv const& div, s64 num) {
-#if (defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))) ||           \
-    defined(__SIZEOF_INT128__)
   // Reachable triangle gradient/plane numerators are well below 2^62.
   constexpr s64 SAFE_LIMIT = (s64)1 << 62;
   if (num > -SAFE_LIMIT && num < SAFE_LIMIT) {
@@ -182,7 +174,6 @@ static inline s64 exact_div_trunc(ExactDiv const& div, s64 num) {
     s64 signed_q = (s64)q;
     return neg ? -signed_q : signed_q;
   }
-#endif
   return num / (s64)div.denom;
 }
 
@@ -885,7 +876,6 @@ static inline void write_palette_row_plain(u16* dst, s32 count, u16 const* row,
   }
 }
 
-#if defined(_M_X64) || defined(__SSE2__)
 template <int Mode>
 static inline __m128i blend_semi_vec(__m128i back, __m128i front) {
   __m128i const m1f = _mm_set1_epi16(0x1F);
@@ -1035,11 +1025,9 @@ static void fill_span_solid_semi_sse2(u16* dst, s32 count, u16 color) {
     dst[i] = blend_semi(dst[i], color, (u32)Mode);
   }
 }
-#endif
 
 static SLOP_FORCEINLINE void fill_span_solid(u16* dst, s32 count, u16 color) {
   s32 i = 0;
-#if defined(_M_X64) || defined(__SSE2__)
   __m128i fill = _mm_set1_epi16((short)color);
   for (; i + 31 < count; i += 32) {
     _mm_storeu_si128((__m128i*)(dst + i), fill);
@@ -1050,7 +1038,6 @@ static SLOP_FORCEINLINE void fill_span_solid(u16* dst, s32 count, u16 color) {
   for (; i + 7 < count; i += 8) {
     _mm_storeu_si128((__m128i*)(dst + i), fill);
   }
-#endif
   u32 pair = (u32)color | ((u32)color << 16);
   u64 quad = (u64)pair | ((u64)pair << 32);
   for (; i + 3 < count; i += 4) {
@@ -1086,7 +1073,6 @@ static void write_span_untextured_t(SpanParams const& p) {
   bool mask_check = p.mask_check;
   bool mask_set = p.mask_set;
   u32 semi_mode = p.semi_mode;
-#if defined(_M_X64) || defined(__SSE2__)
   if (!p.scalar_reference && !mask_check && !mask_set && !tag_dst) {
     if constexpr (SemiMode == 0 && FlatMode == 1) {
       if (!dither) {
@@ -1113,7 +1099,6 @@ static void write_span_untextured_t(SpanParams const& p) {
       }
     }
   }
-#endif
   // The common case carries no dither, blend, mask, or tag. Split it out so
   // the inner loop is a plain store walk instead of four per-pixel branches.
   if (!dither && !semi && !mask_check && !mask_set && !tag_dst) {
@@ -1246,7 +1231,6 @@ static void write_span_textured_t(SpanParams const& p) {
   if constexpr (Flat && (Depth == 0 || Depth == 1)) {
     if (palette != nullptr) {
       s32 start_i = 0;
-#if defined(_M_X64) || defined(__SSE2__)
       if (!p.scalar_reference && Plain && !Window && du == TEXTURE_ONE &&
           dv == 0 && (p.u & TEXTURE_FRACTION_MASK) == 0 &&
           (p.v & TEXTURE_FRACTION_MASK) == 0 &&
@@ -1334,7 +1318,6 @@ static void write_span_textured_t(SpanParams const& p) {
         }
         start_i = i;
       }
-#endif
       s64 su = p.u + (s64)start_i * du;
       s64 sv = p.v + (s64)start_i * dv;
       for (s32 i = start_i; i < count; i++) {
@@ -1381,7 +1364,6 @@ static void write_span_textured_t(SpanParams const& p) {
     // untouched; copy it directly instead of expanding and re-packing it.
     if (!dither_flag && (raw_flag || neutral)) {
       s32 start_i = 0;
-#if defined(_M_X64) || defined(__SSE2__)
       if (!p.scalar_reference && !Plain && semi_flag && !mask_check &&
           !mask_set && !tag_on && count >= 8) {
         u32 const stride = (u32)(dst - tex.vram);
@@ -1445,7 +1427,6 @@ static void write_span_textured_t(SpanParams const& p) {
         }
         start_i = i;
       }
-#endif
       s64 su = p.u + (s64)start_i * du;
       s64 sv = p.v + (s64)start_i * dv;
       for (s32 i = start_i; i < count; i++) {
@@ -1500,7 +1481,6 @@ static void write_span_textured_t(SpanParams const& p) {
     }
   }
 
-#if defined(_M_X64) || defined(__SSE2__)
   bool const vector_allowed =
       VectorMode >= 0 ? (VectorMode != 0) : (Depth == 2 || p.gouraud_vector_ok);
   if (!p.scalar_reference && Plain && !Flat && vector_allowed) {
@@ -1677,7 +1657,6 @@ static void write_span_textured_t(SpanParams const& p) {
     }
     return;
   }
-#endif
 
   s32 r = p.r;
   s32 g = p.g;

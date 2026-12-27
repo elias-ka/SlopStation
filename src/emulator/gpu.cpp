@@ -3,9 +3,7 @@
 #include "color.h"
 #include "log.h"
 
-#if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
-#endif
 
 // Opcode flag bits shared by polygon, line, and rectangle commands.
 static constexpr u8 GP0_FLAG_RAW = 0x01;      // TGE
@@ -814,7 +812,6 @@ static void copy_row_ordered(u16* dst, u16 const* src, u32 count,
 static void copy_row_masked(u16* dst, u16 const* src, u32 count,
                             bool mask_check, bool mask_set) {
   u32 i = 0;
-#if defined(_M_X64) || defined(__SSE2__)
   __m128i const zero = _mm_setzero_si128();
   __m128i const top = _mm_set1_epi16((short)0x8000u);
   for (; i + 8 <= count; i += 8) {
@@ -830,7 +827,6 @@ static void copy_row_masked(u16* dst, u16 const* src, u32 count,
     }
     _mm_storeu_si128((__m128i*)(dst + i), s);
   }
-#endif
   for (; i < count; i++) {
     u16 color = src[i];
     if (mask_check && (dst[i] & VRAM_MASK_BIT) != 0) {
@@ -1826,7 +1822,6 @@ static void display_15_segment(Gpu const* gpu, iz row, u32 start_x, u32 width,
                                u32* dst) {
   u16 const* src = gpu->vram + row + start_x;
   u32 i = 0;
-#if defined(_M_X64) || defined(__SSE2__)
   __m128i const c1f = _mm_set1_epi16(0x1F);
   __m128i const alpha = _mm_set1_epi16((short)0xFF00u);
   for (; i + 8 <= width; i += 8) {
@@ -1842,7 +1837,6 @@ static void display_15_segment(Gpu const* gpu, iz row, u32 start_x, u32 width,
     _mm_storeu_si128((__m128i*)(dst + i), _mm_unpacklo_epi16(bg, ra));
     _mm_storeu_si128((__m128i*)(dst + i + 4), _mm_unpackhi_epi16(bg, ra));
   }
-#endif
   for (; i < width; i++) {
     dst[i] = display_color_15(src[i]);
   }

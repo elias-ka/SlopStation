@@ -8,7 +8,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif()
 
 project(slopstation
-  VERSION 0.2.0
+  VERSION 0.3.0
   DESCRIPTION "PlayStation 1 emulator"
   HOMEPAGE_URL "https://github.com/elias-ka/SlopStation"
   LANGUAGES C CXX

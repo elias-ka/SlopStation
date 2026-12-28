@@ -480,3 +480,61 @@ frame-time, or audio readout.
 
 - **WHEN** a game is producing frames
 - **THEN** the window title contains no fps, ms/frame, or audio readout
+
+### Requirement: Fast boot is an emulation setting
+
+The windowed application SHALL offer a `Fast boot` toggle under
+`Settings > Emulation`. The setting SHALL default to off, SHALL be stored as
+`[emulation] fast_boot` in `slopstation.ini`, and SHALL be overridden by an
+explicit `--fast-boot` or `--no-fast-boot` command-line option for that run.
+Changing it while a game runs SHALL leave the running machine unaffected and
+apply on the next boot.
+
+#### Scenario: Launcher shows fast boot off by default
+
+- **WHEN** the windowed application opens with no settings file
+- **THEN** `Settings > Emulation` shows `Fast boot` disabled
+
+#### Scenario: Fast boot choice persists
+
+- **WHEN** the user enables `Fast boot` and closes the application
+- **THEN** `slopstation.ini` stores `[emulation] fast_boot = 1` and the next run shows the setting enabled
+
+#### Scenario: Fast boot waits for the next boot
+
+- **WHEN** the user toggles `Fast boot` while a game is running
+- **THEN** the running game is unaffected, the menu marks the change as applying on the next boot, and the next boot uses the new value
+
+#### Scenario: Command-line fast boot overrides the saved setting
+
+- **WHEN** `slopstation.ini` enables fast boot and the application is given `--no-fast-boot`
+- **THEN** that run uses the full BIOS shell boot
+
+### Requirement: The launcher discovers BIOS images beside the executable
+
+On startup, the windowed application SHALL scan the directory containing its
+executable for regular files of 512 KiB and list their names in the launcher as
+selectable BIOS images. Selecting a listed file SHALL set the BIOS path as if
+chosen from the file dialog and persist it like a normal BIOS selection. Files
+of other sizes and subdirectories SHALL NOT be listed, and a discovered BIOS
+SHALL NOT be selected automatically.
+
+#### Scenario: Local BIOS is listed
+
+- **WHEN** a 512 KiB BIOS file sits beside the executable and the launcher opens
+- **THEN** the launcher lists that file as a selectable BIOS image
+
+#### Scenario: Selecting a local BIOS updates the selection
+
+- **WHEN** the user selects a listed local BIOS image
+- **THEN** the BIOS row shows its full path, Boot becomes available when a disc or executable is selected, and the choice persists like a file-dialog selection
+
+#### Scenario: Non-BIOS files are ignored
+
+- **WHEN** the executable directory contains files of other sizes or subdirectories
+- **THEN** only regular 512 KiB files are listed as local BIOS images
+
+#### Scenario: Removed BIOS stays removed
+
+- **WHEN** the user removes the BIOS selection and restarts while the local BIOS file is still present
+- **THEN** the BIOS row stays empty and Boot remains unavailable until the user selects a BIOS again

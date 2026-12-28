@@ -100,6 +100,53 @@ void test_sio0_registers() {
   arena_destroy(arena);
 }
 
+void test_sio0_port_reset_preserves_pad() {
+  Arena* arena = arena_create(64 << 20);
+  Machine* machine = machine_create(arena, MachineConfig{});
+  Sio0* sio0 = &machine->sio0;
+  Pad* pad = &sio0->port[0].pad;
+
+  // Enter configuration mode with 01 43 00 01 00, as games do when probing
+  // CTP2.0 controllers.
+  bus_write16(&machine->bus, SIO0_BASE + SIO0_OFFSET_CTRL, 0x0001);
+  u8 const enter_config[] = {0x01, 0x43, 0x00, 0x01, 0x00};
+  for (u8 byte : enter_config) {
+    bus_write8(&machine->bus, SIO0_BASE + SIO0_OFFSET_DR, byte);
+  }
+  check(pad->config_mode, "pad enters configuration mode");
+  pad->mode = PadMode::Analog;
+  pad->config_lock = 3;
+  pad->legacy_rumble = false;
+  pad->actuator_map[0] = 0x00;
+  PadOutput const before = pad->output;
+
+  // CTRL.6 resets the port registers and aborts the transfer, but the
+  // attached controller remains in configuration/analog mode.
+  bus_write16(&machine->bus, SIO0_BASE + SIO0_OFFSET_CTRL, 0x0040);
+  check(bus_read16(&machine->bus, SIO0_BASE + SIO0_OFFSET_CTRL) == 0,
+        "port reset clears ctrl");
+  check(bus_read16(&machine->bus, SIO0_BASE + SIO0_OFFSET_MODE) == 0,
+        "port reset clears mode");
+  check(bus_read16(&machine->bus, SIO0_BASE + SIO0_OFFSET_BAUD) == 0,
+        "port reset clears baud");
+  check(!sio0->rx_pending, "port reset aborts the transfer");
+  check(pad->config_mode, "port reset preserves pad config mode");
+  check(pad->mode == PadMode::Analog, "port reset preserves pad analog mode");
+  check(pad->config_lock == 3, "port reset preserves pad mode lock");
+  check(!pad->legacy_rumble && pad->actuator_map[0] == 0x00,
+        "port reset preserves actuator mapping");
+  check(pad->output.analog == before.analog &&
+            pad->output.mode_locked == before.mode_locked,
+        "port reset preserves published pad state");
+
+  // The next address byte still identifies the pad as being in config mode.
+  bus_write16(&machine->bus, SIO0_BASE + SIO0_OFFSET_CTRL, 0x0001);
+  bus_write8(&machine->bus, SIO0_BASE + SIO0_OFFSET_DR, 0x01);
+  check(pad->tx == 0xF3, "pad keeps config-mode id after port reset");
+
+  arena_destroy(arena);
+}
+
 void test_memory_card_image() {
   char path[512];
   char const* temp = std::getenv("TEMP");

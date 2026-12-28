@@ -323,6 +323,7 @@ int main() {
   test_raster_differential();
   test_file_map();
   test_sio0_registers();
+  test_sio0_port_reset_preserves_pad();
   test_memory_card_format();
   test_memory_card_image();
   test_memory_card_protocol();

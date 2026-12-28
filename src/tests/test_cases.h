@@ -139,6 +139,7 @@ void test_raster_arithmetic();
 void test_raster_differential();
 void test_file_map();
 void test_sio0_registers();
+void test_sio0_port_reset_preserves_pad();
 void test_memory_card_format();
 void test_memory_card_image();
 void test_memory_card_protocol();

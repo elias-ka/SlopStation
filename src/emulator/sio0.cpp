@@ -426,6 +426,23 @@ static void sio0_begin_packet(Sio0* sio0) {
   }
 }
 
+// CR.6 resets the console-side SIO0 port and aborts any byte in flight. It does
+// not power-cycle the attached controller: configuration mode, analog/digital
+// mode, lock, actuator mapping, and rumble state persist across it.
+// ps1_docs/sio/serialinterfacessio.md
+// ps1_docs/sio/controllersandmemorycards/controllers-configuration-commands.md
+static void sio0_port_reset(Sio0* sio0) {
+  DCHECK(sio0);
+  sio0->mode = 0;
+  sio0->control.value = 0;
+  sio0->baud = 0;
+  sio0->irq = false;
+  sio0->ack = false;
+  sio0->rx_pending = false;
+  sio0->irq_wait_cycles = 0;
+  sio0_begin_packet(sio0);
+}
+
 void sio0_reset(Sio0* sio0) {
   DCHECK(sio0);
   sio0->mode = 0;
@@ -552,7 +569,7 @@ static void sio0_write_ctrl(Sio0* sio0, u16 value) {
   Sio0ControlBits bits;
   bits.value = value;
   if (bits.reset) {
-    sio0_reset(sio0);
+    sio0_port_reset(sio0);
     return;
   }
 
